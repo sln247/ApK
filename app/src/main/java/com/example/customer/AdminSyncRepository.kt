@@ -574,14 +574,16 @@ class AdminSyncRepository(
             val subRef = db.collection("subscribers").document(subscriber.subscriberKey)
             val snap = subRef.get().await()
             if (snap.exists()) {
-                subRef.update(
-                    mapOf(
-                        "dueAmountBdt" to 0L,
-                        "connectionStatus" to ConnectionStatus.ACTIVE.name,
-                        "syncedByAdminUid" to currentUser.uid,
-                        "updatedAt" to FieldValue.serverTimestamp()
-                    )
-                ).await()
+                val updates = mutableMapOf<String, Any>(
+                    "dueAmountBdt" to 0L,
+                    "connectionStatus" to ConnectionStatus.ACTIVE.name,
+                    "syncedByAdminUid" to currentUser.uid,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+                if (updatedLocal != null && updatedLocal.billingCycle.isNotBlank()) {
+                    updates["billingCycle"] = updatedLocal.billingCycle
+                }
+                subRef.update(updates).await()
             } else if (updatedLocal != null) {
                 upsertSyncedSubscriber(
                     subscriberId = updatedLocal.subscriberId,

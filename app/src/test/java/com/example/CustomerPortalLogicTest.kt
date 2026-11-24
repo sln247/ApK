@@ -18,6 +18,7 @@ import com.example.customer.SyncedSubscriber
 import com.google.firebase.Timestamp
 import org.junit.Assert.assertFalse
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
@@ -576,5 +577,124 @@ class CustomerPortalLogicTest {
         assertFalse(viewModel.isRefreshing.value)
         val synced = viewModel.uiState.first { it.totalCount == 1 }
         assertEquals("sl-201", synced.allSubscribers.first().subscriberId)
+    }
+
+    @Test
+    fun dashboardFilter_togglesBetweenActiveSuspendedExpired_andDetectsExpiryDates() = runTest {
+        val tempFile = File.createTempFile("dashboard_filter_toggle_", ".json")
+        tempFile.deleteOnExit()
+        val store = CustomerLocalBridgeStore(tempFile)
+
+        // Active (future expiry)
+        store.upsertLocalSubscriber(
+            subscriberId = "active_user",
+            pppoePassword = "1133",
+            customerName = "Active Client",
+            phoneNumber = "01711000001",
+            packageName = "50 Mbps",
+            monthlyFeeBdt = 1200L,
+            dueAmountBdt = 0L,
+            billingCycle = "Exp: 2099-12-31",
+            connectionStatus = ConnectionStatus.ACTIVE
+        )
+        // Suspended (not expired)
+        store.upsertLocalSubscriber(
+            subscriberId = "suspended_user",
+            pppoePassword = "1133",
+            customerName = "Suspended Client",
+            phoneNumber = "01711000002",
+            packageName = "30 Mbps",
+            monthlyFeeBdt = 800L,
+            dueAmountBdt = 800L,
+            billingCycle = "Monthly • Due 10th",
+            connectionStatus = ConnectionStatus.SUSPENDED
+        )
+        // Expired by past date
+        store.upsertLocalSubscriber(
+            subscriberId = "expired_date_user",
+            pppoePassword = "1133",
+            customerName = "Past Date Client",
+            phoneNumber = "01711000003",
+            packageName = "25 Mbps",
+            monthlyFeeBdt = 700L,
+            dueAmountBdt = 700L,
+            billingCycle = "Exp: 2020-01-15",
+            connectionStatus = ConnectionStatus.DUE
+        )
+        // Expired by explicit label
+        store.upsertLocalSubscriber(
+            subscriberId = "expired_label_user",
+            pppoePassword = "1133",
+            customerName = "Label Expired Client",
+            phoneNumber = "01711000004",
+            packageName = "40 Mbps",
+            monthlyFeeBdt = 1000L,
+            dueAmountBdt = 1000L,
+            billingCycle = "Expired",
+            connectionStatus = ConnectionStatus.SUSPENDED
+        )
+
+        val viewModel = PppoeDashboardViewModel(localStore = store, adminSyncRepository = null)
+        val collectJob = backgroundScope.launch(kotlinx.coroutines.Dispatchers.Unconfined) {
+            viewModel.uiState.collect {}
+        }
+
+        suspend fun awaitState(predicate: (com.example.admin.PppoeDashboardUiState) -> Boolean): com.example.admin.PppoeDashboardUiState {
+            var attempts = 0
+            while (attempts < 80 && !predicate(viewModel.uiState.value)) {
+                org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                    Thread.sleep(15L)
+                }
+                org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+                attempts++
+            }
+            return viewModel.uiState.value
+        }
+
+        val initial = awaitState { it.totalCount == 4 }
+        assertEquals(4, initial.totalCount)
+        assertEquals(1, initial.activeCount)
+        assertEquals(2, initial.suspendedCount)
+        assertEquals(2, initial.expiredCount)
+        assertEquals(1, initial.dueCount)
+        assertEquals(4, initial.filteredSubscribers.size)
+
+        // Toggle Active
+        viewModel.selectAccountFilter(com.example.admin.PppoeAccountFilter.ACTIVE)
+        val activeState = awaitState {
+            it.selectedFilter == com.example.admin.PppoeAccountFilter.ACTIVE && it.filteredSubscribers.size == 1
+        }
+        assertEquals(com.example.admin.PppoeAccountFilter.ACTIVE, activeState.selectedFilter)
+        assertEquals("active_user", activeState.filteredSubscribers.first().subscriberId)
+
+        // Toggle Suspended
+        viewModel.selectAccountFilter(com.example.admin.PppoeAccountFilter.SUSPENDED)
+        val suspendedState = awaitState {
+            it.selectedFilter == com.example.admin.PppoeAccountFilter.SUSPENDED && it.filteredSubscribers.size == 2
+        }
+        assertEquals(
+            setOf("suspended_user", "expired_label_user"),
+            suspendedState.filteredSubscribers.map { it.subscriberId }.toSet()
+        )
+
+        // Toggle Expired
+        viewModel.selectAccountFilter(com.example.admin.PppoeAccountFilter.EXPIRED)
+        val expiredState = awaitState {
+            it.selectedFilter == com.example.admin.PppoeAccountFilter.EXPIRED && it.filteredSubscribers.size == 2
+        }
+        assertEquals(
+            setOf("expired_date_user", "expired_label_user"),
+            expiredState.filteredSubscribers.map { it.subscriberId }.toSet()
+        )
+
+        // Tapping the same filter again toggles back to ALL
+        viewModel.selectAccountFilter(com.example.admin.PppoeAccountFilter.EXPIRED)
+        val toggledBack = awaitState {
+            it.selectedFilter == com.example.admin.PppoeAccountFilter.ALL && it.filteredSubscribers.size == 4
+        }
+        assertEquals(com.example.admin.PppoeAccountFilter.ALL, toggledBack.selectedFilter)
+        assertEquals(4, toggledBack.filteredSubscribers.size)
+        collectJob.cancel()
     }
 }

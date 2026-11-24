@@ -366,8 +366,14 @@ class CustomerLocalBridgeStore(private val storageFile: File) {
             val now = nowTimestamp()
             val cur = state.value
             val existing = cur.subscribers[cleanKey] ?: return@withLock null
+            val refreshedCycle = if (existing.billingCycle.contains("expired", ignoreCase = true)) {
+                "Monthly • Due 10th"
+            } else {
+                existing.billingCycle
+            }
             val updatedSub = existing.copy(
                 dueAmountBdt = 0L,
+                billingCycle = refreshedCycle,
                 connectionStatus = ConnectionStatus.ACTIVE.name,
                 updatedAt = now
             )
@@ -376,6 +382,7 @@ class CustomerLocalBridgeStore(private val storageFile: File) {
             val updatedProfiles = if (existingProfile != null) {
                 cur.profiles + (userKey to existingProfile.copy(
                     dueAmountBdt = 0L,
+                    billingCycle = refreshedCycle,
                     connectionStatus = ConnectionStatus.ACTIVE.name,
                     updatedAt = now
                 ))

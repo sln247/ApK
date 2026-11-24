@@ -209,11 +209,15 @@ object MainPanelDomBridge {
               var expText = idxExpiry >= 0 && cells[idxExpiry] ? clean(cells[idxExpiry].innerText || cells[idxExpiry].textContent) : '';
               var billingCycle = (expText && expText.length >= 3 && !/^[-n\/a]+$/i.test(expText)) ? ('Exp: ' + expText.slice(0, 32)) : '';
               var statusRaw = idxStatus >= 0 && cells[idxStatus] ? clean(cells[idxStatus].innerText || cells[idxStatus].textContent).toUpperCase() : '';
+              var isExpiredRow = statusRaw.includes('EXPIRE');
               var status = 'ACTIVE';
-              if (statusRaw.includes('INACTIVE') || statusRaw.includes('DISABLE') || statusRaw.includes('SUSPEND') || statusRaw.includes('LOCK') || statusRaw.includes('OFF') || statusRaw.includes('EXPIRE')) {
+              if (statusRaw.includes('INACTIVE') || statusRaw.includes('DISABLE') || statusRaw.includes('SUSPEND') || statusRaw.includes('LOCK') || statusRaw.includes('OFF') || isExpiredRow) {
                 status = 'SUSPENDED';
               } else if (due > 0 || statusRaw.includes('DUE') || statusRaw.includes('UNPAID')) {
                 status = 'DUE';
+              }
+              if (isExpiredRow && !/expired/i.test(billingCycle)) {
+                billingCycle = (billingCycle ? (billingCycle + ' • Expired') : 'Expired').slice(0, 40);
               }
 
               var rowPass = '';

@@ -24,6 +24,17 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Locale
+
+enum class PppoeAccountFilter(val label: String) {
+    ALL("All"),
+    ACTIVE("Active"),
+    SUSPENDED("Suspended"),
+    EXPIRED("Expired"),
+    DUE("Bill Due")
+}
 
 data class PanelRefreshOutcome(
     val panelSyncedCount: Int = 0,
@@ -32,13 +43,14 @@ data class PanelRefreshOutcome(
 
 data class PppoeDashboardUiState(
     val searchQuery: String = "",
-    val selectedStatus: ConnectionStatus? = null,
+    val selectedFilter: PppoeAccountFilter = PppoeAccountFilter.ALL,
     val allSubscribers: List<SyncedSubscriber> = emptyList(),
     val filteredSubscribers: List<SyncedSubscriber> = emptyList(),
     val totalCount: Int = 0,
     val activeCount: Int = 0,
     val dueCount: Int = 0,
     val suspendedCount: Int = 0,
+    val expiredCount: Int = 0,
     val totalDueBdt: Long = 0L,
     val monthlyRecurringTotalBdt: Long = 0L,
     val defaultPortalPassword: String = MainPanelDomBridge.defaultPppoePortalPassword()
@@ -52,8 +64,8 @@ class PppoeDashboardViewModel(
     private val _searchQuery = MutableStateFlow("")
     val searchQuery: StateFlow<String> = _searchQuery.asStateFlow()
 
-    private val _selectedStatus = MutableStateFlow<ConnectionStatus?>(null)
-    val selectedStatus: StateFlow<ConnectionStatus?> = _selectedStatus.asStateFlow()
+    private val _selectedFilter = MutableStateFlow(PppoeAccountFilter.ALL)
+    val selectedFilter: StateFlow<PppoeAccountFilter> = _selectedFilter.asStateFlow()
 
     private val _isBusy = MutableStateFlow(false)
     val isBusy: StateFlow<Boolean> = _isBusy.asStateFlow()
@@ -98,21 +110,28 @@ class PppoeDashboardViewModel(
     val uiState: StateFlow<PppoeDashboardUiState> = combine(
         mergedSubscribersFlow,
         _searchQuery,
-        _selectedStatus
-    ) { subscribers, query, statusFilter ->
+        _selectedFilter
+    ) { subscribers, query, accountFilter ->
+        val nowMillis = System.currentTimeMillis()
         val filtered = filterSubscribers(
             subscribers = subscribers,
             query = query,
-            statusFilter = statusFilter
+            filter = accountFilter,
+            nowMillis = nowMillis
         )
         var active = 0
         var due = 0
         var suspended = 0
+        var expired = 0
         var totalDue = 0L
         var monthlyRecurring = 0L
         subscribers.forEach { sub ->
+            val subExpired = isSubscriberExpired(sub, nowMillis)
+            if (subExpired) {
+                expired++
+            }
             when (ConnectionStatus.fromRaw(sub.connectionStatus)) {
-                ConnectionStatus.ACTIVE -> active++
+                ConnectionStatus.ACTIVE -> if (!subExpired) active++
                 ConnectionStatus.DUE -> due++
                 ConnectionStatus.SUSPENDED -> suspended++
             }
@@ -121,13 +140,14 @@ class PppoeDashboardViewModel(
         }
         PppoeDashboardUiState(
             searchQuery = query,
-            selectedStatus = statusFilter,
+            selectedFilter = accountFilter,
             allSubscribers = subscribers,
             filteredSubscribers = filtered,
             totalCount = subscribers.size,
             activeCount = active,
             dueCount = due,
             suspendedCount = suspended,
+            expiredCount = expired,
             totalDueBdt = totalDue,
             monthlyRecurringTotalBdt = monthlyRecurring,
             defaultPortalPassword = defaultPassword
@@ -146,13 +166,17 @@ class PppoeDashboardViewModel(
         _searchQuery.value = ""
     }
 
-    fun selectStatusFilter(status: ConnectionStatus?) {
-        _selectedStatus.value = if (_selectedStatus.value == status) null else status
+    fun selectAccountFilter(filter: PppoeAccountFilter) {
+        _selectedFilter.value = if (filter != PppoeAccountFilter.ALL && _selectedFilter.value == filter) {
+            PppoeAccountFilter.ALL
+        } else {
+            filter
+        }
     }
 
     fun clearAllFilters() {
         _searchQuery.value = ""
-        _selectedStatus.value = null
+        _selectedFilter.value = PppoeAccountFilter.ALL
     }
 
     fun refreshFromPanel(onRequestPanelSync: (suspend () -> PanelRefreshOutcome)? = null) {
@@ -296,17 +320,92 @@ class PppoeDashboardViewModel(
     }
 
     companion object {
+        private val EXPLICIT_EXPIRED_REGEX = Regex("\\bexpired\\b", RegexOption.IGNORE_CASE)
+        private val DATE_CANDIDATE_REGEXES = listOf(
+            Regex("\\b\\d{4}[-/]\\d{1,2}[-/]\\d{1,2}\\b") to listOf("yyyy-MM-dd", "yyyy/MM/dd"),
+            Regex("\\b\\d{1,2}[-/]\\d{1,2}[-/]\\d{4}\\b") to listOf("dd-MM-yyyy", "dd/MM/yyyy"),
+            Regex("\\b\\d{1,2}[-\\s][A-Za-z]{3}[-\\s]\\d{4}\\b") to listOf("dd MMM yyyy", "dd-MMM-yyyy"),
+            Regex("\\b[A-Za-z]{3}\\s+\\d{1,2},\\s*\\d{4}\\b") to listOf("MMM dd, yyyy")
+        )
+
+        fun isSubscriberExpired(
+            subscriber: SyncedSubscriber,
+            nowMillis: Long = System.currentTimeMillis()
+        ): Boolean {
+            if (subscriber.connectionStatus.equals("EXPIRED", ignoreCase = true)) {
+                return true
+            }
+            val cycle = subscriber.billingCycle.trim()
+            if (cycle.isEmpty()) return false
+            if (EXPLICIT_EXPIRED_REGEX.containsMatchIn(cycle)) {
+                return true
+            }
+            val parsedDateMillis = parseExpiryDateStartMillis(cycle) ?: return false
+            return parsedDateMillis < startOfDayMillis(nowMillis)
+        }
+
+        private fun parseExpiryDateStartMillis(text: String): Long? {
+            for ((regex, formats) in DATE_CANDIDATE_REGEXES) {
+                val match = regex.find(text)?.value ?: continue
+                for (pattern in formats) {
+                    val sdf = SimpleDateFormat(pattern, Locale.US).apply {
+                        isLenient = false
+                    }
+                    val parsed = runCatching { sdf.parse(match) }.getOrNull()
+                    if (parsed != null) {
+                        return startOfDayMillis(parsed.time)
+                    }
+                }
+            }
+            return null
+        }
+
+        private fun startOfDayMillis(timeMillis: Long): Long {
+            val cal = Calendar.getInstance()
+            cal.timeInMillis = timeMillis
+            cal.set(Calendar.HOUR_OF_DAY, 0)
+            cal.set(Calendar.MINUTE, 0)
+            cal.set(Calendar.SECOND, 0)
+            cal.set(Calendar.MILLISECOND, 0)
+            return cal.timeInMillis
+        }
+
         fun filterSubscribers(
             subscribers: List<SyncedSubscriber>,
             query: String,
-            statusFilter: ConnectionStatus? = null
+            statusFilter: ConnectionStatus?
+        ): List<SyncedSubscriber> {
+            val mapped = when (statusFilter) {
+                null -> PppoeAccountFilter.ALL
+                ConnectionStatus.ACTIVE -> PppoeAccountFilter.ACTIVE
+                ConnectionStatus.DUE -> PppoeAccountFilter.DUE
+                ConnectionStatus.SUSPENDED -> PppoeAccountFilter.SUSPENDED
+            }
+            return filterSubscribers(subscribers = subscribers, query = query, filter = mapped)
+        }
+
+        fun filterSubscribers(
+            subscribers: List<SyncedSubscriber>,
+            query: String,
+            filter: PppoeAccountFilter = PppoeAccountFilter.ALL,
+            nowMillis: Long = System.currentTimeMillis()
         ): List<SyncedSubscriber> {
             val trimmed = query.trim()
             val normalizedQueryKey = MainPanelDomBridge.normalizeSubscriberKey(trimmed)
             return subscribers.filter { sub ->
-                val matchesStatus = statusFilter == null ||
-                    ConnectionStatus.fromRaw(sub.connectionStatus) == statusFilter
-                if (!matchesStatus) return@filter false
+                val matchesFilter = when (filter) {
+                    PppoeAccountFilter.ALL -> true
+                    PppoeAccountFilter.ACTIVE ->
+                        ConnectionStatus.fromRaw(sub.connectionStatus) == ConnectionStatus.ACTIVE &&
+                            !isSubscriberExpired(sub, nowMillis)
+                    PppoeAccountFilter.SUSPENDED ->
+                        ConnectionStatus.fromRaw(sub.connectionStatus) == ConnectionStatus.SUSPENDED
+                    PppoeAccountFilter.EXPIRED ->
+                        isSubscriberExpired(sub, nowMillis)
+                    PppoeAccountFilter.DUE ->
+                        ConnectionStatus.fromRaw(sub.connectionStatus) == ConnectionStatus.DUE
+                }
+                if (!matchesFilter) return@filter false
 
                 if (trimmed.isEmpty()) return@filter true
 

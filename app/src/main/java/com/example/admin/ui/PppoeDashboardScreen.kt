@@ -116,6 +116,7 @@ import androidx.lifecycle.viewmodel.viewModelFactory
 import androidx.swiperefreshlayout.widget.SwipeRefreshLayout
 import com.example.R
 import com.example.admin.PanelRefreshOutcome
+import com.example.admin.PppoeAccountFilter
 import com.example.admin.PppoeDashboardUiState
 import com.example.admin.PppoeDashboardViewModel
 import com.example.customer.AdminSyncRepository
@@ -197,7 +198,7 @@ fun PppoeDashboardScreen(
                 focusManager.clearFocus(force = true)
                 viewModel.clearSearch()
             },
-            onSelectStatus = viewModel::selectStatusFilter,
+            onSelectFilter = viewModel::selectAccountFilter,
             onRefreshFromPanel = triggerPanelRefresh,
             onAddUser = {
                 focusManager.clearFocus(force = true)
@@ -396,7 +397,7 @@ private fun DashboardUserListContent(
                     .padding(top = 4.dp)
             ) {
                 Text(
-                    text = if (uiState.searchQuery.isBlank() && uiState.selectedStatus == null) {
+                    text = if (uiState.searchQuery.isBlank() && uiState.selectedFilter == PppoeAccountFilter.ALL) {
                         stringResource(R.string.dashboard_all_accounts_count, uiState.filteredSubscribers.size)
                     } else {
                         stringResource(
@@ -410,7 +411,7 @@ private fun DashboardUserListContent(
                     fontWeight = FontWeight.Bold
                 )
 
-                if (uiState.searchQuery.isNotBlank() || uiState.selectedStatus != null) {
+                if (uiState.searchQuery.isNotBlank() || uiState.selectedFilter != PppoeAccountFilter.ALL) {
                     Text(
                         text = stringResource(R.string.dashboard_clear_filters),
                         style = MaterialTheme.typography.labelLarge,
@@ -436,6 +437,7 @@ private fun DashboardUserListContent(
             item(key = "no_match_state") {
                 DashboardNoSearchMatchState(
                     query = uiState.searchQuery,
+                    selectedFilter = uiState.selectedFilter,
                     onClearFilters = onClearAllFilters
                 )
             }
@@ -536,7 +538,7 @@ private fun DashboardHeaderWithSearch(
     isRefreshing: Boolean,
     onSearchQueryChange: (String) -> Unit,
     onClearSearch: () -> Unit,
-    onSelectStatus: (ConnectionStatus?) -> Unit,
+    onSelectFilter: (PppoeAccountFilter) -> Unit,
     onRefreshFromPanel: () -> Unit,
     onAddUser: () -> Unit,
     onOpenAdminSync: () -> Unit,
@@ -699,42 +701,53 @@ private fun DashboardHeaderWithSearch(
 
         LazyRow(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
-            modifier = Modifier.fillMaxWidth()
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("dashboard_filter_row")
         ) {
             item {
                 DashboardFilterChip(
                     label = stringResource(R.string.dashboard_filter_all, uiState.totalCount),
-                    selected = uiState.selectedStatus == null,
+                    selected = uiState.selectedFilter == PppoeAccountFilter.ALL,
                     accentColor = RocketBlue,
-                    onClick = { onSelectStatus(null) },
+                    onClick = { onSelectFilter(PppoeAccountFilter.ALL) },
                     testTag = "dashboard_filter_all"
                 )
             }
             item {
                 DashboardFilterChip(
                     label = stringResource(R.string.dashboard_filter_active, uiState.activeCount),
-                    selected = uiState.selectedStatus == ConnectionStatus.ACTIVE,
+                    selected = uiState.selectedFilter == PppoeAccountFilter.ACTIVE,
                     accentColor = StatusSuccess,
-                    onClick = { onSelectStatus(ConnectionStatus.ACTIVE) },
+                    onClick = { onSelectFilter(PppoeAccountFilter.ACTIVE) },
                     testTag = "dashboard_filter_active"
                 )
             }
             item {
                 DashboardFilterChip(
-                    label = stringResource(R.string.dashboard_filter_due, uiState.dueCount),
-                    selected = uiState.selectedStatus == ConnectionStatus.DUE,
-                    accentColor = StatusWarning,
-                    onClick = { onSelectStatus(ConnectionStatus.DUE) },
-                    testTag = "dashboard_filter_due"
+                    label = stringResource(R.string.dashboard_filter_suspended, uiState.suspendedCount),
+                    selected = uiState.selectedFilter == PppoeAccountFilter.SUSPENDED,
+                    accentColor = StatusError,
+                    onClick = { onSelectFilter(PppoeAccountFilter.SUSPENDED) },
+                    testTag = "dashboard_filter_suspended"
                 )
             }
             item {
                 DashboardFilterChip(
-                    label = stringResource(R.string.dashboard_filter_suspended, uiState.suspendedCount),
-                    selected = uiState.selectedStatus == ConnectionStatus.SUSPENDED,
-                    accentColor = StatusError,
-                    onClick = { onSelectStatus(ConnectionStatus.SUSPENDED) },
-                    testTag = "dashboard_filter_suspended"
+                    label = stringResource(R.string.dashboard_filter_expired, uiState.expiredCount),
+                    selected = uiState.selectedFilter == PppoeAccountFilter.EXPIRED,
+                    accentColor = StatusWarning,
+                    onClick = { onSelectFilter(PppoeAccountFilter.EXPIRED) },
+                    testTag = "dashboard_filter_expired"
+                )
+            }
+            item {
+                DashboardFilterChip(
+                    label = stringResource(R.string.dashboard_filter_due, uiState.dueCount),
+                    selected = uiState.selectedFilter == PppoeAccountFilter.DUE,
+                    accentColor = RocketCyan,
+                    onClick = { onSelectFilter(PppoeAccountFilter.DUE) },
+                    testTag = "dashboard_filter_due"
                 )
             }
         }
@@ -922,9 +935,9 @@ private fun DashboardMetricsStrip(uiState: PppoeDashboardUiState) {
                 modifier = Modifier.weight(1f)
             )
             DashboardKpiTile(
-                label = stringResource(R.string.dashboard_kpi_due_users),
-                value = uiState.dueCount.toString(),
-                accentColor = if (uiState.dueCount > 0) StatusWarning else StatusSuccess,
+                label = stringResource(R.string.dashboard_kpi_suspended),
+                value = uiState.suspendedCount.toString(),
+                accentColor = if (uiState.suspendedCount > 0) StatusError else StatusSuccess,
                 modifier = Modifier.weight(1f)
             )
         }
@@ -932,6 +945,12 @@ private fun DashboardMetricsStrip(uiState: PppoeDashboardUiState) {
             horizontalArrangement = Arrangement.spacedBy(10.dp),
             modifier = Modifier.fillMaxWidth()
         ) {
+            DashboardKpiTile(
+                label = stringResource(R.string.dashboard_kpi_expired),
+                value = uiState.expiredCount.toString(),
+                accentColor = if (uiState.expiredCount > 0) StatusWarning else StatusSuccess,
+                modifier = Modifier.weight(1f)
+            )
             DashboardKpiTile(
                 label = stringResource(R.string.dashboard_kpi_monthly_billing),
                 value = "৳${uiState.monthlyRecurringTotalBdt}",
@@ -1002,10 +1021,13 @@ private fun PppoeUserAccountCard(
     onEditSubscriber: () -> Unit
 ) {
     val status = ConnectionStatus.fromRaw(subscriber.connectionStatus)
-    val statusColor = when (status) {
-        ConnectionStatus.ACTIVE -> StatusSuccess
-        ConnectionStatus.DUE -> StatusWarning
-        ConnectionStatus.SUSPENDED -> StatusError
+    val isExpired = remember(subscriber.connectionStatus, subscriber.billingCycle) {
+        PppoeDashboardViewModel.isSubscriberExpired(subscriber)
+    }
+    val statusColor = when {
+        status == ConnectionStatus.SUSPENDED -> StatusError
+        isExpired || status == ConnectionStatus.DUE -> StatusWarning
+        else -> StatusSuccess
     }
 
     Surface(
@@ -1076,18 +1098,43 @@ private fun PppoeUserAccountCard(
 
                 Spacer(modifier = Modifier.width(8.dp))
 
-                Surface(
-                    color = statusColor.copy(alpha = 0.16f),
-                    shape = CircleShape,
-                    modifier = Modifier.border(1.dp, statusColor.copy(alpha = 0.55f), CircleShape)
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(
-                        text = status.label,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = statusColor,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
-                    )
+                    if (isExpired) {
+                        Surface(
+                            color = StatusWarning.copy(alpha = 0.18f),
+                            shape = CircleShape,
+                            modifier = Modifier
+                                .border(1.dp, StatusWarning.copy(alpha = 0.65f), CircleShape)
+                                .testTag("dashboard_card_expired_badge_${subscriber.subscriberKey}")
+                        ) {
+                            Text(
+                                text = stringResource(R.string.dashboard_status_expired),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = StatusWarning,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)
+                            )
+                        }
+                    }
+
+                    if (!isExpired || status != ConnectionStatus.SUSPENDED || !subscriber.billingCycle.equals("Expired", ignoreCase = true)) {
+                        Surface(
+                            color = statusColor.copy(alpha = 0.16f),
+                            shape = CircleShape,
+                            modifier = Modifier.border(1.dp, statusColor.copy(alpha = 0.55f), CircleShape)
+                        ) {
+                            Text(
+                                text = status.label,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = statusColor,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                            )
+                        }
+                    }
                 }
             }
 
@@ -1588,10 +1635,25 @@ private fun EditDashboardSubscriberDialog(
                         color = RocketCyan
                     )
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        val isMarkedExpired = PppoeDashboardViewModel.isSubscriberExpired(
+                            (existing ?: SyncedSubscriber()).copy(
+                                connectionStatus = connectionStatus.name,
+                                billingCycle = billingCycle
+                            )
+                        )
+
                         ConnectionStatus.entries.forEach { item ->
+                            val chipSelected = connectionStatus == item && !(item == ConnectionStatus.SUSPENDED && isMarkedExpired)
                             FilterChip(
-                                selected = connectionStatus == item,
-                                onClick = { connectionStatus = item },
+                                selected = chipSelected,
+                                onClick = {
+                                    connectionStatus = item
+                                    if (item != ConnectionStatus.SUSPENDED && isMarkedExpired) {
+                                        billingCycle = "Monthly • Due 10th"
+                                    } else if (item == ConnectionStatus.SUSPENDED && billingCycle.equals("Expired", ignoreCase = true)) {
+                                        billingCycle = "Monthly • Due 10th"
+                                    }
+                                },
                                 label = { Text(item.label) },
                                 colors = FilterChipDefaults.filterChipColors(
                                     selectedContainerColor = RocketBlue,
@@ -1601,6 +1663,27 @@ private fun EditDashboardSubscriberDialog(
                                 )
                             )
                         }
+                        FilterChip(
+                            selected = isMarkedExpired,
+                            onClick = {
+                                connectionStatus = ConnectionStatus.SUSPENDED
+                                if (!isMarkedExpired) {
+                                    billingCycle = if (billingCycle.isBlank() || billingCycle == "Monthly • Due 10th") {
+                                        "Expired"
+                                    } else {
+                                        "$billingCycle • Expired".take(40)
+                                    }
+                                }
+                            },
+                            label = { Text(stringResource(R.string.dashboard_status_expired)) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = StatusWarning,
+                                selectedLabelColor = PureWhite,
+                                containerColor = RocketNavyElevated,
+                                labelColor = LightTextSecondary
+                            ),
+                            modifier = Modifier.testTag("dashboard_dialog_status_expired")
+                        )
                     }
                 }
             }
@@ -1733,6 +1816,7 @@ private fun DashboardEmptyState(
 @Composable
 private fun DashboardNoSearchMatchState(
     query: String,
+    selectedFilter: PppoeAccountFilter,
     onClearFilters: () -> Unit
 ) {
     Surface(
@@ -1764,7 +1848,7 @@ private fun DashboardNoSearchMatchState(
                 text = if (query.isNotBlank()) {
                     stringResource(R.string.dashboard_no_match_query_subtitle, query)
                 } else {
-                    stringResource(R.string.dashboard_no_match_filter_subtitle)
+                    stringResource(R.string.dashboard_no_match_filter_subtitle, selectedFilter.label)
                 },
                 style = MaterialTheme.typography.bodySmall,
                 color = LightTextSecondary,
