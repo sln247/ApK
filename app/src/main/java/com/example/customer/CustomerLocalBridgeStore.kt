@@ -1,0 +1,1092 @@
+package com.example.customer
+
+import android.content.Context
+import com.google.firebase.Timestamp
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.util.UUID
+
+class CustomerLocalBridgeStore(private val storageFile: File) {
+
+    private data class SnapshotState(
+        val activeSession: CustomerSession? = null,
+        val ispConfig: IspPublicConfig? = null,
+        val subscribers: Map<String, SyncedSubscriber> = emptyMap(),
+        val profiles: Map<String, BillingProfile> = emptyMap(),
+        val payments: List<MfsPayment> = emptyList(),
+        val complaints: List<CustomerComplaint> = emptyList()
+    )
+
+    private val mutex = Mutex()
+    private val state = MutableStateFlow(loadFromDisk())
+
+    fun observeActiveSession(): Flow<CustomerSession?> = state.map { it.activeSession }
+
+    fun getCurrentSession(): CustomerSession? = state.value.activeSession
+
+    fun observeIspPublicConfig(): Flow<IspPublicConfig?> = state.map { it.ispConfig }
+
+    fun observeLocalSubscribers(): Flow<List<SyncedSubscriber>> = state.map { snap ->
+        snap.subscribers.values.sortedByDescending { it.updatedAt ?: Timestamp(0, 0) }
+    }
+
+    fun getLocalSubscribersSnapshot(): List<SyncedSubscriber> =
+        state.value.subscribers.values.sortedByDescending { it.updatedAt ?: Timestamp(0, 0) }
+
+    fun observeSyncedSubscriber(subscriberKey: String): Flow<SyncedSubscriber?> {
+        val cleanKey = MainPanelDomBridge.normalizeSubscriberKey(subscriberKey)
+        return state.map { it.subscribers[cleanKey] }
+    }
+
+    fun observeBillingProfile(userId: String): Flow<BillingProfile?> =
+        state.map { it.profiles[userId] }
+
+    fun observePayments(userId: String): Flow<List<MfsPayment>> = state.map { snap ->
+        snap.payments
+            .filter { it.userId == userId }
+            .sortedByDescending { it.createdAt ?: Timestamp(0, 0) }
+    }
+
+    fun observeAllPayments(): Flow<List<MfsPayment>> = state.map { snap ->
+        snap.payments.sortedByDescending { it.createdAt ?: Timestamp(0, 0) }
+    }
+
+    fun observeComplaints(userId: String): Flow<List<CustomerComplaint>> = state.map { snap ->
+        snap.complaints
+            .filter { it.userId == userId }
+            .sortedByDescending { it.createdAt ?: Timestamp(0, 0) }
+    }
+
+    fun observeAllComplaints(): Flow<List<CustomerComplaint>> = state.map { snap ->
+        snap.complaints.sortedByDescending { it.createdAt ?: Timestamp(0, 0) }
+    }
+
+    suspend fun setActiveSession(session: CustomerSession?) {
+        mutex.withLock {
+            updateAndPersist { it.copy(activeSession = session) }
+        }
+    }
+
+    suspend fun mirrorIspPublicConfig(config: IspPublicConfig) {
+        mutex.withLock {
+            updateAndPersist { it.copy(ispConfig = config) }
+        }
+    }
+
+    suspend fun mirrorSingleSubscriber(subscriber: SyncedSubscriber) {
+        mutex.withLock {
+            updateAndPersist { cur ->
+                val updatedSubs = cur.subscribers + (subscriber.subscriberKey to subscriber)
+                val userKey = "pppoe_${subscriber.subscriberKey}"
+                val existingProfile = cur.profiles[userKey]
+                val updatedProfiles = if (existingProfile != null) {
+                    val syncedProfile = existingProfile.copy(
+                        customerName = subscriber.customerName,
+                        subscriberId = subscriber.subscriberId,
+                        linkedSubscriberKey = subscriber.subscriberKey,
+                        phoneNumber = subscriber.phoneNumber,
+                        packageName = subscriber.packageName,
+                        monthlyFeeBdt = subscriber.monthlyFeeBdt,
+                        dueAmountBdt = subscriber.dueAmountBdt,
+                        billingCycle = subscriber.billingCycle,
+                        connectionStatus = subscriber.connectionStatus,
+                        updatedAt = subscriber.updatedAt ?: nowTimestamp()
+                    )
+                    cur.profiles + (userKey to syncedProfile)
+                } else {
+                    cur.profiles
+                }
+                cur.copy(subscribers = updatedSubs, profiles = updatedProfiles)
+            }
+        }
+    }
+
+    suspend fun mirrorSyncedSubscribers(list: List<SyncedSubscriber>) {
+        if (list.isEmpty()) return
+        mutex.withLock {
+            updateAndPersist { cur ->
+                val merged = cur.subscribers.toMutableMap()
+                list.forEach { sub ->
+                    if (sub.subscriberKey.isNotBlank()) {
+                        val existing = merged[sub.subscriberKey]
+                        val resolvedToken = sub.claimToken.ifBlank { existing?.claimToken.orEmpty() }
+                        merged[sub.subscriberKey] = sub.copy(claimToken = resolvedToken)
+                    }
+                }
+                cur.copy(subscribers = merged)
+            }
+        }
+    }
+
+    suspend fun applyAutoSyncSnapshot(
+        snapshot: AutoSyncSnapshot,
+        fallbackPortalPassword: String = ""
+    ): AutoSyncApplyResult {
+        val trimmedFallback = fallbackPortalPassword.trim()
+        return mutex.withLock {
+            val cur = state.value
+            val now = nowTimestamp()
+
+            val prevConfig = cur.ispConfig
+            val nextBkash = snapshot.bkashNumber.ifBlank { prevConfig?.bkashMerchantNumber.orEmpty() }
+            val nextNagad = snapshot.nagadNumber.ifBlank { prevConfig?.nagadMerchantNumber.orEmpty() }
+            val nextRocket = snapshot.rocketNumber.ifBlank { prevConfig?.rocketMerchantNumber.orEmpty() }
+            val nextIspName = snapshot.ispName.ifBlank { prevConfig?.ispName ?: "Rocket Internet ISP" }
+            val nextNotice = snapshot.supportNotice.ifBlank { prevConfig?.supportNotice.orEmpty() }
+
+            val walletsChanged = (
+                nextBkash != prevConfig?.bkashMerchantNumber.orEmpty() ||
+                    nextNagad != prevConfig?.nagadMerchantNumber.orEmpty() ||
+                    nextRocket != prevConfig?.rocketMerchantNumber.orEmpty() ||
+                    nextIspName != prevConfig?.ispName.orEmpty() ||
+                    nextNotice != prevConfig?.supportNotice.orEmpty()
+                ) && (
+                nextBkash.isNotBlank() || nextNagad.isNotBlank() || nextRocket.isNotBlank() || snapshot.ispName.isNotBlank()
+                )
+
+            val updatedConfig = if (
+                nextBkash.isNotBlank() || nextNagad.isNotBlank() || nextRocket.isNotBlank() ||
+                snapshot.ispName.isNotBlank() || snapshot.supportNotice.isNotBlank()
+            ) {
+                IspPublicConfig(
+                    ispName = nextIspName,
+                    bkashMerchantNumber = nextBkash,
+                    nagadMerchantNumber = nextNagad,
+                    rocketMerchantNumber = nextRocket,
+                    supportNotice = nextNotice,
+                    updatedByUid = prevConfig?.updatedByUid.orEmpty(),
+                    createdAt = prevConfig?.createdAt ?: now,
+                    updatedAt = now
+                )
+            } else {
+                prevConfig
+            }
+
+            val updatedSubs = cur.subscribers
+                .filterNot { (k, v) ->
+                    MainPanelDomBridge.isJunkSubscriberIdentifier(k) ||
+                        MainPanelDomBridge.isJunkSubscriberIdentifier(v.subscriberId)
+                }
+                .toMutableMap()
+            val updatedProfiles = cur.profiles.toMutableMap()
+            var newCount = 0
+
+            snapshot.subscribers.forEach { row ->
+                if (MainPanelDomBridge.isJunkSubscriberIdentifier(row.subscriberId)) return@forEach
+                val key = MainPanelDomBridge.normalizeSubscriberKey(row.subscriberId)
+                if (key.length < 2) return@forEach
+                val existing = updatedSubs[key]
+                if (existing == null) newCount++
+
+                val resolvedClaimToken = when {
+                    row.pppoePassword.length in 4..64 -> MainPanelDomBridge.computeClaimToken(key, row.pppoePassword)
+                    !existing?.claimToken.isNullOrBlank() -> existing!!.claimToken
+                    trimmedFallback.length in 4..64 -> MainPanelDomBridge.computeClaimToken(key, trimmedFallback)
+                    else -> ""
+                }
+
+                val mergedSub = SyncedSubscriber(
+                    subscriberKey = key,
+                    subscriberId = row.subscriberId,
+                    customerName = row.customerName.ifBlank { existing?.customerName ?: row.subscriberId },
+                    phoneNumber = row.phoneNumber.ifBlank { existing?.phoneNumber.orEmpty() },
+                    packageName = row.packageName.ifBlank { existing?.packageName ?: "Rocket Fiber Broadband" },
+                    monthlyFeeBdt = if (row.monthlyFeeBdt > 0L) row.monthlyFeeBdt else (existing?.monthlyFeeBdt ?: 0L),
+                    dueAmountBdt = row.dueAmountBdt,
+                    billingCycle = row.billingCycle.ifBlank { existing?.billingCycle ?: "Monthly • Due 10th" },
+                    connectionStatus = row.connectionStatus.name,
+                    claimToken = resolvedClaimToken,
+                    linkedUserId = existing?.linkedUserId.orEmpty(),
+                    syncedByAdminUid = existing?.syncedByAdminUid ?: "auto_panel_sync",
+                    createdAt = existing?.createdAt ?: now,
+                    updatedAt = now
+                )
+                updatedSubs[key] = mergedSub
+
+                val userKey = "pppoe_$key"
+                val existingProfile = updatedProfiles[userKey]
+                if (existingProfile != null) {
+                    updatedProfiles[userKey] = existingProfile.copy(
+                        customerName = mergedSub.customerName,
+                        subscriberId = mergedSub.subscriberId,
+                        linkedSubscriberKey = mergedSub.subscriberKey,
+                        phoneNumber = mergedSub.phoneNumber,
+                        packageName = mergedSub.packageName,
+                        monthlyFeeBdt = mergedSub.monthlyFeeBdt,
+                        dueAmountBdt = mergedSub.dueAmountBdt,
+                        connectionStatus = mergedSub.connectionStatus,
+                        bkashMerchantNumber = nextBkash.ifBlank { existingProfile.bkashMerchantNumber },
+                        nagadMerchantNumber = nextNagad.ifBlank { existingProfile.nagadMerchantNumber },
+                        rocketMerchantNumber = nextRocket.ifBlank { existingProfile.rocketMerchantNumber },
+                        updatedAt = now
+                    )
+                }
+            }
+
+            if (updatedConfig != null && snapshot.subscribers.isEmpty()) {
+                updatedProfiles.keys.toList().forEach { uid ->
+                    val p = updatedProfiles[uid] ?: return@forEach
+                    updatedProfiles[uid] = p.copy(
+                        bkashMerchantNumber = nextBkash.ifBlank { p.bkashMerchantNumber },
+                        nagadMerchantNumber = nextNagad.ifBlank { p.nagadMerchantNumber },
+                        rocketMerchantNumber = nextRocket.ifBlank { p.rocketMerchantNumber },
+                        updatedAt = now
+                    )
+                }
+            }
+
+            updateAndPersist {
+                it.copy(
+                    ispConfig = updatedConfig,
+                    subscribers = updatedSubs,
+                    profiles = updatedProfiles
+                )
+            }
+
+            val needingPassword = updatedSubs.values.count { it.claimToken.isBlank() }
+            AutoSyncApplyResult(
+                totalSubscribersSynced = snapshot.subscribers.size,
+                newSubscribersAdded = newCount,
+                walletsUpdated = walletsChanged,
+                subscribersNeedingPasswordCount = needingPassword
+            )
+        }
+    }
+
+    suspend fun applyPortalPasswordToUnclaimed(password: String): Int {
+        val trimmedPass = password.trim()
+        require(trimmedPass.length in 4..64) { "Portal Password must be 4–64 characters." }
+        return mutex.withLock {
+            val now = nowTimestamp()
+            var updatedCount = 0
+            updateAndPersist { cur ->
+                val updatedSubs = cur.subscribers.mapValues { (key, sub) ->
+                    if (sub.claimToken.isBlank()) {
+                        updatedCount++
+                        sub.copy(
+                            claimToken = MainPanelDomBridge.computeClaimToken(key, trimmedPass),
+                            updatedAt = now
+                        )
+                    } else {
+                        sub
+                    }
+                }
+                cur.copy(subscribers = updatedSubs)
+            }
+            updatedCount
+        }
+    }
+
+    suspend fun upsertLocalSubscriber(
+        subscriberId: String,
+        pppoePassword: String,
+        customerName: String,
+        phoneNumber: String,
+        packageName: String,
+        monthlyFeeBdt: Long,
+        dueAmountBdt: Long,
+        billingCycle: String,
+        connectionStatus: ConnectionStatus
+    ): Result<SyncedSubscriber> = runCatching {
+        val trimmedSubId = subscriberId.trim()
+        val key = MainPanelDomBridge.normalizeSubscriberKey(trimmedSubId)
+        val trimmedPass = pppoePassword.trim()
+        val trimmedName = customerName.trim().ifBlank { trimmedSubId }
+        val trimmedPhone = phoneNumber.trim().take(20)
+        val trimmedPkg = packageName.trim().ifBlank { "Rocket Fiber Broadband" }.take(60)
+        val trimmedCycle = billingCycle.trim().ifBlank { "Monthly • Due 10th" }.take(40)
+
+        require(trimmedSubId.length in 2..40 && key.length >= 2 && !MainPanelDomBridge.isJunkSubscriberIdentifier(trimmedSubId)) {
+            "Enter a valid ID/IP (PPPoE Username) of 2–40 characters."
+        }
+        require(trimmedPass.length in 4..64) { "PPPoE Password must be 4–64 characters." }
+        require(trimmedName.length in 2..80) { "Customer name must be 2–80 characters." }
+        require(monthlyFeeBdt in 0L..1_000_000L) { "Monthly fee must be 0–1,000,000 BDT." }
+        require(dueAmountBdt in 0L..1_000_000L) { "Due amount must be 0–1,000,000 BDT." }
+
+        mutex.withLock {
+            val now = nowTimestamp()
+            val cur = state.value
+            val existing = cur.subscribers[key]
+            val claimToken = MainPanelDomBridge.computeClaimToken(key, trimmedPass)
+            val saved = SyncedSubscriber(
+                subscriberKey = key,
+                subscriberId = trimmedSubId,
+                customerName = trimmedName.take(80),
+                phoneNumber = trimmedPhone,
+                packageName = trimmedPkg,
+                monthlyFeeBdt = monthlyFeeBdt,
+                dueAmountBdt = dueAmountBdt,
+                billingCycle = trimmedCycle,
+                connectionStatus = connectionStatus.name,
+                claimToken = claimToken,
+                linkedUserId = existing?.linkedUserId.orEmpty(),
+                syncedByAdminUid = existing?.syncedByAdminUid ?: "admin_dashboard",
+                createdAt = existing?.createdAt ?: now,
+                updatedAt = now
+            )
+            val userKey = "pppoe_$key"
+            val existingProfile = cur.profiles[userKey]
+            val updatedProfiles = if (existingProfile != null) {
+                cur.profiles + (userKey to existingProfile.copy(
+                    customerName = saved.customerName,
+                    subscriberId = saved.subscriberId,
+                    linkedSubscriberKey = saved.subscriberKey,
+                    phoneNumber = saved.phoneNumber,
+                    packageName = saved.packageName,
+                    monthlyFeeBdt = saved.monthlyFeeBdt,
+                    dueAmountBdt = saved.dueAmountBdt,
+                    billingCycle = saved.billingCycle,
+                    connectionStatus = saved.connectionStatus,
+                    updatedAt = now
+                ))
+            } else {
+                cur.profiles
+            }
+            updateAndPersist {
+                it.copy(
+                    subscribers = it.subscribers + (key to saved),
+                    profiles = updatedProfiles
+                )
+            }
+            saved
+        }
+    }
+
+    suspend fun markLocalSubscriberPaid(subscriberKey: String): SyncedSubscriber? {
+        val cleanKey = MainPanelDomBridge.normalizeSubscriberKey(subscriberKey)
+        if (cleanKey.length < 2) return null
+        return mutex.withLock {
+            val now = nowTimestamp()
+            val cur = state.value
+            val existing = cur.subscribers[cleanKey] ?: return@withLock null
+            val updatedSub = existing.copy(
+                dueAmountBdt = 0L,
+                connectionStatus = ConnectionStatus.ACTIVE.name,
+                updatedAt = now
+            )
+            val userKey = "pppoe_$cleanKey"
+            val existingProfile = cur.profiles[userKey]
+            val updatedProfiles = if (existingProfile != null) {
+                cur.profiles + (userKey to existingProfile.copy(
+                    dueAmountBdt = 0L,
+                    connectionStatus = ConnectionStatus.ACTIVE.name,
+                    updatedAt = now
+                ))
+            } else {
+                cur.profiles
+            }
+            updateAndPersist {
+                it.copy(
+                    subscribers = it.subscribers + (cleanKey to updatedSub),
+                    profiles = updatedProfiles
+                )
+            }
+            updatedSub
+        }
+    }
+
+    suspend fun updateLocalSubscriberStatus(
+        subscriberKey: String,
+        newStatus: ConnectionStatus
+    ): SyncedSubscriber? {
+        val cleanKey = MainPanelDomBridge.normalizeSubscriberKey(subscriberKey)
+        if (cleanKey.length < 2) return null
+        return mutex.withLock {
+            val now = nowTimestamp()
+            val cur = state.value
+            val existing = cur.subscribers[cleanKey] ?: return@withLock null
+            val updatedSub = existing.copy(
+                connectionStatus = newStatus.name,
+                updatedAt = now
+            )
+            val userKey = "pppoe_$cleanKey"
+            val existingProfile = cur.profiles[userKey]
+            val updatedProfiles = if (existingProfile != null) {
+                cur.profiles + (userKey to existingProfile.copy(
+                    connectionStatus = newStatus.name,
+                    updatedAt = now
+                ))
+            } else {
+                cur.profiles
+            }
+            updateAndPersist {
+                it.copy(
+                    subscribers = it.subscribers + (cleanKey to updatedSub),
+                    profiles = updatedProfiles
+                )
+            }
+            updatedSub
+        }
+    }
+
+    suspend fun authenticateWithPppoe(
+        pppoeUsername: String,
+        pppoePassword: String
+    ): Result<CustomerSession> {
+        val trimmedUser = pppoeUsername.trim()
+        val key = MainPanelDomBridge.normalizeSubscriberKey(trimmedUser)
+        val trimmedPass = pppoePassword.trim()
+        if (trimmedUser.length !in 2..40 || key.length < 2) {
+            return Result.failure(IllegalArgumentException("Enter your valid PPPoE Username / Customer ID."))
+        }
+        if (trimmedPass.length !in 4..64) {
+            return Result.failure(IllegalArgumentException("Enter your PPPoE Password (at least 4 characters)."))
+        }
+
+        val token = MainPanelDomBridge.computeClaimToken(key, trimmedPass)
+        return mutex.withLock {
+            val cur = state.value
+            val subscriber = cur.subscribers[key]
+                ?: return@withLock Result.failure(
+                    IllegalArgumentException(
+                        "PPPoE account not synced yet. Ask your ISP Admin to sync '$trimmedUser' in Cloud Panel -> Admin Sync."
+                    )
+                )
+
+            if (subscriber.claimToken.isBlank()) {
+                return@withLock Result.failure(
+                    IllegalArgumentException(
+                        "PPPoE account '${subscriber.subscriberId}' was auto-synced from Main Panel, but its PPPoE password is hidden by the Main Panel. Ask your ISP Admin to set a Portal Password in Cloud Panel -> Admin Sync."
+                    )
+                )
+            }
+
+            if (subscriber.claimToken != token) {
+                return@withLock Result.failure(
+                    IllegalArgumentException("Incorrect PPPoE Username or Password.")
+                )
+            }
+
+            val session = CustomerSession(
+                subscriberKey = subscriber.subscriberKey,
+                subscriberId = subscriber.subscriberId,
+                isCloudCustomTokenSession = false
+            )
+            val userKey = session.localUserId
+            val now = nowTimestamp()
+            val config = cur.ispConfig
+            val existingProfile = cur.profiles[userKey]
+            val profile = BillingProfile(
+                userId = userKey,
+                customerName = subscriber.customerName,
+                subscriberId = subscriber.subscriberId,
+                linkedSubscriberKey = subscriber.subscriberKey,
+                phoneNumber = subscriber.phoneNumber,
+                packageName = subscriber.packageName,
+                monthlyFeeBdt = subscriber.monthlyFeeBdt,
+                dueAmountBdt = subscriber.dueAmountBdt,
+                billingCycle = subscriber.billingCycle,
+                connectionStatus = subscriber.connectionStatus,
+                bkashMerchantNumber = config?.bkashMerchantNumber?.takeIf { it.isNotBlank() }
+                    ?: existingProfile?.bkashMerchantNumber.orEmpty(),
+                nagadMerchantNumber = config?.nagadMerchantNumber?.takeIf { it.isNotBlank() }
+                    ?: existingProfile?.nagadMerchantNumber.orEmpty(),
+                rocketMerchantNumber = config?.rocketMerchantNumber?.takeIf { it.isNotBlank() }
+                    ?: existingProfile?.rocketMerchantNumber.orEmpty(),
+                createdAt = existingProfile?.createdAt ?: now,
+                updatedAt = now
+            )
+
+            val updatedSub = subscriber.copy(linkedUserId = userKey, updatedAt = now)
+            updateAndPersist { s ->
+                s.copy(
+                    activeSession = session,
+                    subscribers = s.subscribers + (subscriber.subscriberKey to updatedSub),
+                    profiles = s.profiles + (userKey to profile)
+                )
+            }
+            Result.success(session)
+        }
+    }
+
+    suspend fun saveBillingProfile(
+        userId: String,
+        customerName: String,
+        subscriberId: String,
+        phoneNumber: String,
+        packageName: String,
+        monthlyFeeBdt: Long,
+        dueAmountBdt: Long,
+        billingCycle: String,
+        connectionStatus: ConnectionStatus,
+        bkashMerchantNumber: String,
+        nagadMerchantNumber: String,
+        rocketMerchantNumber: String
+    ): Result<Unit> = runCatching {
+        val trimmedName = customerName.trim()
+        val trimmedSubId = subscriberId.trim()
+        val trimmedPkg = packageName.trim()
+        val trimmedCycle = billingCycle.trim()
+
+        require(trimmedName.length in 2..80) { "Customer name must be 2–80 characters." }
+        require(trimmedSubId.length in 2..40) { "PPPoE Username / Customer ID must be 2–40 characters." }
+        require(trimmedPkg.length in 2..60) { "Package name must be 2–60 characters." }
+        require(trimmedCycle.length in 1..40) { "Billing cycle must be 1–40 characters." }
+        require(monthlyFeeBdt in 0L..1_000_000L) { "Monthly fee must be 0–1,000,000 BDT." }
+        require(dueAmountBdt in 0L..1_000_000L) { "Due amount must be 0–1,000,000 BDT." }
+
+        mutex.withLock {
+            val now = nowTimestamp()
+            updateAndPersist { cur ->
+                val existing = cur.profiles[userId]
+                val next = BillingProfile(
+                    userId = userId,
+                    customerName = trimmedName,
+                    subscriberId = trimmedSubId,
+                    linkedSubscriberKey = existing?.linkedSubscriberKey.orEmpty(),
+                    phoneNumber = phoneNumber.trim(),
+                    packageName = trimmedPkg,
+                    monthlyFeeBdt = monthlyFeeBdt,
+                    dueAmountBdt = dueAmountBdt,
+                    billingCycle = trimmedCycle,
+                    connectionStatus = connectionStatus.name,
+                    bkashMerchantNumber = bkashMerchantNumber.trim(),
+                    nagadMerchantNumber = nagadMerchantNumber.trim(),
+                    rocketMerchantNumber = rocketMerchantNumber.trim(),
+                    createdAt = existing?.createdAt ?: now,
+                    updatedAt = now
+                )
+                cur.copy(profiles = cur.profiles + (userId to next))
+            }
+        }
+    }
+
+    suspend fun submitMfsPayment(
+        userId: String,
+        subscriberId: String,
+        gateway: MfsGateway,
+        amountBdt: Long,
+        transactionId: String,
+        senderNumber: String,
+        billingMonth: String,
+        paymentType: PaymentCategory,
+        note: String,
+        verifyImmediately: Boolean
+    ): Result<Unit> = runCatching {
+        val trimmedSubId = subscriberId.trim()
+        val trimmedTrx = CustomerPortalRepository.normalizeTrxId(transactionId)
+        val trimmedSender = senderNumber.trim()
+        val senderDigits = CustomerPortalRepository.normalizeAccountNumber(trimmedSender)
+        val trimmedMonth = billingMonth.trim()
+        val trimmedNote = note.trim()
+
+        require(trimmedSubId.length in 2..40) { "PPPoE Username / Customer ID must be 2–40 characters." }
+        require(amountBdt in 1L..1_000_000L) { "Payment amount must be at least 1 BDT." }
+        require(trimmedTrx.length in 6..40 && trimmedTrx.all { it.isLetterOrDigit() || it == '-' }) {
+            "Enter a valid ${gateway.displayName} TxnID (at least 6 alphanumeric characters)."
+        }
+        require(trimmedSender.length in 6..20 && senderDigits.length in 10..15) {
+            "Enter a valid Send Money Account Number (10–15 digits)."
+        }
+        require(trimmedMonth.length in 3..32) { "Billing month must be 3–32 characters." }
+        require(trimmedNote.length <= 200) { "Note must be 200 characters or fewer." }
+
+        mutex.withLock {
+            val now = nowTimestamp()
+            val status = if (verifyImmediately) PaymentStatus.VERIFIED else PaymentStatus.SUBMITTED
+            val payment = MfsPayment(
+                id = UUID.randomUUID().toString().replace("-", "").take(20),
+                userId = userId,
+                subscriberId = trimmedSubId,
+                gateway = gateway.name,
+                amountBdt = amountBdt,
+                transactionId = trimmedTrx,
+                senderNumber = trimmedSender,
+                billingMonth = trimmedMonth,
+                paymentType = paymentType.name,
+                status = status.name,
+                note = trimmedNote,
+                createdAt = now,
+                updatedAt = now
+            )
+            updateAndPersist { cur ->
+                val withPayment = cur.copy(payments = listOf(payment) + cur.payments)
+                if (verifyImmediately) {
+                    applyCreditLocally(withPayment, userId, trimmedSubId, amountBdt, now)
+                } else {
+                    withPayment
+                }
+            }
+        }
+    }
+
+    suspend fun verifyPaymentWithTxnAndAccount(
+        userId: String,
+        payment: MfsPayment,
+        enteredTrxId: String,
+        enteredAccountNumber: String
+    ): Result<Unit> = runCatching {
+        val normalizedEnteredTrx = CustomerPortalRepository.normalizeTrxId(enteredTrxId)
+        val normalizedRecordTrx = CustomerPortalRepository.normalizeTrxId(payment.transactionId)
+        val normalizedEnteredAcc = CustomerPortalRepository.normalizeAccountNumber(enteredAccountNumber)
+        val normalizedRecordAcc = CustomerPortalRepository.normalizeAccountNumber(payment.senderNumber)
+
+        require(normalizedEnteredTrx.length >= 6) { "Enter the full Send Money TxnID to verify." }
+        require(normalizedEnteredAcc.length >= 10) { "Enter the full Sender Account Number used for Send Money." }
+        require(normalizedEnteredTrx == normalizedRecordTrx) { "TxnID does not match this Send Money submission." }
+        require(normalizedEnteredAcc == normalizedRecordAcc) { "Account Number does not match the Send Money sender number." }
+
+        mutex.withLock {
+            val now = nowTimestamp()
+            updateAndPersist { cur ->
+                val updatedList = cur.payments.map { item ->
+                    if (item.id == payment.id && item.userId == userId) {
+                        item.copy(status = PaymentStatus.VERIFIED.name, updatedAt = now)
+                    } else {
+                        item
+                    }
+                }
+                applyCreditLocally(
+                    cur.copy(payments = updatedList),
+                    userId = userId,
+                    subscriberId = payment.subscriberId,
+                    paidAmountBdt = payment.amountBdt,
+                    now = now
+                )
+            }
+        }
+    }
+
+    suspend fun adminVerifyLocalPayment(payment: MfsPayment) {
+        mutex.withLock {
+            val now = nowTimestamp()
+            updateAndPersist { cur ->
+                val exists = cur.payments.any { it.id == payment.id }
+                if (!exists) return@updateAndPersist cur
+                val updatedList = cur.payments.map { item ->
+                    if (item.id == payment.id) {
+                        item.copy(status = PaymentStatus.VERIFIED.name, updatedAt = now)
+                    } else {
+                        item
+                    }
+                }
+                applyCreditLocally(
+                    cur.copy(payments = updatedList),
+                    userId = payment.userId,
+                    subscriberId = payment.subscriberId,
+                    paidAmountBdt = payment.amountBdt,
+                    now = now
+                )
+            }
+        }
+    }
+
+    suspend fun deleteSubmittedPayment(userId: String, paymentId: String): Result<Unit> = runCatching {
+        mutex.withLock {
+            updateAndPersist { cur ->
+                cur.copy(
+                    payments = cur.payments.filterNot {
+                        it.id == paymentId && it.userId == userId && it.status != PaymentStatus.VERIFIED.name
+                    }
+                )
+            }
+        }
+    }
+
+    suspend fun submitComplaint(
+        userId: String,
+        subscriberId: String,
+        phoneNumber: String,
+        category: ComplaintCategory,
+        priority: ComplaintPriority,
+        subject: String,
+        description: String
+    ): Result<Unit> = runCatching {
+        val trimmedSubId = subscriberId.trim()
+        val trimmedPhone = phoneNumber.trim()
+        val trimmedSubject = subject.trim()
+        val trimmedDesc = description.trim()
+
+        require(trimmedSubId.length in 2..40) { "PPPoE Username / Customer ID must be 2–40 characters." }
+        require(trimmedPhone.length <= 20) { "Contact number is too long." }
+        require(trimmedSubject.length in 3..100) { "Complaint subject must be 3–100 characters." }
+        require(trimmedDesc.length in 5..500) { "Description must be 5–500 characters." }
+
+        mutex.withLock {
+            val now = nowTimestamp()
+            val complaint = CustomerComplaint(
+                id = UUID.randomUUID().toString().replace("-", "").take(20),
+                userId = userId,
+                subscriberId = trimmedSubId,
+                phoneNumber = trimmedPhone,
+                category = category.name,
+                priority = priority.name,
+                subject = trimmedSubject,
+                description = trimmedDesc,
+                status = ComplaintStatus.OPEN.name,
+                createdAt = now,
+                updatedAt = now
+            )
+            updateAndPersist { cur ->
+                cur.copy(complaints = listOf(complaint) + cur.complaints)
+            }
+        }
+    }
+
+    suspend fun updateComplaintStatus(
+        userId: String,
+        complaintId: String,
+        newStatus: ComplaintStatus
+    ): Result<Unit> = runCatching {
+        mutex.withLock {
+            val now = nowTimestamp()
+            updateAndPersist { cur ->
+                val updated = cur.complaints.map { ticket ->
+                    if (ticket.id == complaintId && ticket.userId == userId) {
+                        ticket.copy(status = newStatus.name, updatedAt = now)
+                    } else {
+                        ticket
+                    }
+                }
+                cur.copy(complaints = updated)
+            }
+        }
+    }
+
+    suspend fun deleteOpenComplaint(userId: String, complaintId: String): Result<Unit> = runCatching {
+        mutex.withLock {
+            updateAndPersist { cur ->
+                cur.copy(
+                    complaints = cur.complaints.filterNot {
+                        it.id == complaintId && it.userId == userId && it.status == ComplaintStatus.OPEN.name
+                    }
+                )
+            }
+        }
+    }
+
+    private fun applyCreditLocally(
+        cur: SnapshotState,
+        userId: String,
+        subscriberId: String,
+        paidAmountBdt: Long,
+        now: Timestamp
+    ): SnapshotState {
+        val profile = cur.profiles[userId]
+        val updatedProfiles = if (profile != null) {
+            val updatedDue = (profile.dueAmountBdt - paidAmountBdt).coerceAtLeast(0L)
+            val updatedStatus = if (updatedDue == 0L) ConnectionStatus.ACTIVE.name else profile.connectionStatus
+            cur.profiles + (userId to profile.copy(
+                dueAmountBdt = updatedDue,
+                connectionStatus = updatedStatus,
+                updatedAt = now
+            ))
+        } else {
+            cur.profiles
+        }
+
+        val subKey = MainPanelDomBridge.normalizeSubscriberKey(subscriberId)
+        val subscriber = cur.subscribers[subKey]
+        val updatedSubs = if (subscriber != null) {
+            val updatedSubDue = (subscriber.dueAmountBdt - paidAmountBdt).coerceAtLeast(0L)
+            val updatedSubStatus = if (updatedSubDue == 0L) ConnectionStatus.ACTIVE.name else subscriber.connectionStatus
+            cur.subscribers + (subKey to subscriber.copy(
+                dueAmountBdt = updatedSubDue,
+                connectionStatus = updatedSubStatus,
+                updatedAt = now
+            ))
+        } else {
+            cur.subscribers
+        }
+
+        return cur.copy(profiles = updatedProfiles, subscribers = updatedSubs)
+    }
+
+    private fun updateAndPersist(transform: (SnapshotState) -> SnapshotState) {
+        val next = transform(state.value)
+        state.value = next
+        writeToDisk(next)
+    }
+
+    private fun loadFromDisk(): SnapshotState {
+        if (!storageFile.exists()) return SnapshotState()
+        return runCatching {
+            val root = JSONObject(storageFile.readText(Charsets.UTF_8))
+            val session = root.optJSONObject("activeSession")?.let { s ->
+                val key = s.optString("subscriberKey").trim()
+                val id = s.optString("subscriberId").trim()
+                if (key.isNotBlank() && id.isNotBlank()) {
+                    CustomerSession(
+                        subscriberKey = key,
+                        subscriberId = id,
+                        isCloudCustomTokenSession = s.optBoolean("isCloudCustomTokenSession", false)
+                    )
+                } else null
+            }
+
+            val ispConfig = root.optJSONObject("ispConfig")?.let { c ->
+                IspPublicConfig(
+                    ispName = c.optString("ispName", "Rocket Internet ISP"),
+                    bkashMerchantNumber = c.optString("bkashMerchantNumber"),
+                    nagadMerchantNumber = c.optString("nagadMerchantNumber"),
+                    rocketMerchantNumber = c.optString("rocketMerchantNumber"),
+                    supportNotice = c.optString("supportNotice"),
+                    updatedByUid = c.optString("updatedByUid"),
+                    createdAt = millisToTimestamp(c.optLong("createdAtMillis", 0L)),
+                    updatedAt = millisToTimestamp(c.optLong("updatedAtMillis", 0L))
+                )
+            }
+
+            val subscribers = mutableMapOf<String, SyncedSubscriber>()
+            root.optJSONArray("subscribers")?.let { arr ->
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val key = o.optString("subscriberKey")
+                    val subId = o.optString("subscriberId")
+                    if (key.isBlank() ||
+                        MainPanelDomBridge.isJunkSubscriberIdentifier(key) ||
+                        MainPanelDomBridge.isJunkSubscriberIdentifier(subId)
+                    ) continue
+                    subscribers[key] = SyncedSubscriber(
+                        subscriberKey = key,
+                        subscriberId = subId,
+                        customerName = o.optString("customerName"),
+                        phoneNumber = o.optString("phoneNumber"),
+                        packageName = o.optString("packageName"),
+                        monthlyFeeBdt = o.optLong("monthlyFeeBdt"),
+                        dueAmountBdt = o.optLong("dueAmountBdt"),
+                        billingCycle = o.optString("billingCycle", "Monthly • Due 10th"),
+                        connectionStatus = o.optString("connectionStatus", ConnectionStatus.ACTIVE.name),
+                        claimToken = o.optString("claimToken"),
+                        linkedUserId = o.optString("linkedUserId"),
+                        syncedByAdminUid = o.optString("syncedByAdminUid"),
+                        createdAt = millisToTimestamp(o.optLong("createdAtMillis", 0L)),
+                        updatedAt = millisToTimestamp(o.optLong("updatedAtMillis", 0L))
+                    )
+                }
+            }
+
+            val profiles = mutableMapOf<String, BillingProfile>()
+            root.optJSONArray("profiles")?.let { arr ->
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val uid = o.optString("userId")
+                    if (uid.isBlank()) continue
+                    profiles[uid] = BillingProfile(
+                        userId = uid,
+                        customerName = o.optString("customerName"),
+                        subscriberId = o.optString("subscriberId"),
+                        linkedSubscriberKey = o.optString("linkedSubscriberKey"),
+                        phoneNumber = o.optString("phoneNumber"),
+                        packageName = o.optString("packageName"),
+                        monthlyFeeBdt = o.optLong("monthlyFeeBdt"),
+                        dueAmountBdt = o.optLong("dueAmountBdt"),
+                        billingCycle = o.optString("billingCycle", "Monthly • Due 10th"),
+                        connectionStatus = o.optString("connectionStatus", ConnectionStatus.ACTIVE.name),
+                        bkashMerchantNumber = o.optString("bkashMerchantNumber"),
+                        nagadMerchantNumber = o.optString("nagadMerchantNumber"),
+                        rocketMerchantNumber = o.optString("rocketMerchantNumber"),
+                        createdAt = millisToTimestamp(o.optLong("createdAtMillis", 0L)),
+                        updatedAt = millisToTimestamp(o.optLong("updatedAtMillis", 0L))
+                    )
+                }
+            }
+
+            val payments = mutableListOf<MfsPayment>()
+            root.optJSONArray("payments")?.let { arr ->
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    payments += MfsPayment(
+                        id = o.optString("id"),
+                        userId = o.optString("userId"),
+                        subscriberId = o.optString("subscriberId"),
+                        gateway = o.optString("gateway"),
+                        amountBdt = o.optLong("amountBdt"),
+                        transactionId = o.optString("transactionId"),
+                        senderNumber = o.optString("senderNumber"),
+                        billingMonth = o.optString("billingMonth"),
+                        paymentType = o.optString("paymentType"),
+                        status = o.optString("status"),
+                        note = o.optString("note"),
+                        createdAt = millisToTimestamp(o.optLong("createdAtMillis", 0L)),
+                        updatedAt = millisToTimestamp(o.optLong("updatedAtMillis", 0L))
+                    )
+                }
+            }
+
+            val complaints = mutableListOf<CustomerComplaint>()
+            root.optJSONArray("complaints")?.let { arr ->
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    complaints += CustomerComplaint(
+                        id = o.optString("id"),
+                        userId = o.optString("userId"),
+                        subscriberId = o.optString("subscriberId"),
+                        phoneNumber = o.optString("phoneNumber"),
+                        category = o.optString("category"),
+                        priority = o.optString("priority"),
+                        subject = o.optString("subject"),
+                        description = o.optString("description"),
+                        status = o.optString("status"),
+                        createdAt = millisToTimestamp(o.optLong("createdAtMillis", 0L)),
+                        updatedAt = millisToTimestamp(o.optLong("updatedAtMillis", 0L))
+                    )
+                }
+            }
+
+            SnapshotState(
+                activeSession = session,
+                ispConfig = ispConfig,
+                subscribers = subscribers,
+                profiles = profiles,
+                payments = payments,
+                complaints = complaints
+            )
+        }.getOrElse { SnapshotState() }
+    }
+
+    private fun writeToDisk(snap: SnapshotState) {
+        runCatching {
+            val root = JSONObject()
+            snap.activeSession?.let { s ->
+                root.put(
+                    "activeSession",
+                    JSONObject()
+                        .put("subscriberKey", s.subscriberKey)
+                        .put("subscriberId", s.subscriberId)
+                        .put("isCloudCustomTokenSession", s.isCloudCustomTokenSession)
+                )
+            }
+            snap.ispConfig?.let { c ->
+                root.put(
+                    "ispConfig",
+                    JSONObject()
+                        .put("ispName", c.ispName)
+                        .put("bkashMerchantNumber", c.bkashMerchantNumber)
+                        .put("nagadMerchantNumber", c.nagadMerchantNumber)
+                        .put("rocketMerchantNumber", c.rocketMerchantNumber)
+                        .put("supportNotice", c.supportNotice)
+                        .put("updatedByUid", c.updatedByUid)
+                        .put("createdAtMillis", timestampToMillis(c.createdAt))
+                        .put("updatedAtMillis", timestampToMillis(c.updatedAt))
+                )
+            }
+
+            val subArr = JSONArray()
+            snap.subscribers.values.forEach { s ->
+                subArr.put(
+                    JSONObject()
+                        .put("subscriberKey", s.subscriberKey)
+                        .put("subscriberId", s.subscriberId)
+                        .put("customerName", s.customerName)
+                        .put("phoneNumber", s.phoneNumber)
+                        .put("packageName", s.packageName)
+                        .put("monthlyFeeBdt", s.monthlyFeeBdt)
+                        .put("dueAmountBdt", s.dueAmountBdt)
+                        .put("billingCycle", s.billingCycle)
+                        .put("connectionStatus", s.connectionStatus)
+                        .put("claimToken", s.claimToken)
+                        .put("linkedUserId", s.linkedUserId)
+                        .put("syncedByAdminUid", s.syncedByAdminUid)
+                        .put("createdAtMillis", timestampToMillis(s.createdAt))
+                        .put("updatedAtMillis", timestampToMillis(s.updatedAt))
+                )
+            }
+            root.put("subscribers", subArr)
+
+            val profArr = JSONArray()
+            snap.profiles.values.forEach { p ->
+                profArr.put(
+                    JSONObject()
+                        .put("userId", p.userId)
+                        .put("customerName", p.customerName)
+                        .put("subscriberId", p.subscriberId)
+                        .put("linkedSubscriberKey", p.linkedSubscriberKey)
+                        .put("phoneNumber", p.phoneNumber)
+                        .put("packageName", p.packageName)
+                        .put("monthlyFeeBdt", p.monthlyFeeBdt)
+                        .put("dueAmountBdt", p.dueAmountBdt)
+                        .put("billingCycle", p.billingCycle)
+                        .put("connectionStatus", p.connectionStatus)
+                        .put("bkashMerchantNumber", p.bkashMerchantNumber)
+                        .put("nagadMerchantNumber", p.nagadMerchantNumber)
+                        .put("rocketMerchantNumber", p.rocketMerchantNumber)
+                        .put("createdAtMillis", timestampToMillis(p.createdAt))
+                        .put("updatedAtMillis", timestampToMillis(p.updatedAt))
+                )
+            }
+            root.put("profiles", profArr)
+
+            val payArr = JSONArray()
+            snap.payments.forEach { pay ->
+                payArr.put(
+                    JSONObject()
+                        .put("id", pay.id)
+                        .put("userId", pay.userId)
+                        .put("subscriberId", pay.subscriberId)
+                        .put("gateway", pay.gateway)
+                        .put("amountBdt", pay.amountBdt)
+                        .put("transactionId", pay.transactionId)
+                        .put("senderNumber", pay.senderNumber)
+                        .put("billingMonth", pay.billingMonth)
+                        .put("paymentType", pay.paymentType)
+                        .put("status", pay.status)
+                        .put("note", pay.note)
+                        .put("createdAtMillis", timestampToMillis(pay.createdAt))
+                        .put("updatedAtMillis", timestampToMillis(pay.updatedAt))
+                )
+            }
+            root.put("payments", payArr)
+
+            val compArr = JSONArray()
+            snap.complaints.forEach { comp ->
+                compArr.put(
+                    JSONObject()
+                        .put("id", comp.id)
+                        .put("userId", comp.userId)
+                        .put("subscriberId", comp.subscriberId)
+                        .put("phoneNumber", comp.phoneNumber)
+                        .put("category", comp.category)
+                        .put("priority", comp.priority)
+                        .put("subject", comp.subject)
+                        .put("description", comp.description)
+                        .put("status", comp.status)
+                        .put("createdAtMillis", timestampToMillis(comp.createdAt))
+                        .put("updatedAtMillis", timestampToMillis(comp.updatedAt))
+                )
+            }
+            root.put("complaints", compArr)
+
+            storageFile.parentFile?.mkdirs()
+            val tempFile = File(storageFile.parentFile, "${storageFile.name}.tmp")
+            tempFile.writeText(root.toString(), Charsets.UTF_8)
+            if (!tempFile.renameTo(storageFile)) {
+                storageFile.writeText(root.toString(), Charsets.UTF_8)
+                tempFile.delete()
+            }
+        }
+    }
+
+    companion object {
+        @Volatile
+        private var instance: CustomerLocalBridgeStore? = null
+
+        fun getInstance(context: Context): CustomerLocalBridgeStore {
+            return instance ?: synchronized(this) {
+                instance ?: CustomerLocalBridgeStore(
+                    File(context.applicationContext.filesDir, "customer_portal_bridge.json")
+                ).also { instance = it }
+            }
+        }
+
+        private fun nowTimestamp(): Timestamp {
+            val ms = System.currentTimeMillis()
+            return Timestamp(ms / 1000L, ((ms % 1000L) * 1_000_000L).toInt())
+        }
+
+        private fun timestampToMillis(ts: Timestamp?): Long =
+            ts?.toDate()?.time ?: System.currentTimeMillis()
+
+        private fun millisToTimestamp(ms: Long): Timestamp? {
+            if (ms <= 0L) return null
+            return Timestamp(ms / 1000L, ((ms % 1000L) * 1_000_000L).toInt())
+        }
+    }
+}

@@ -1,0 +1,267 @@
+package com.example.customer
+
+import androidx.annotation.Keep
+import androidx.compose.ui.graphics.Color
+import com.google.firebase.Timestamp
+import com.google.firebase.firestore.DocumentId
+import com.google.firebase.firestore.IgnoreExtraProperties
+import com.google.firebase.firestore.ServerTimestamp
+
+enum class MfsGateway(
+    val displayName: String,
+    val brandColor: Color,
+    val accentSurface: Color,
+    val instructions: String
+) {
+    BKASH(
+        displayName = "bKash",
+        brandColor = Color(0xFFE2136E),
+        accentSurface = Color(0xFF3A0E24),
+        instructions = "Open bKash App -> Send Money -> Send bill amount to ISP bKash Number -> Use PPPoE Username / Customer ID as Reference -> Verify below using TxnID & Sender Account Number."
+    ),
+    NAGAD(
+        displayName = "Nagad",
+        brandColor = Color(0xFFF26522),
+        accentSurface = Color(0xFF3D1D0D),
+        instructions = "Open Nagad App -> Send Money -> Send bill amount to ISP Nagad Number -> Use PPPoE Username / Customer ID as Reference -> Verify below using TxnID & Sender Account Number."
+    ),
+    ROCKET(
+        displayName = "Rocket",
+        brandColor = Color(0xFF8C3494),
+        accentSurface = Color(0xFF2D1234),
+        instructions = "Open Rocket App -> Send Money -> Send bill amount to ISP Rocket Account Number -> Use PPPoE Username / Customer ID as Reference -> Verify below using TxnID & Sender Account Number."
+    );
+
+    companion object {
+        fun fromRaw(raw: String?): MfsGateway {
+            return entries.firstOrNull { it.name == raw } ?: BKASH
+        }
+    }
+}
+
+enum class ConnectionStatus(val label: String) {
+    ACTIVE("Active"),
+    DUE("Bill Due"),
+    SUSPENDED("Suspended");
+
+    companion object {
+        fun fromRaw(raw: String?): ConnectionStatus {
+            return entries.firstOrNull { it.name == raw } ?: ACTIVE
+        }
+    }
+}
+
+enum class PaymentCategory(val label: String) {
+    MONTHLY_BILL("Monthly Bill"),
+    DUE_CLEARANCE("Due Clearance"),
+    RECHARGE("Advance Recharge"),
+    INSTALLATION("Installation Fee");
+
+    companion object {
+        fun fromRaw(raw: String?): PaymentCategory {
+            return entries.firstOrNull { it.name == raw } ?: MONTHLY_BILL
+        }
+    }
+}
+
+enum class PaymentStatus(val label: String) {
+    SUBMITTED("Pending Verification"),
+    VERIFIED("Paid / Verified");
+
+    companion object {
+        fun fromRaw(raw: String?): PaymentStatus {
+            return entries.firstOrNull { it.name == raw } ?: SUBMITTED
+        }
+    }
+}
+
+enum class ComplaintCategory(val label: String) {
+    CONNECTION_DOWN("No Internet / LOS Red"),
+    SLOW_SPEED("Slow Speed / High Ping"),
+    BILLING_ISSUE("Billing / TxnID Issue"),
+    ROUTER_ONU("Router / ONU Setup"),
+    PACKAGE_CHANGE("Package Change"),
+    OTHER("Other Issue");
+
+    companion object {
+        fun fromRaw(raw: String?): ComplaintCategory {
+            return entries.firstOrNull { it.name == raw } ?: SLOW_SPEED
+        }
+    }
+}
+
+enum class ComplaintPriority(val label: String) {
+    NORMAL("Normal"),
+    URGENT("Urgent");
+
+    companion object {
+        fun fromRaw(raw: String?): ComplaintPriority {
+            return entries.firstOrNull { it.name == raw } ?: NORMAL
+        }
+    }
+}
+
+enum class ComplaintStatus(val label: String) {
+    OPEN("Open"),
+    IN_PROGRESS("In Progress"),
+    RESOLVED("Resolved");
+
+    companion object {
+        fun fromRaw(raw: String?): ComplaintStatus {
+            return entries.firstOrNull { it.name == raw } ?: OPEN
+        }
+    }
+}
+
+@Keep
+@IgnoreExtraProperties
+data class BillingProfile(
+    val userId: String = "",
+    val customerName: String = "",
+    val subscriberId: String = "",
+    val linkedSubscriberKey: String = "",
+    val phoneNumber: String = "",
+    val packageName: String = "",
+    val monthlyFeeBdt: Long = 0L,
+    val dueAmountBdt: Long = 0L,
+    val billingCycle: String = "Monthly • Due 10th",
+    val connectionStatus: String = ConnectionStatus.ACTIVE.name,
+    val bkashMerchantNumber: String = "",
+    val nagadMerchantNumber: String = "",
+    val rocketMerchantNumber: String = "",
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+) {
+    fun merchantNumberFor(gateway: MfsGateway): String {
+        return when (gateway) {
+            MfsGateway.BKASH -> bkashMerchantNumber
+            MfsGateway.NAGAD -> nagadMerchantNumber
+            MfsGateway.ROCKET -> rocketMerchantNumber
+        }
+    }
+}
+
+@Keep
+@IgnoreExtraProperties
+data class MfsPayment(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val subscriberId: String = "",
+    val gateway: String = MfsGateway.BKASH.name,
+    val amountBdt: Long = 0L,
+    val transactionId: String = "",
+    val senderNumber: String = "",
+    val billingMonth: String = "",
+    val paymentType: String = PaymentCategory.MONTHLY_BILL.name,
+    val status: String = PaymentStatus.SUBMITTED.name,
+    val note: String = "",
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class CustomerComplaint(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val subscriberId: String = "",
+    val phoneNumber: String = "",
+    val category: String = ComplaintCategory.SLOW_SPEED.name,
+    val priority: String = ComplaintPriority.NORMAL.name,
+    val subject: String = "",
+    val description: String = "",
+    val status: String = ComplaintStatus.OPEN.name,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class IspPublicConfig(
+    val ispName: String = "Rocket Internet ISP",
+    val bkashMerchantNumber: String = "",
+    val nagadMerchantNumber: String = "",
+    val rocketMerchantNumber: String = "",
+    val supportNotice: String = "",
+    val updatedByUid: String = "",
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+) {
+    fun merchantNumberFor(gateway: MfsGateway): String {
+        return when (gateway) {
+            MfsGateway.BKASH -> bkashMerchantNumber
+            MfsGateway.NAGAD -> nagadMerchantNumber
+            MfsGateway.ROCKET -> rocketMerchantNumber
+        }
+    }
+}
+
+@Keep
+@IgnoreExtraProperties
+data class SyncedSubscriber(
+    val subscriberKey: String = "",
+    val subscriberId: String = "",
+    val customerName: String = "",
+    val phoneNumber: String = "",
+    val packageName: String = "",
+    val monthlyFeeBdt: Long = 0L,
+    val dueAmountBdt: Long = 0L,
+    val billingCycle: String = "Monthly • Due 10th",
+    val connectionStatus: String = ConnectionStatus.ACTIVE.name,
+    val claimToken: String = "",
+    val linkedUserId: String = "",
+    val syncedByAdminUid: String = "",
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class SubscriberClaim(
+    val subscriberKey: String = "",
+    val subscriberId: String = "",
+    val linkedUserId: String = "",
+    val syncedByAdminUid: String = "",
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+data class ExtractedMainPanelSubscriber(
+    val subscriberId: String,
+    val customerName: String,
+    val phoneNumber: String,
+    val packageName: String,
+    val monthlyFeeBdt: Long,
+    val dueAmountBdt: Long,
+    val connectionStatus: ConnectionStatus,
+    val pppoePassword: String = "",
+    val billingCycle: String = ""
+)
+
+data class AutoSyncSnapshot(
+    val ispName: String = "",
+    val bkashNumber: String = "",
+    val nagadNumber: String = "",
+    val rocketNumber: String = "",
+    val supportNotice: String = "",
+    val subscribers: List<ExtractedMainPanelSubscriber> = emptyList(),
+    val discoveredUrls: List<String> = emptyList(),
+    val sourceUrl: String = ""
+)
+
+data class AutoSyncApplyResult(
+    val totalSubscribersSynced: Int = 0,
+    val newSubscribersAdded: Int = 0,
+    val walletsUpdated: Boolean = false,
+    val subscribersNeedingPasswordCount: Int = 0
+)
+
+data class CustomerSession(
+    val subscriberKey: String,
+    val subscriberId: String,
+    val isCloudCustomTokenSession: Boolean = false
+) {
+    val localUserId: String
+        get() = "pppoe_$subscriberKey"
+}
+

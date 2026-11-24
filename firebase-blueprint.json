@@ -1,0 +1,417 @@
+{
+  "entities": {
+    "BillingProfile": {
+      "title": "BillingProfile",
+      "description": "Customer ISP subscriber billing profile and merchant wallet configuration",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Authenticated Google user UID owning this billing profile"
+        },
+        "customerName": {
+          "type": "string",
+          "description": "Subscriber full name"
+        },
+        "subscriberId": {
+          "type": "string",
+          "description": "ISP subscriber or PPPoE client ID"
+        },
+        "linkedSubscriberKey": {
+          "type": "string",
+          "description": "Normalized key linking this profile to /subscribers/{subscriberKey}"
+        },
+        "phoneNumber": {
+          "type": "string",
+          "description": "Customer registered contact phone number"
+        },
+        "packageName": {
+          "type": "string",
+          "description": "Subscribed broadband package name"
+        },
+        "monthlyFeeBdt": {
+          "type": "integer",
+          "description": "Monthly package tariff in BDT"
+        },
+        "dueAmountBdt": {
+          "type": "integer",
+          "description": "Current outstanding balance in BDT"
+        },
+        "billingCycle": {
+          "type": "string",
+          "description": "Billing cycle and due date description"
+        },
+        "connectionStatus": {
+          "type": "string",
+          "enum": ["ACTIVE", "DUE", "SUSPENDED"],
+          "description": "Current broadband connection status"
+        },
+        "bkashMerchantNumber": {
+          "type": "string",
+          "description": "ISP bKash Send Money wallet number"
+        },
+        "nagadMerchantNumber": {
+          "type": "string",
+          "description": "ISP Nagad Send Money wallet number"
+        },
+        "rocketMerchantNumber": {
+          "type": "string",
+          "description": "ISP Rocket Send Money wallet number"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when profile was created (FieldValue.serverTimestamp())"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when profile was last updated (FieldValue.serverTimestamp())"
+        }
+      },
+      "required": [
+        "userId",
+        "customerName",
+        "subscriberId",
+        "packageName",
+        "monthlyFeeBdt",
+        "dueAmountBdt",
+        "billingCycle",
+        "connectionStatus",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "MfsPayment": {
+      "title": "MfsPayment",
+      "description": "Customer mobile financial service payment submission via bKash, Nagad, or Rocket",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Authenticated Google user UID owning this payment record"
+        },
+        "subscriberId": {
+          "type": "string",
+          "description": "Subscriber or PPPoE client ID credited for this payment"
+        },
+        "gateway": {
+          "type": "string",
+          "enum": ["BKASH", "NAGAD", "ROCKET"],
+          "description": "Mobile banking gateway used for payment"
+        },
+        "amountBdt": {
+          "type": "integer",
+          "description": "Paid amount in BDT"
+        },
+        "transactionId": {
+          "type": "string",
+          "description": "MFS Transaction ID (TrxID)"
+        },
+        "senderNumber": {
+          "type": "string",
+          "description": "Payer mobile wallet number"
+        },
+        "billingMonth": {
+          "type": "string",
+          "description": "Billing period label"
+        },
+        "paymentType": {
+          "type": "string",
+          "enum": ["MONTHLY_BILL", "DUE_CLEARANCE", "RECHARGE", "INSTALLATION"],
+          "description": "Category of billing payment"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["SUBMITTED", "VERIFIED"],
+          "description": "Verification status of the payment record"
+        },
+        "note": {
+          "type": "string",
+          "description": "Optional reference or billing note"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when payment was logged (FieldValue.serverTimestamp())"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when payment was last updated (FieldValue.serverTimestamp())"
+        }
+      },
+      "required": [
+        "userId",
+        "subscriberId",
+        "gateway",
+        "amountBdt",
+        "transactionId",
+        "senderNumber",
+        "billingMonth",
+        "paymentType",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "CustomerComplaint": {
+      "title": "CustomerComplaint",
+      "description": "ISP subscriber support complaint or service ticket",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Authenticated user UID owning this complaint"
+        },
+        "subscriberId": {
+          "type": "string",
+          "description": "PPPoE Username or Customer ID"
+        },
+        "phoneNumber": {
+          "type": "string",
+          "description": "Subscriber callback mobile number"
+        },
+        "category": {
+          "type": "string",
+          "enum": ["CONNECTION_DOWN", "SLOW_SPEED", "BILLING_ISSUE", "ROUTER_ONU", "PACKAGE_CHANGE", "OTHER"],
+          "description": "Complaint category"
+        },
+        "priority": {
+          "type": "string",
+          "enum": ["NORMAL", "URGENT"],
+          "description": "Ticket urgency"
+        },
+        "subject": {
+          "type": "string",
+          "description": "Short summary of the complaint"
+        },
+        "description": {
+          "type": "string",
+          "description": "Detailed description of the issue"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["OPEN", "IN_PROGRESS", "RESOLVED"],
+          "description": "Current resolution status"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when complaint was submitted"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when complaint was last updated"
+        }
+      },
+      "required": [
+        "userId",
+        "subscriberId",
+        "category",
+        "priority",
+        "subject",
+        "description",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "IspPublicConfig": {
+      "title": "IspPublicConfig",
+      "description": "ISP official Send Money numbers and subscriber notice published by admin",
+      "type": "object",
+      "properties": {
+        "ispName": {
+          "type": "string",
+          "description": "ISP brand name"
+        },
+        "bkashMerchantNumber": {
+          "type": "string",
+          "description": "Official bKash Send Money wallet number"
+        },
+        "nagadMerchantNumber": {
+          "type": "string",
+          "description": "Official Nagad Send Money wallet number"
+        },
+        "rocketMerchantNumber": {
+          "type": "string",
+          "description": "Official Rocket Send Money wallet number"
+        },
+        "supportNotice": {
+          "type": "string",
+          "description": "General customer billing or network notice"
+        },
+        "updatedByUid": {
+          "type": "string",
+          "description": "Admin UID who last updated config"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when created"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when updated"
+        }
+      },
+      "required": [
+        "ispName",
+        "updatedByUid",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "SyncedSubscriber": {
+      "title": "SyncedSubscriber",
+      "description": "Subscriber billing snapshot synced from Main Panel by Admin",
+      "type": "object",
+      "properties": {
+        "subscriberKey": {
+          "type": "string",
+          "description": "Normalized lowercase subscriber key"
+        },
+        "subscriberId": {
+          "type": "string",
+          "description": "Original PPPoE Username or Customer ID"
+        },
+        "customerName": {
+          "type": "string",
+          "description": "Subscriber full name"
+        },
+        "phoneNumber": {
+          "type": "string",
+          "description": "Subscriber phone number"
+        },
+        "packageName": {
+          "type": "string",
+          "description": "Subscribed broadband package"
+        },
+        "monthlyFeeBdt": {
+          "type": "integer",
+          "description": "Monthly package tariff in BDT"
+        },
+        "dueAmountBdt": {
+          "type": "integer",
+          "description": "Current due amount in BDT"
+        },
+        "billingCycle": {
+          "type": "string",
+          "description": "Billing cycle label"
+        },
+        "connectionStatus": {
+          "type": "string",
+          "enum": ["ACTIVE", "DUE", "SUSPENDED"],
+          "description": "Subscriber connection status"
+        },
+        "claimToken": {
+          "type": "string",
+          "description": "SHA-256 hex digest of normalized PPPoE username and password"
+        },
+        "linkedUserId": {
+          "type": "string",
+          "description": "Google UID of the customer who claimed this account, or empty string"
+        },
+        "syncedByAdminUid": {
+          "type": "string",
+          "description": "Admin UID that synced this subscriber"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when synced first"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when last updated"
+        }
+      },
+      "required": [
+        "subscriberKey",
+        "subscriberId",
+        "customerName",
+        "packageName",
+        "monthlyFeeBdt",
+        "dueAmountBdt",
+        "billingCycle",
+        "connectionStatus",
+        "claimToken",
+        "linkedUserId",
+        "syncedByAdminUid",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "SubscriberClaim": {
+      "title": "SubscriberClaim",
+      "description": "Zero-PII credential claim index keyed by SHA-256 of PPPoE username and password",
+      "type": "object",
+      "properties": {
+        "subscriberKey": {
+          "type": "string",
+          "description": "Target document key in /subscribers"
+        },
+        "subscriberId": {
+          "type": "string",
+          "description": "Display PPPoE Username or Customer ID"
+        },
+        "linkedUserId": {
+          "type": "string",
+          "description": "Claimed customer Google UID or empty string"
+        },
+        "syncedByAdminUid": {
+          "type": "string",
+          "description": "Admin UID that published this claim"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when created"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when updated"
+        }
+      },
+      "required": [
+        "subscriberKey",
+        "subscriberId",
+        "linkedUserId",
+        "syncedByAdminUid",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}/billing_profile/{profileId}": {
+      "schema": { "$ref": "#/entities/BillingProfile" },
+      "description": "Per-user customer billing profile and MFS merchant wallet settings"
+    },
+    "/users/{userId}/payments/{paymentId}": {
+      "schema": { "$ref": "#/entities/MfsPayment" },
+      "description": "Per-user customer bKash, Nagad, and Rocket payment submissions and receipts"
+    },
+    "/users/{userId}/complaints/{complaintId}": {
+      "schema": { "$ref": "#/entities/CustomerComplaint" },
+      "description": "Per-user ISP subscriber complaints and support tickets"
+    },
+    "/isp_config/{configId}": {
+      "schema": { "$ref": "#/entities/IspPublicConfig" },
+      "description": "Admin-published ISP official Send Money wallet numbers and notice"
+    },
+    "/subscribers/{subscriberKey}": {
+      "schema": { "$ref": "#/entities/SyncedSubscriber" },
+      "description": "Main Panel subscriber billing records synced by Admin for Customer Portal"
+    },
+    "/subscriber_claims/{claimToken}": {
+      "schema": { "$ref": "#/entities/SubscriberClaim" },
+      "description": "Zero-PII PPPoE credential claim records for linking Customer Portal accounts"
+    }
+  }
+}

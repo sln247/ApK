@@ -1,0 +1,404 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global safety net: default deny
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isAdmin() {
+      return isSignedIn() && (
+        ('email_verified' in request.auth.token &&
+         request.auth.token.email_verified == true &&
+         'email' in request.auth.token &&
+         request.auth.token.email == 'sidratulmuntahahumaysha@gmail.com') ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidClaimToken(token) {
+      return token is string && token.size() == 64 && token.matches('^[a-f0-9]{64}$');
+    }
+
+    function isValidConnectionStatus(status) {
+      return status in ['ACTIVE', 'DUE', 'SUSPENDED'];
+    }
+
+    function isValidGateway(gateway) {
+      return gateway in ['BKASH', 'NAGAD', 'ROCKET'];
+    }
+
+    function isValidPaymentType(paymentType) {
+      return paymentType in ['MONTHLY_BILL', 'DUE_CLEARANCE', 'RECHARGE', 'INSTALLATION'];
+    }
+
+    function isValidPaymentStatus(status) {
+      return status in ['SUBMITTED', 'VERIFIED'];
+    }
+
+    function isValidComplaintCategory(category) {
+      return category in ['CONNECTION_DOWN', 'SLOW_SPEED', 'BILLING_ISSUE', 'ROUTER_ONU', 'PACKAGE_CHANGE', 'OTHER'];
+    }
+
+    function isValidComplaintPriority(priority) {
+      return priority in ['NORMAL', 'URGENT'];
+    }
+
+    function isValidComplaintStatus(status) {
+      return status in ['OPEN', 'IN_PROGRESS', 'RESOLVED'];
+    }
+
+    function isValidBillingProfile(data, userId) {
+      return data.userId is string && data.userId == userId &&
+             data.customerName is string && data.customerName.size() >= 2 && data.customerName.size() <= 80 &&
+             data.subscriberId is string && data.subscriberId.size() >= 2 && data.subscriberId.size() <= 40 &&
+             (!('linkedSubscriberKey' in data) || (data.linkedSubscriberKey is string && data.linkedSubscriberKey.size() <= 40)) &&
+             (!('phoneNumber' in data) || (data.phoneNumber is string && data.phoneNumber.size() <= 20)) &&
+             data.packageName is string && data.packageName.size() >= 2 && data.packageName.size() <= 60 &&
+             data.monthlyFeeBdt is int && data.monthlyFeeBdt >= 0 && data.monthlyFeeBdt <= 1000000 &&
+             data.dueAmountBdt is int && data.dueAmountBdt >= 0 && data.dueAmountBdt <= 1000000 &&
+             data.billingCycle is string && data.billingCycle.size() >= 1 && data.billingCycle.size() <= 40 &&
+             data.connectionStatus is string && isValidConnectionStatus(data.connectionStatus) &&
+             (!('bkashMerchantNumber' in data) || (data.bkashMerchantNumber is string && data.bkashMerchantNumber.size() <= 24)) &&
+             (!('nagadMerchantNumber' in data) || (data.nagadMerchantNumber is string && data.nagadMerchantNumber.size() <= 24)) &&
+             (!('rocketMerchantNumber' in data) || (data.rocketMerchantNumber is string && data.rocketMerchantNumber.size() <= 24));
+    }
+
+    function isValidMfsPayment(data, userId) {
+      return data.userId is string && data.userId == userId &&
+             data.subscriberId is string && data.subscriberId.size() >= 2 && data.subscriberId.size() <= 40 &&
+             data.gateway is string && isValidGateway(data.gateway) &&
+             data.amountBdt is int && data.amountBdt >= 1 && data.amountBdt <= 1000000 &&
+             data.transactionId is string && data.transactionId.size() >= 4 && data.transactionId.size() <= 40 &&
+             data.senderNumber is string && data.senderNumber.size() >= 6 && data.senderNumber.size() <= 20 &&
+             data.billingMonth is string && data.billingMonth.size() >= 3 && data.billingMonth.size() <= 32 &&
+             data.paymentType is string && isValidPaymentType(data.paymentType) &&
+             data.status is string && isValidPaymentStatus(data.status) &&
+             (!('note' in data) || (data.note is string && data.note.size() <= 200));
+    }
+
+    function isValidComplaint(data, userId) {
+      return data.userId is string && data.userId == userId &&
+             data.subscriberId is string && data.subscriberId.size() >= 2 && data.subscriberId.size() <= 40 &&
+             (!('phoneNumber' in data) || (data.phoneNumber is string && data.phoneNumber.size() <= 20)) &&
+             data.category is string && isValidComplaintCategory(data.category) &&
+             data.priority is string && isValidComplaintPriority(data.priority) &&
+             data.subject is string && data.subject.size() >= 3 && data.subject.size() <= 100 &&
+             data.description is string && data.description.size() >= 5 && data.description.size() <= 500 &&
+             data.status is string && isValidComplaintStatus(data.status);
+    }
+
+    function isValidIspPublicConfig(data) {
+      return data.ispName is string && data.ispName.size() >= 2 && data.ispName.size() <= 60 &&
+             (!('bkashMerchantNumber' in data) || (data.bkashMerchantNumber is string && data.bkashMerchantNumber.size() <= 24)) &&
+             (!('nagadMerchantNumber' in data) || (data.nagadMerchantNumber is string && data.nagadMerchantNumber.size() <= 24)) &&
+             (!('rocketMerchantNumber' in data) || (data.rocketMerchantNumber is string && data.rocketMerchantNumber.size() <= 24)) &&
+             (!('supportNotice' in data) || (data.supportNotice is string && data.supportNotice.size() <= 240)) &&
+             data.updatedByUid is string && data.updatedByUid.size() >= 1 && data.updatedByUid.size() <= 128;
+    }
+
+    function isValidSyncedSubscriber(data) {
+      return data.subscriberKey is string && isValidId(data.subscriberKey) && data.subscriberKey.size() >= 2 && data.subscriberKey.size() <= 40 &&
+             data.subscriberId is string && data.subscriberId.size() >= 2 && data.subscriberId.size() <= 40 &&
+             data.customerName is string && data.customerName.size() >= 2 && data.customerName.size() <= 80 &&
+             (!('phoneNumber' in data) || (data.phoneNumber is string && data.phoneNumber.size() <= 20)) &&
+             data.packageName is string && data.packageName.size() >= 2 && data.packageName.size() <= 60 &&
+             data.monthlyFeeBdt is int && data.monthlyFeeBdt >= 0 && data.monthlyFeeBdt <= 1000000 &&
+             data.dueAmountBdt is int && data.dueAmountBdt >= 0 && data.dueAmountBdt <= 1000000 &&
+             data.billingCycle is string && data.billingCycle.size() >= 1 && data.billingCycle.size() <= 40 &&
+             data.connectionStatus is string && isValidConnectionStatus(data.connectionStatus) &&
+             isValidClaimToken(data.claimToken) &&
+             data.linkedUserId is string && data.linkedUserId.size() <= 128 &&
+             data.syncedByAdminUid is string && data.syncedByAdminUid.size() >= 1 && data.syncedByAdminUid.size() <= 128;
+    }
+
+    function isValidSubscriberClaim(data) {
+      return data.subscriberKey is string && isValidId(data.subscriberKey) && data.subscriberKey.size() >= 2 && data.subscriberKey.size() <= 40 &&
+             data.subscriberId is string && data.subscriberId.size() >= 2 && data.subscriberId.size() <= 40 &&
+             data.linkedUserId is string && data.linkedUserId.size() <= 128 &&
+             data.syncedByAdminUid is string && data.syncedByAdminUid.size() >= 1 && data.syncedByAdminUid.size() <= 128;
+    }
+
+    // Admin registry (read own marker only)
+    match /admins/{adminUid} {
+      allow get: if isOwner(adminUid);
+      allow list, write: if false;
+    }
+
+    // ISP public wallet configuration (non-PII official Send Money numbers)
+    match /isp_config/{configId} {
+      allow list: if isAdmin();
+      allow get: if isSignedIn() && isValidId(configId);
+
+      allow create: if isAdmin() &&
+                       isValidId(configId) &&
+                       incoming().keys().hasAll(['ispName', 'updatedByUid', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly([
+                         'ispName', 'bkashMerchantNumber', 'nagadMerchantNumber',
+                         'rocketMerchantNumber', 'supportNotice', 'updatedByUid',
+                         'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().updatedByUid == request.auth.uid &&
+                       incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                       incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                       isValidIspPublicConfig(incoming());
+
+      allow update: if isAdmin() &&
+                       isValidId(configId) &&
+                       isValidIspPublicConfig(incoming()) &&
+                       incoming().updatedByUid == request.auth.uid &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'ispName', 'bkashMerchantNumber', 'nagadMerchantNumber',
+                         'rocketMerchantNumber', 'supportNotice', 'updatedByUid', 'updatedAt'
+                       ]);
+
+      allow delete: if isAdmin() && isValidId(configId);
+    }
+
+    // Zero-PII PPPoE credential claim index keyed by SHA-256(normalized_pppoe + ":" + password)
+    match /subscriber_claims/{claimToken} {
+      allow list: if isAdmin();
+      allow get: if isAdmin() || (isSignedIn() && isValidClaimToken(claimToken));
+
+      allow create: if isAdmin() &&
+                       isValidClaimToken(claimToken) &&
+                       incoming().keys().hasAll([
+                         'subscriberKey', 'subscriberId', 'linkedUserId',
+                         'syncedByAdminUid', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'subscriberKey', 'subscriberId', 'linkedUserId',
+                         'syncedByAdminUid', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().syncedByAdminUid == request.auth.uid &&
+                       incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                       incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                       isValidSubscriberClaim(incoming());
+
+      allow update: if isValidClaimToken(claimToken) &&
+                       isValidSubscriberClaim(incoming()) &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                       (
+                         (isAdmin() &&
+                          incoming().syncedByAdminUid == request.auth.uid &&
+                          incoming().diff(existing()).affectedKeys().hasOnly([
+                            'subscriberKey', 'subscriberId', 'linkedUserId',
+                            'syncedByAdminUid', 'updatedAt'
+                          ])) ||
+                         (isSignedIn() &&
+                          existing().linkedUserId == '' &&
+                          incoming().linkedUserId == request.auth.uid &&
+                          incoming().diff(existing()).affectedKeys().hasOnly([
+                            'linkedUserId', 'updatedAt'
+                          ]))
+                       );
+
+      allow delete: if isAdmin() && isValidClaimToken(claimToken);
+    }
+
+    // Main Panel synced subscriber directory (PII restricted to Admin or linked owner)
+    match /subscribers/{subscriberKey} {
+      allow list: if isAdmin();
+      allow get: if isAdmin() || (
+        isSignedIn() && isValidId(subscriberKey) && resource != null && (
+          existing().linkedUserId == request.auth.uid ||
+          (existing().claimToken is string &&
+           isValidClaimToken(existing().claimToken) &&
+           exists(/databases/$(database)/documents/subscriber_claims/$(existing().claimToken)) &&
+           get(/databases/$(database)/documents/subscriber_claims/$(existing().claimToken)).data.linkedUserId == request.auth.uid)
+        )
+      );
+
+      allow create: if isAdmin() &&
+                       isValidId(subscriberKey) &&
+                       incoming().subscriberKey == subscriberKey &&
+                       incoming().syncedByAdminUid == request.auth.uid &&
+                       incoming().keys().hasAll([
+                         'subscriberKey', 'subscriberId', 'customerName', 'packageName',
+                         'monthlyFeeBdt', 'dueAmountBdt', 'billingCycle', 'connectionStatus',
+                         'claimToken', 'linkedUserId', 'syncedByAdminUid', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'subscriberKey', 'subscriberId', 'customerName', 'phoneNumber',
+                         'packageName', 'monthlyFeeBdt', 'dueAmountBdt', 'billingCycle',
+                         'connectionStatus', 'claimToken', 'linkedUserId', 'syncedByAdminUid',
+                         'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                       incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                       isValidSyncedSubscriber(incoming());
+
+      allow update: if isValidId(subscriberKey) &&
+                       isValidSyncedSubscriber(incoming()) &&
+                       incoming().subscriberKey == existing().subscriberKey &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                       (
+                         (isAdmin() &&
+                          incoming().syncedByAdminUid == request.auth.uid &&
+                          incoming().diff(existing()).affectedKeys().hasOnly([
+                            'subscriberId', 'customerName', 'phoneNumber', 'packageName',
+                            'monthlyFeeBdt', 'dueAmountBdt', 'billingCycle', 'connectionStatus',
+                            'claimToken', 'linkedUserId', 'syncedByAdminUid', 'updatedAt'
+                          ])) ||
+                         (isSignedIn() &&
+                          existing().linkedUserId == '' &&
+                          incoming().linkedUserId == request.auth.uid &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['linkedUserId', 'updatedAt']) &&
+                          exists(/databases/$(database)/documents/subscriber_claims/$(existing().claimToken)) &&
+                          get(/databases/$(database)/documents/subscriber_claims/$(existing().claimToken)).data.linkedUserId == request.auth.uid)
+                       );
+
+      allow delete: if isAdmin() && isValidId(subscriberKey);
+    }
+
+    // Collection-group admin inbox reads
+    match /{path=**}/payments/{paymentId} {
+      allow list, get: if isAdmin();
+    }
+
+    match /{path=**}/complaints/{complaintId} {
+      allow list, get: if isAdmin();
+    }
+
+    // Per-user Customer Portal records
+    match /users/{userId}/billing_profile/{profileId} {
+      allow list: if isOwner(userId);
+      allow get: if (isOwner(userId) || isAdmin()) && isValidId(profileId);
+
+      allow create: if (isOwner(userId) || isAdmin()) &&
+                       isValidId(profileId) &&
+                       incoming().keys().hasAll([
+                         'userId', 'customerName', 'subscriberId', 'packageName',
+                         'monthlyFeeBdt', 'dueAmountBdt', 'billingCycle',
+                         'connectionStatus', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'userId', 'customerName', 'subscriberId', 'linkedSubscriberKey',
+                         'phoneNumber', 'packageName', 'monthlyFeeBdt', 'dueAmountBdt',
+                         'billingCycle', 'connectionStatus', 'bkashMerchantNumber',
+                         'nagadMerchantNumber', 'rocketMerchantNumber', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                       incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                       isValidBillingProfile(incoming(), userId);
+
+      allow update: if (isOwner(userId) || isAdmin()) &&
+                       isValidId(profileId) &&
+                       isValidBillingProfile(incoming(), userId) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'customerName', 'subscriberId', 'linkedSubscriberKey', 'phoneNumber',
+                         'packageName', 'monthlyFeeBdt', 'dueAmountBdt', 'billingCycle',
+                         'connectionStatus', 'bkashMerchantNumber', 'nagadMerchantNumber',
+                         'rocketMerchantNumber', 'updatedAt'
+                       ]);
+
+      allow delete: if (isOwner(userId) || isAdmin()) && isValidId(profileId);
+    }
+
+    match /users/{userId}/payments/{paymentId} {
+      allow list: if isOwner(userId);
+      allow get: if (isOwner(userId) || isAdmin()) && isValidId(paymentId);
+
+      allow create: if isOwner(userId) &&
+                       isValidId(paymentId) &&
+                       incoming().keys().hasAll([
+                         'userId', 'subscriberId', 'gateway', 'amountBdt',
+                         'transactionId', 'senderNumber', 'billingMonth',
+                         'paymentType', 'status', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'userId', 'subscriberId', 'gateway', 'amountBdt',
+                         'transactionId', 'senderNumber', 'billingMonth',
+                         'paymentType', 'status', 'note', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().status == 'SUBMITTED' &&
+                       incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                       incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                       isValidMfsPayment(incoming(), userId);
+
+      allow update: if isValidId(paymentId) &&
+                       isValidMfsPayment(incoming(), userId) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                       (
+                         (isAdmin() &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'note', 'updatedAt'])) ||
+                         (isOwner(userId) &&
+                          existing().status != 'VERIFIED' &&
+                          (
+                            (incoming().status == 'VERIFIED' &&
+                             incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])) ||
+                            (incoming().status == existing().status &&
+                             incoming().diff(existing()).affectedKeys().hasOnly(['note', 'updatedAt']))
+                          ))
+                       );
+
+      allow delete: if isValidId(paymentId) && (isAdmin() || (isOwner(userId) && existing().status != 'VERIFIED'));
+    }
+
+    match /users/{userId}/complaints/{complaintId} {
+      allow list: if isOwner(userId);
+      allow get: if (isOwner(userId) || isAdmin()) && isValidId(complaintId);
+
+      allow create: if isOwner(userId) &&
+                       isValidId(complaintId) &&
+                       incoming().keys().hasAll([
+                         'userId', 'subscriberId', 'category', 'priority',
+                         'subject', 'description', 'status', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'userId', 'subscriberId', 'phoneNumber', 'category', 'priority',
+                         'subject', 'description', 'status', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().status == 'OPEN' &&
+                       incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                       incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                       isValidComplaint(incoming(), userId);
+
+      allow update: if isValidId(complaintId) &&
+                       isValidComplaint(incoming(), userId) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                       (
+                         (isAdmin() &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])) ||
+                         (isOwner(userId) &&
+                          existing().status != 'RESOLVED' &&
+                          incoming().status == 'RESOLVED' &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']))
+                       );
+
+      allow delete: if isValidId(complaintId) && (isAdmin() || (isOwner(userId) && existing().status == 'OPEN'));
+    }
+  }
+}

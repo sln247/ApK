@@ -1,0 +1,6 @@
+{
+  "name": "Rocket ISP Manager",
+  "description": "Official Rocket ISP Manager Android application for the Rocket ISP Digital Cloud Panel.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

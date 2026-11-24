@@ -1,0 +1,989 @@
+package com.example.admin.ui
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Logout
+import androidx.compose.material.icons.rounded.AccountCircle
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.CloudSync
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.Sync
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.credentials.CredentialManager
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.viewModelFactory
+import com.example.admin.AdminSyncViewModel
+import com.example.customer.AdminSyncRepository
+import com.example.customer.ComplaintStatus
+import com.example.customer.ConnectionStatus
+import com.example.customer.CustomerAuthHelper
+import com.example.customer.CustomerComplaint
+import com.example.customer.ExtractedMainPanelSubscriber
+import com.example.customer.IspPublicConfig
+import com.example.customer.MainPanelDomBridge
+import com.example.customer.MfsGateway
+import com.example.customer.MfsPayment
+import com.example.customer.PaymentStatus
+import com.example.customer.SyncedSubscriber
+import com.example.customer.authStateFlow
+import com.example.ui.components.ProvideSafeTextToolbar
+import com.example.ui.theme.LightTextSecondary
+import com.example.ui.theme.PureWhite
+import com.example.ui.theme.RocketBlue
+import com.example.ui.theme.RocketCyan
+import com.example.ui.theme.RocketNavy
+import com.example.ui.theme.RocketNavyDeep
+import com.example.ui.theme.RocketNavyElevated
+import com.example.ui.theme.RocketNavySurface
+import com.example.ui.theme.StatusError
+import com.example.ui.theme.StatusSuccess
+import com.example.ui.theme.StatusWarning
+import com.google.firebase.Firebase
+import com.google.firebase.auth.auth
+
+private enum class AdminSheetTab(val label: String) {
+    SYNC("Sync Panel"),
+    WALLETS("Wallets"),
+    INBOX("Inbox")
+}
+
+@Composable
+fun AdminSyncDialog(
+    onCaptureFromMainPanel: ((String?) -> Unit) -> Unit,
+    onShowMessage: (String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val credentialManager = remember(context) { CredentialManager.create(context) }
+    val auth = Firebase.auth
+    val currentUser by auth.authStateFlow().collectAsStateWithLifecycle(initialValue = auth.currentUser)
+
+    val viewModel: AdminSyncViewModel = viewModel(
+        factory = viewModelFactory {
+            initializer {
+                val app = checkNotNull(
+                    this[androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.APPLICATION_KEY]
+                )
+                AdminSyncViewModel(AdminSyncRepository(app))
+            }
+        }
+    )
+
+    val isAdminVerified by viewModel.isAdminVerified.collectAsStateWithLifecycle()
+    val isCheckingAdmin by viewModel.isCheckingAdmin.collectAsStateWithLifecycle()
+    val isBusy by viewModel.isBusy.collectAsStateWithLifecycle()
+    val extractedRows by viewModel.extractedRows.collectAsStateWithLifecycle()
+    val ispConfig by viewModel.ispConfig.collectAsStateWithLifecycle()
+    val subscribers by viewModel.syncedSubscribers.collectAsStateWithLifecycle()
+    val payments by viewModel.customerPayments.collectAsStateWithLifecycle()
+    val complaints by viewModel.customerComplaints.collectAsStateWithLifecycle()
+
+    LaunchedEffect(currentUser?.uid) {
+        viewModel.refreshAdminStatus(currentUser)
+    }
+
+    LaunchedEffect(viewModel) {
+        viewModel.feedback.collect { msg -> onShowMessage(msg) }
+    }
+
+    var activeTab by remember { mutableStateOf(AdminSheetTab.SYNC) }
+    var authBusy by remember { mutableStateOf(false) }
+    var authError by remember { mutableStateOf<String?>(null) }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        ProvideSafeTextToolbar {
+            Surface(
+                color = RocketNavy,
+                shape = RoundedCornerShape(22.dp),
+                modifier = Modifier
+                    .fillMaxWidth(0.95f)
+                    .fillMaxHeight(0.88f)
+                    .border(1.dp, RocketBlue.copy(alpha = 0.5f), RoundedCornerShape(22.dp))
+                    .testTag("admin_sync_dialog")
+            ) {
+            Column(modifier = Modifier.fillMaxSize()) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(RocketNavyDeep)
+                        .padding(horizontal = 16.dp, vertical = 12.dp)
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                        Icon(
+                            imageVector = Icons.Rounded.CloudSync,
+                            contentDescription = null,
+                            tint = RocketCyan,
+                            modifier = Modifier.size(24.dp)
+                        )
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Column {
+                            Text(
+                                text = "Admin Panel -> Customer Sync",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = PureWhite,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = currentUser?.email ?: "Admin Google Sign-In Required",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = RocketCyan,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+
+                    if (currentUser != null) {
+                        IconButton(
+                            onClick = {
+                                CustomerAuthHelper.signOut(credentialManager, scope) {
+                                    onShowMessage("Signed out of Admin Sync")
+                                }
+                            },
+                            modifier = Modifier.size(48.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.Logout,
+                                contentDescription = "Sign out Admin",
+                                tint = LightTextSecondary
+                            )
+                        }
+                    }
+                    IconButton(
+                        onClick = onDismiss,
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("admin_sync_close_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = "Close Admin Sync",
+                            tint = PureWhite
+                        )
+                    }
+                }
+
+                when {
+                    currentUser == null -> {
+                        AdminSignInGate(
+                            isBusy = authBusy,
+                            error = authError,
+                            onSignIn = {
+                                authError = null
+                                authBusy = true
+                                CustomerAuthHelper.onGoogleSignInClicked(
+                                    context = context,
+                                    credentialManager = credentialManager,
+                                    scope = scope,
+                                    onAuthSuccess = { authBusy = false },
+                                    onAuthError = { msg ->
+                                        authBusy = false
+                                        authError = msg
+                                    },
+                                    onAuthCancelled = { authBusy = false }
+                                )
+                            }
+                        )
+                    }
+
+                    isCheckingAdmin -> {
+                        Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
+                            CircularProgressIndicator(color = RocketCyan)
+                        }
+                    }
+
+                    !isAdminVerified -> {
+                        AdminAccessDeniedCard(
+                            email = currentUser?.email.orEmpty(),
+                            onSwitchAccount = {
+                                CustomerAuthHelper.signOut(credentialManager, scope) {}
+                            }
+                        )
+                    }
+
+                    else -> {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(RocketNavyDeep)
+                                .padding(horizontal = 14.dp, vertical = 8.dp)
+                        ) {
+                            AdminSheetTab.entries.forEach { tab ->
+                                val selected = tab == activeTab
+                                Surface(
+                                    color = if (selected) RocketBlue else RocketNavySurface,
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(44.dp)
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .clickable { activeTab = tab }
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Text(
+                                            text = tab.label,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = if (selected) PureWhite else LightTextSecondary,
+                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        when (activeTab) {
+                            AdminSheetTab.SYNC -> {
+                                AdminSyncMainPanelTab(
+                                    isBusy = isBusy,
+                                    extractedRows = extractedRows,
+                                    subscribers = subscribers,
+                                    onCaptureFromMainPanel = {
+                                        onCaptureFromMainPanel { json ->
+                                            viewModel.onWebExtractionResult(json)
+                                        }
+                                    },
+                                    onClearCaptured = viewModel::clearExtractedRows,
+                                    onSyncCaptured = viewModel::syncCapturedRows,
+                                    onApplyBatchPassword = viewModel::applyPortalPasswordToUnclaimed,
+                                    onSaveSingle = viewModel::saveSingleSubscriber
+                                )
+                            }
+
+                            AdminSheetTab.WALLETS -> {
+                                AdminWalletsTab(
+                                    existing = ispConfig,
+                                    isBusy = isBusy,
+                                    onSave = viewModel::saveIspConfig
+                                )
+                            }
+
+                            AdminSheetTab.INBOX -> {
+                                AdminInboxTab(
+                                    payments = payments,
+                                    complaints = complaints,
+                                    isBusy = isBusy,
+                                    onVerifyPayment = viewModel::approveCustomerPayment,
+                                    onUpdateComplaint = viewModel::updateComplaintStatus
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        }
+    }
+}
+
+@Composable
+private fun AdminSignInGate(
+    isBusy: Boolean,
+    error: String?,
+    onSignIn: () -> Unit
+) {
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(24.dp)
+    ) {
+        Icon(
+            imageVector = Icons.Rounded.Lock,
+            contentDescription = null,
+            tint = RocketCyan,
+            modifier = Modifier.size(44.dp)
+        )
+        Spacer(modifier = Modifier.height(14.dp))
+        Text(
+            text = "Sign in with Admin Google Account",
+            style = MaterialTheme.typography.titleMedium,
+            color = PureWhite,
+            fontWeight = FontWeight.Bold
+        )
+        Spacer(modifier = Modifier.height(8.dp))
+        Text(
+            text = "Customer Portal never stores Admin credentials. Sign in here to push subscriber bills from your open Main Panel to the Customer Portal.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = LightTextSecondary
+        )
+        if (error != null) {
+            Spacer(modifier = Modifier.height(12.dp))
+            Text(text = error, style = MaterialTheme.typography.bodySmall, color = StatusError)
+        }
+        Spacer(modifier = Modifier.height(20.dp))
+        Button(
+            onClick = onSignIn,
+            enabled = !isBusy,
+            colors = ButtonDefaults.buttonColors(containerColor = RocketBlue, contentColor = PureWhite),
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(48.dp)
+        ) {
+            if (isBusy) {
+                CircularProgressIndicator(color = PureWhite, strokeWidth = 2.dp, modifier = Modifier.size(20.dp))
+            } else {
+                Icon(imageVector = Icons.Rounded.AccountCircle, contentDescription = null)
+                Spacer(modifier = Modifier.width(8.dp))
+                Text("Sign in with Google (Admin)")
+            }
+        }
+    }
+}
+
+@Composable
+private fun AdminAccessDeniedCard(
+    email: String,
+    onSwitchAccount: () -> Unit
+) {
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(24.dp)
+    ) {
+        Icon(
+            imageVector = Icons.Rounded.Lock,
+            contentDescription = null,
+            tint = StatusWarning,
+            modifier = Modifier.size(44.dp)
+        )
+        Spacer(modifier = Modifier.height(14.dp))
+        Text(
+            text = "Admin Access Restricted",
+            style = MaterialTheme.typography.titleMedium,
+            color = PureWhite,
+            fontWeight = FontWeight.Bold
+        )
+        Spacer(modifier = Modifier.height(8.dp))
+        Text(
+            text = "Signed in as $email. Only the authorized ISP Admin account can publish subscriber data to Customer Portal.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = LightTextSecondary
+        )
+        Spacer(modifier = Modifier.height(20.dp))
+        OutlinedButton(
+            onClick = onSwitchAccount,
+            colors = ButtonDefaults.outlinedButtonColors(contentColor = RocketCyan),
+            modifier = Modifier.height(48.dp)
+        ) {
+            Text("Switch Google Account")
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun AdminSyncMainPanelTab(
+    isBusy: Boolean,
+    extractedRows: List<ExtractedMainPanelSubscriber>,
+    subscribers: List<SyncedSubscriber>,
+    onCaptureFromMainPanel: () -> Unit,
+    onClearCaptured: () -> Unit,
+    onSyncCaptured: (String) -> Unit,
+    onApplyBatchPassword: (String) -> Unit,
+    onSaveSingle: (
+        subscriberId: String,
+        pppoePassword: String,
+        customerName: String,
+        phoneNumber: String,
+        packageName: String,
+        monthlyFeeText: String,
+        dueAmountText: String,
+        billingCycle: String,
+        connectionStatus: ConnectionStatus,
+        onSuccess: () -> Unit
+    ) -> Unit
+) {
+    var defaultPass by remember { mutableStateOf(MainPanelDomBridge.defaultPppoePortalPassword()) }
+    var batchUnclaimedPass by remember { mutableStateOf(MainPanelDomBridge.defaultPppoePortalPassword()) }
+    var showAddForm by remember { mutableStateOf(false) }
+
+    var subId by remember { mutableStateOf("") }
+    var pass by remember { mutableStateOf("") }
+    var custName by remember { mutableStateOf("") }
+    var phone by remember { mutableStateOf("") }
+    var pkg by remember { mutableStateOf("Rocket Fiber 50 Mbps") }
+    var fee by remember { mutableStateOf("1000") }
+    var due by remember { mutableStateOf("1000") }
+    var cycle by remember { mutableStateOf("Monthly • Due 10th") }
+    var status by remember { mutableStateOf(ConnectionStatus.DUE) }
+    val unclaimedCount = remember(subscribers) { subscribers.count { it.claimToken.isBlank() } }
+
+    LazyColumn(
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(14.dp)
+    ) {
+        item {
+            Surface(
+                color = RocketNavySurface,
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .border(1.dp, RocketBlue.copy(alpha = 0.45f), RoundedCornerShape(16.dp))
+            ) {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.padding(14.dp)
+                ) {
+                    Text(
+                        text = "Capture from Open Main Panel",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = PureWhite,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = "Open Clients or Due Customers table in Cloud Panel, then tap Capture to pull PPPoE IDs, packages & dues without exposing admin access.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = LightTextSecondary
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(
+                            onClick = onCaptureFromMainPanel,
+                            enabled = !isBusy,
+                            colors = ButtonDefaults.buttonColors(containerColor = RocketBlue, contentColor = PureWhite),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("capture_main_panel_button")
+                        ) {
+                            Icon(imageVector = Icons.Rounded.Sync, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Capture Page")
+                        }
+                        OutlinedButton(
+                            onClick = { showAddForm = !showAddForm },
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = RocketCyan),
+                            modifier = Modifier.height(48.dp)
+                        ) {
+                            Icon(imageVector = Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(if (showAddForm) "Hide" else "Manual")
+                        }
+                    }
+
+                    if (extractedRows.isNotEmpty()) {
+                        HorizontalDivider(color = RocketNavyElevated)
+                        Text(
+                            text = "${extractedRows.size} subscriber(s) ready to sync",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = StatusSuccess
+                        )
+                        AdminField(
+                            value = defaultPass,
+                            onValueChange = { defaultPass = it },
+                            label = "Portal Password for Captured Customers *",
+                            isPassword = true
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(
+                                onClick = onClearCaptured,
+                                enabled = !isBusy,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text("Clear", color = LightTextSecondary)
+                            }
+                            Button(
+                                onClick = { onSyncCaptured(defaultPass) },
+                                enabled = !isBusy,
+                                colors = ButtonDefaults.buttonColors(containerColor = StatusSuccess, contentColor = PureWhite),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text("Sync ${extractedRows.size}")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (showAddForm) {
+            item {
+                Surface(
+                    color = RocketNavySurface,
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(1.dp, RocketNavyElevated, RoundedCornerShape(16.dp))
+                ) {
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.padding(14.dp)
+                    ) {
+                        Text(
+                            text = "Add / Update Subscriber",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = PureWhite,
+                            fontWeight = FontWeight.Bold
+                        )
+                        AdminField(value = subId, onValueChange = { subId = it }, label = "PPPoE Username / Customer ID *")
+                        AdminField(value = pass, onValueChange = { pass = it }, label = "PPPoE / Customer Password *", isPassword = true)
+                        AdminField(value = custName, onValueChange = { custName = it }, label = "Customer Name *")
+                        AdminField(value = phone, onValueChange = { phone = it }, label = "Phone Number", keyboardType = KeyboardType.Phone)
+                        AdminField(value = pkg, onValueChange = { pkg = it }, label = "Package *")
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            AdminField(
+                                value = fee,
+                                onValueChange = { fee = it.filter(Char::isDigit) },
+                                label = "Monthly (৳) *",
+                                keyboardType = KeyboardType.Number,
+                                modifier = Modifier.weight(1f)
+                            )
+                            AdminField(
+                                value = due,
+                                onValueChange = { due = it.filter(Char::isDigit) },
+                                label = "Due (৳) *",
+                                keyboardType = KeyboardType.Number,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                        AdminField(value = cycle, onValueChange = { cycle = it }, label = "Billing Cycle *")
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            ConnectionStatus.entries.forEach { st ->
+                                FilterChip(
+                                    selected = status == st,
+                                    onClick = { status = st },
+                                    label = { Text(st.label) },
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        selectedContainerColor = RocketBlue,
+                                        selectedLabelColor = PureWhite,
+                                        containerColor = RocketNavyElevated,
+                                        labelColor = LightTextSecondary
+                                    )
+                                )
+                            }
+                        }
+                        Button(
+                            onClick = {
+                                onSaveSingle(subId, pass, custName, phone, pkg, fee, due, cycle, status) {
+                                    subId = ""
+                                    pass = ""
+                                    custName = ""
+                                    phone = ""
+                                    showAddForm = false
+                                }
+                            },
+                            enabled = !isBusy,
+                            colors = ButtonDefaults.buttonColors(containerColor = RocketBlue, contentColor = PureWhite),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("admin_save_subscriber_button")
+                        ) {
+                            Text("Sync Subscriber to Customer Cloud")
+                        }
+                    }
+                }
+            }
+        }
+
+        if (unclaimedCount > 0) {
+            item {
+                Surface(
+                    color = StatusWarning.copy(alpha = 0.14f),
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(1.dp, StatusWarning.copy(alpha = 0.55f), RoundedCornerShape(16.dp))
+                ) {
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.padding(14.dp)
+                    ) {
+                        Text(
+                            text = "$unclaimedCount Auto-Synced Client(s) Need Portal Password",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = StatusWarning,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = "Main Panel hid their PPPoE passwords. Set a portal password once (or tap any client below to set individually).",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = LightTextSecondary
+                        )
+                        AdminField(
+                            value = batchUnclaimedPass,
+                            onValueChange = { batchUnclaimedPass = it },
+                            label = "Portal Password for Unclaimed Clients *",
+                            isPassword = true
+                        )
+                        Button(
+                            onClick = {
+                                onApplyBatchPassword(batchUnclaimedPass)
+                                batchUnclaimedPass = ""
+                            },
+                            enabled = !isBusy,
+                            colors = ButtonDefaults.buttonColors(containerColor = StatusWarning, contentColor = RocketNavyDeep),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(46.dp)
+                        ) {
+                            Text("Apply Password to $unclaimedCount Client(s)", fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+            }
+        }
+
+        item {
+            Text(
+                text = "Synced Subscribers (${subscribers.size})",
+                style = MaterialTheme.typography.titleSmall,
+                color = RocketCyan,
+                fontWeight = FontWeight.Bold
+            )
+        }
+
+        items(subscribers, key = { it.subscriberKey }) { item ->
+            Surface(
+                color = RocketNavySurface,
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable {
+                        subId = item.subscriberId
+                        pass = if (item.claimToken.isBlank()) MainPanelDomBridge.defaultPppoePortalPassword() else ""
+                        custName = item.customerName
+                        phone = item.phoneNumber
+                        pkg = item.packageName
+                        fee = item.monthlyFeeBdt.toString()
+                        due = item.dueAmountBdt.toString()
+                        cycle = item.billingCycle
+                        status = ConnectionStatus.fromRaw(item.connectionStatus)
+                        showAddForm = true
+                    }
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier.padding(12.dp)
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "${item.customerName} (${item.subscriberId})",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = PureWhite,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            text = "${item.packageName} • Fee ৳${item.monthlyFeeBdt}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = LightTextSecondary
+                        )
+                        Text(
+                            text = when {
+                                item.claimToken.isBlank() -> "Auto-synced • Needs Portal Password (tap to set)"
+                                item.linkedUserId.isNotBlank() -> "Linked to Customer App"
+                                else -> "Ready for customer PPPoE login"
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = when {
+                                item.claimToken.isBlank() -> StatusWarning
+                                item.linkedUserId.isNotBlank() -> StatusSuccess
+                                else -> RocketCyan
+                            }
+                        )
+                    }
+                    Column(horizontalAlignment = Alignment.End) {
+                        Text(
+                            text = "Due ৳${item.dueAmountBdt}",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = if (item.dueAmountBdt > 0L) StatusWarning else StatusSuccess,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = ConnectionStatus.fromRaw(item.connectionStatus).label,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = LightTextSecondary
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AdminWalletsTab(
+    existing: IspPublicConfig?,
+    isBusy: Boolean,
+    onSave: (IspPublicConfig?, String, String, String, String, String) -> Unit
+) {
+    var ispName by remember(existing) { mutableStateOf(existing?.ispName ?: "Rocket Internet ISP") }
+    var bkash by remember(existing) { mutableStateOf(existing?.bkashMerchantNumber.orEmpty()) }
+    var nagad by remember(existing) { mutableStateOf(existing?.nagadMerchantNumber.orEmpty()) }
+    var rocket by remember(existing) { mutableStateOf(existing?.rocketMerchantNumber.orEmpty()) }
+    var notice by remember(existing) { mutableStateOf(existing?.supportNotice.orEmpty()) }
+
+    Column(
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(16.dp)
+    ) {
+        Text(
+            text = "Official ISP Send Money Numbers",
+            style = MaterialTheme.typography.titleMedium,
+            color = PureWhite,
+            fontWeight = FontWeight.Bold
+        )
+        Text(
+            text = "Customers automatically see these bKash, Nagad, and Rocket numbers in their Customer Portal without editing them.",
+            style = MaterialTheme.typography.bodySmall,
+            color = LightTextSecondary
+        )
+        AdminField(value = ispName, onValueChange = { ispName = it }, label = "ISP Name *")
+        AdminField(value = bkash, onValueChange = { bkash = it }, label = "bKash Send Money No.", keyboardType = KeyboardType.Phone)
+        AdminField(value = nagad, onValueChange = { nagad = it }, label = "Nagad Send Money No.", keyboardType = KeyboardType.Phone)
+        AdminField(value = rocket, onValueChange = { rocket = it }, label = "Rocket Send Money No.", keyboardType = KeyboardType.Phone)
+        AdminField(value = notice, onValueChange = { notice = it }, label = "Customer Notice (Optional)", singleLine = false)
+
+        Spacer(modifier = Modifier.height(4.dp))
+        Button(
+            onClick = { onSave(existing, ispName, bkash, nagad, rocket, notice) },
+            enabled = !isBusy,
+            colors = ButtonDefaults.buttonColors(containerColor = RocketBlue, contentColor = PureWhite),
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(48.dp)
+        ) {
+            Text("Publish Wallets to Customer Portal")
+        }
+    }
+}
+
+@Composable
+private fun AdminInboxTab(
+    payments: List<MfsPayment>,
+    complaints: List<CustomerComplaint>,
+    isBusy: Boolean,
+    onVerifyPayment: (MfsPayment) -> Unit,
+    onUpdateComplaint: (CustomerComplaint, ComplaintStatus) -> Unit
+) {
+    LazyColumn(
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(14.dp)
+    ) {
+        item {
+            Text(
+                text = "Customer Send Money TxnIDs (${payments.size})",
+                style = MaterialTheme.typography.titleSmall,
+                color = RocketCyan,
+                fontWeight = FontWeight.Bold
+            )
+        }
+        items(payments, key = { "pay_${it.userId}_${it.id}" }) { payment ->
+            val gw = MfsGateway.fromRaw(payment.gateway)
+            val st = PaymentStatus.fromRaw(payment.status)
+            Surface(
+                color = RocketNavySurface,
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(12.dp)) {
+                    Row(horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
+                        Text(
+                            text = "${gw.displayName} ৳${payment.amountBdt} • ${payment.subscriberId}",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = PureWhite,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = st.label,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (st == PaymentStatus.VERIFIED) StatusSuccess else StatusWarning
+                        )
+                    }
+                    Text(
+                        text = "TxnID: ${payment.transactionId} • From: ${payment.senderNumber}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = RocketCyan
+                    )
+                    if (st != PaymentStatus.VERIFIED) {
+                        Button(
+                            onClick = { onVerifyPayment(payment) },
+                            enabled = !isBusy,
+                            colors = ButtonDefaults.buttonColors(containerColor = StatusSuccess, contentColor = PureWhite),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(42.dp)
+                        ) {
+                            Icon(imageVector = Icons.Rounded.CheckCircle, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Verify & Credit Subscriber Due")
+                        }
+                    }
+                }
+            }
+        }
+
+        item {
+            Spacer(modifier = Modifier.height(6.dp))
+            Text(
+                text = "Customer Complaints (${complaints.size})",
+                style = MaterialTheme.typography.titleSmall,
+                color = RocketCyan,
+                fontWeight = FontWeight.Bold
+            )
+        }
+        items(complaints, key = { "comp_${it.userId}_${it.id}" }) { ticket ->
+            val st = ComplaintStatus.fromRaw(ticket.status)
+            Surface(
+                color = RocketNavySurface,
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(12.dp)) {
+                    Row(horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
+                        Text(
+                            text = "${ticket.subject} (${ticket.subscriberId})",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = PureWhite,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Text(
+                            text = st.label,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = when (st) {
+                                ComplaintStatus.OPEN -> StatusWarning
+                                ComplaintStatus.IN_PROGRESS -> RocketCyan
+                                ComplaintStatus.RESOLVED -> StatusSuccess
+                            }
+                        )
+                    }
+                    Text(
+                        text = ticket.description,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = LightTextSecondary
+                    )
+                    if (st != ComplaintStatus.RESOLVED) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            if (st == ComplaintStatus.OPEN) {
+                                OutlinedButton(
+                                    onClick = { onUpdateComplaint(ticket, ComplaintStatus.IN_PROGRESS) },
+                                    enabled = !isBusy,
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Text("In Progress", color = RocketCyan)
+                                }
+                            }
+                            Button(
+                                onClick = { onUpdateComplaint(ticket, ComplaintStatus.RESOLVED) },
+                                enabled = !isBusy,
+                                colors = ButtonDefaults.buttonColors(containerColor = StatusSuccess, contentColor = PureWhite),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text("Resolve")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AdminField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    label: String,
+    modifier: Modifier = Modifier,
+    keyboardType: KeyboardType = KeyboardType.Text,
+    isPassword: Boolean = false,
+    singleLine: Boolean = true
+) {
+    OutlinedTextField(
+        value = value,
+        onValueChange = onValueChange,
+        label = { Text(label) },
+        singleLine = singleLine,
+        visualTransformation = if (isPassword) PasswordVisualTransformation() else androidx.compose.ui.text.input.VisualTransformation.None,
+        keyboardOptions = KeyboardOptions(keyboardType = keyboardType),
+        colors = OutlinedTextFieldDefaults.colors(
+            focusedBorderColor = RocketCyan,
+            unfocusedBorderColor = RocketNavyElevated,
+            focusedLabelColor = RocketCyan,
+            unfocusedLabelColor = LightTextSecondary,
+            focusedTextColor = PureWhite,
+            unfocusedTextColor = PureWhite,
+            cursorColor = RocketCyan
+        ),
+        modifier = modifier.fillMaxWidth()
+    )
+}
