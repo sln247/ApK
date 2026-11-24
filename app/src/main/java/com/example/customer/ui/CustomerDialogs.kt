@@ -20,17 +20,15 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Checkbox
-import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
@@ -76,6 +74,7 @@ import com.example.ui.theme.RocketNavyElevated
 import com.example.ui.theme.RocketNavySurface
 import com.example.ui.theme.StatusError
 import com.example.ui.theme.StatusSuccess
+import com.example.ui.theme.StatusWarning
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -334,8 +333,7 @@ fun SubmitPaymentDialog(
         senderNumber: String,
         billingMonth: String,
         paymentType: PaymentCategory,
-        note: String,
-        verifyImmediately: Boolean
+        note: String
     ) -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -361,7 +359,6 @@ fun SubmitPaymentDialog(
     var billingMonth by remember { mutableStateOf(defaultMonth) }
     var paymentType by remember { mutableStateOf(PaymentCategory.MONTHLY_BILL) }
     var note by remember { mutableStateOf("") }
-    var verifyImmediately by remember { mutableStateOf(true) }
     val sendMoneyNumber = ispConfig?.merchantNumberFor(gateway)?.takeIf { it.isNotBlank() }
         ?: profile?.merchantNumberFor(gateway).orEmpty()
 
@@ -535,29 +532,30 @@ fun SubmitPaymentDialog(
                     tag = "payment_note_input"
                 )
 
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
+                Surface(
+                    color = RocketNavyDeep,
+                    shape = RoundedCornerShape(12.dp),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(10.dp))
-                        .clickable { verifyImmediately = !verifyImmediately }
-                        .padding(vertical = 4.dp)
-                        .testTag("payment_verify_immediately_checkbox")
+                        .border(1.dp, RocketBlue.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
                 ) {
-                    Checkbox(
-                        checked = verifyImmediately,
-                        onCheckedChange = { verifyImmediately = it },
-                        colors = CheckboxDefaults.colors(
-                            checkedColor = StatusSuccess,
-                            uncheckedColor = LightTextSecondary,
-                            checkmarkColor = PureWhite
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.padding(10.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Info,
+                            contentDescription = null,
+                            tint = RocketCyan,
+                            modifier = Modifier.size(18.dp)
                         )
-                    )
-                    Text(
-                        text = "Verify TxnID & Account Number now and mark bill Paid",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = LightTextSecondary
-                    )
+                        Text(
+                            text = "Your TxnID & Account Number will be sent to ISP Admin. Due balance clears automatically once Admin verifies.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = LightTextSecondary
+                        )
+                    }
                 }
             }
             }
@@ -574,8 +572,7 @@ fun SubmitPaymentDialog(
                         senderNumber,
                         billingMonth,
                         paymentType,
-                        note,
-                        verifyImmediately
+                        note
                     )
                 },
                 enabled = !isBusy,
@@ -592,121 +589,7 @@ fun SubmitPaymentDialog(
                         modifier = Modifier.size(18.dp)
                     )
                 } else {
-                    Text(if (verifyImmediately) "Verify & Pay Bill" else "Submit Pending")
-                }
-            }
-        },
-        dismissButton = {
-            TextButton(
-                onClick = {
-                    focusManager.clearFocus(force = true)
-                    onDismiss()
-                },
-                enabled = !isBusy
-            ) {
-                Text("Cancel", color = RocketCyan)
-            }
-        }
-    )
-}
-
-@Composable
-fun VerifyPaymentDialog(
-    payment: MfsPayment,
-    isBusy: Boolean,
-    onVerify: (enteredTrxId: String, enteredAccountNumber: String) -> Unit,
-    onDismiss: () -> Unit
-) {
-    val gateway = MfsGateway.fromRaw(payment.gateway)
-    var trxInput by remember(payment.id) { mutableStateOf("") }
-    var accountInput by remember(payment.id) { mutableStateOf("") }
-
-    val focusManager = LocalFocusManager.current
-
-    AlertDialog(
-        onDismissRequest = {
-            if (!isBusy) {
-                focusManager.clearFocus(force = true)
-                onDismiss()
-            }
-        },
-        containerColor = RocketNavySurface,
-        titleContentColor = PureWhite,
-        textContentColor = PureWhite,
-        title = {
-            Text(
-                text = "Verify ${gateway.displayName} Send Money",
-                style = MaterialTheme.typography.titleLarge,
-                fontWeight = FontWeight.Bold
-            )
-        },
-        text = {
-            ProvideSafeTextToolbar {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(
-                        text = "Confirm your ${gateway.displayName} TxnID and Sender Account Number to mark ৳${payment.amountBdt} (${payment.billingMonth}) as Paid.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = LightTextSecondary
-                    )
-                    Surface(
-                        color = RocketNavyDeep,
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Column(
-                            verticalArrangement = Arrangement.spacedBy(4.dp),
-                            modifier = Modifier.padding(12.dp)
-                        ) {
-                            Text(
-                                text = "PPPoE / Subscriber ID: ${payment.subscriberId}",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = RocketCyan
-                            )
-                            Text(
-                                text = "Submitted TxnID: ${payment.transactionId}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = LightTextSecondary
-                            )
-                        }
-                    }
-                    PortalTextField(
-                        value = trxInput,
-                        onValueChange = { trxInput = it.uppercase() },
-                        label = "Confirm Send Money TxnID *",
-                        capitalization = KeyboardCapitalization.Characters,
-                        tag = "verify_trx_input"
-                    )
-                    PortalTextField(
-                        value = accountInput,
-                        onValueChange = { accountInput = it },
-                        label = "Confirm Sender Account Number *",
-                        keyboardType = KeyboardType.Phone,
-                        tag = "verify_account_input"
-                    )
-                }
-            }
-        },
-        confirmButton = {
-            Button(
-                onClick = {
-                    focusManager.clearFocus(force = true)
-                    onVerify(trxInput, accountInput)
-                },
-                enabled = !isBusy,
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = StatusSuccess,
-                    contentColor = PureWhite
-                ),
-                modifier = Modifier.testTag("confirm_verify_payment_button")
-            ) {
-                if (isBusy) {
-                    CircularProgressIndicator(
-                        color = PureWhite,
-                        strokeWidth = 2.dp,
-                        modifier = Modifier.size(18.dp)
-                    )
-                } else {
-                    Text("Verify & Mark Paid")
+                    Text("Submit TxnID for Admin Verify")
                 }
             }
         },
@@ -730,7 +613,6 @@ fun PaymentReceiptDialog(
     isBusy: Boolean,
     onCopyTrxId: (String) -> Unit,
     onShareReceipt: ((MfsPayment) -> Unit)? = null,
-    onVerify: () -> Unit,
     onDelete: () -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -744,6 +626,16 @@ fun PaymentReceiptDialog(
         } else {
             "Just now"
         }
+    }
+    val statusBgColor = when (status) {
+        PaymentStatus.VERIFIED -> StatusSuccess.copy(alpha = 0.2f)
+        PaymentStatus.REJECTED -> StatusError.copy(alpha = 0.2f)
+        PaymentStatus.SUBMITTED -> StatusWarning.copy(alpha = 0.2f)
+    }
+    val statusFgColor = when (status) {
+        PaymentStatus.VERIFIED -> StatusSuccess
+        PaymentStatus.REJECTED -> StatusError
+        PaymentStatus.SUBMITTED -> StatusWarning
     }
 
     AlertDialog(
@@ -763,17 +655,13 @@ fun PaymentReceiptDialog(
                     fontWeight = FontWeight.Bold
                 )
                 Surface(
-                    color = if (status == PaymentStatus.VERIFIED) {
-                        StatusSuccess.copy(alpha = 0.2f)
-                    } else {
-                        RocketBlue.copy(alpha = 0.25f)
-                    },
+                    color = statusBgColor,
                     shape = RoundedCornerShape(8.dp)
                 ) {
                     Text(
                         text = status.label,
                         style = MaterialTheme.typography.labelMedium,
-                        color = if (status == PaymentStatus.VERIFIED) StatusSuccess else RocketCyan,
+                        color = statusFgColor,
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
                     )
                 }
@@ -812,7 +700,10 @@ fun PaymentReceiptDialog(
                 ReceiptRow(label = "Account Number", value = payment.senderNumber)
                 ReceiptRow(label = "Submitted At", value = timestampText)
                 if (payment.note.isNotBlank()) {
-                    ReceiptRow(label = "Note", value = payment.note)
+                    ReceiptRow(
+                        label = if (status == PaymentStatus.REJECTED) "Admin Reason" else "Note",
+                        value = payment.note
+                    )
                 }
 
                 Row(
@@ -852,42 +743,21 @@ fun PaymentReceiptDialog(
                 }
 
                 if (status != PaymentStatus.VERIFIED) {
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    OutlinedButton(
+                        onClick = onDelete,
+                        enabled = !isBusy,
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = StatusError),
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        OutlinedButton(
-                            onClick = onDelete,
-                            enabled = !isBusy,
-                            colors = ButtonDefaults.outlinedButtonColors(contentColor = StatusError),
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.DeleteOutline,
-                                contentDescription = null,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text("Delete")
-                        }
-
-                        Button(
-                            onClick = onVerify,
-                            enabled = !isBusy,
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = StatusSuccess,
-                                contentColor = PureWhite
-                            ),
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.CheckCircle,
-                                contentDescription = null,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text("Verify TxnID")
-                        }
+                        Icon(
+                            imageVector = Icons.Rounded.DeleteOutline,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = if (status == PaymentStatus.REJECTED) "Remove Rejected Record" else "Cancel Verification Request"
+                        )
                     }
                 }
             }

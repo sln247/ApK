@@ -65,8 +65,9 @@ enum class PaymentCategory(val label: String) {
 }
 
 enum class PaymentStatus(val label: String) {
-    SUBMITTED("Pending Verification"),
-    VERIFIED("Paid / Verified");
+    SUBMITTED("Pending Admin Verify"),
+    VERIFIED("Paid / Verified"),
+    REJECTED("Rejected by Admin");
 
     companion object {
         fun fromRaw(raw: String?): PaymentStatus {

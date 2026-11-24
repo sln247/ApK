@@ -1,0 +1,124 @@
+package com.rocketisp.customer
+
+import android.content.Context
+import androidx.test.core.app.ApplicationProvider
+import com.google.firebase.Timestamp
+import com.rocketisp.customer.data.CustomerPortalRepository
+import com.rocketisp.customer.data.CustomerSessionPrefs
+import com.rocketisp.customer.data.PppoeClaimUtils
+import com.rocketisp.customer.model.BillingProfile
+import com.rocketisp.customer.model.ConnectionStatus
+import com.rocketisp.customer.model.IspPublicConfig
+import com.rocketisp.customer.model.MfsPayment
+import com.rocketisp.customer.model.PaymentStatus
+import com.rocketisp.customer.model.SyncedSubscriber
+import com.rocketisp.customer.ui.CustomerPortalViewModel
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNull
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [36])
+class CustomerAppLogicTest {
+
+    @Test
+    fun appName_isRocketCare() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        assertEquals("Rocket Care", context.getString(R.string.app_name))
+    }
+
+    @Test
+    fun customerSessionPrefs_savesAndClearsActivePppoeSession() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        CustomerSessionPrefs.clearSession(context)
+        assertNull(CustomerSessionPrefs.getCurrentSession(context))
+
+        CustomerSessionPrefs.saveSession(context, "rafiqul_net", "rafiqul_net")
+        val saved = CustomerSessionPrefs.getCurrentSession(context)
+        assertEquals("rafiqul_net", saved?.subscriberKey)
+        assertEquals("rafiqul_net", saved?.subscriberId)
+
+        CustomerSessionPrefs.clearSession(context)
+        assertNull(CustomerSessionPrefs.getCurrentSession(context))
+    }
+
+    @Test
+    fun pppoeClaimUtils_normalizesIdsAndComputesDeterministicToken() {
+        val keyA = PppoeClaimUtils.normalizeSubscriberKey("  10.20.30.40 ")
+        val keyB = PppoeClaimUtils.normalizeSubscriberKey("User@Home-01")
+        assertEquals("10_20_30_40", keyA)
+        assertEquals("user_home-01", keyB)
+
+        val token1 = PppoeClaimUtils.computeClaimToken("10.20.30.40", "1133")
+        val token2 = PppoeClaimUtils.computeClaimToken("10_20_30_40", " 1133 ")
+        val wrongToken = PppoeClaimUtils.computeClaimToken("10.20.30.40", "9999")
+        assertEquals(64, token1.length)
+        assertEquals(token1, token2)
+        assertNotEquals(token1, wrongToken)
+    }
+
+    @Test
+    fun repositoryNormalizers_formatTrxIdAndSenderDigits() {
+        assertEquals("BL9988AX12", CustomerPortalRepository.normalizeTrxId(" bl9988ax12  "))
+        assertEquals("01711000000", CustomerPortalRepository.normalizeAccountNumber("+01711-000000"))
+    }
+
+    @Test
+    fun paymentModel_defaultsToPendingAdminVerifyStatus() {
+        val defaultPayment = MfsPayment()
+        assertEquals(PaymentStatus.SUBMITTED.name, defaultPayment.status)
+        assertEquals("Pending Admin Verify", PaymentStatus.SUBMITTED.label)
+        assertEquals("Paid / Verified", PaymentStatus.VERIFIED.label)
+        assertEquals("Rejected by Admin", PaymentStatus.REJECTED.label)
+    }
+
+    @Test
+    fun mergeSyncedBillingProfile_clearsDueAndSetsActiveAfterAdminVerification() {
+        val base = BillingProfile(
+            userId = "uid_123",
+            customerName = "Rafiqul Islam",
+            subscriberId = "rafiqul_net",
+            linkedSubscriberKey = "rafiqul_net",
+            packageName = "Rocket 30 Mbps",
+            monthlyFeeBdt = 800L,
+            dueAmountBdt = 800L,
+            connectionStatus = ConnectionStatus.DUE.name,
+            updatedAt = Timestamp(1000L, 0)
+        )
+        val syncedAfterAdminVerify = SyncedSubscriber(
+            subscriberKey = "rafiqul_net",
+            subscriberId = "rafiqul_net",
+            customerName = "Rafiqul Islam",
+            phoneNumber = "01711000000",
+            packageName = "Rocket 50 Mbps",
+            monthlyFeeBdt = 1000L,
+            dueAmountBdt = 0L,
+            billingCycle = "Monthly • Paid",
+            connectionStatus = ConnectionStatus.ACTIVE.name,
+            updatedAt = Timestamp(2000L, 0)
+        )
+        val config = IspPublicConfig(
+            bkashMerchantNumber = "01700000001",
+            nagadMerchantNumber = "01800000002",
+            rocketMerchantNumber = "01900000003"
+        )
+
+        val merged = CustomerPortalViewModel.mergeSyncedBillingProfile(
+            base = base,
+            synced = syncedAfterAdminVerify,
+            config = config
+        )
+
+        assertEquals(0L, merged.dueAmountBdt)
+        assertEquals(1000L, merged.monthlyFeeBdt)
+        assertEquals("Rocket 50 Mbps", merged.packageName)
+        assertEquals(ConnectionStatus.ACTIVE.name, merged.connectionStatus)
+        assertEquals("01700000001", merged.bkashMerchantNumber)
+        assertEquals("01800000002", merged.nagadMerchantNumber)
+        assertEquals("01900000003", merged.rocketMerchantNumber)
+    }
+}

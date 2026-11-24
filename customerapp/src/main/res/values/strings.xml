@@ -1,0 +1,37 @@
+<resources>
+    <string name="app_name">Rocket Care</string>
+    <string name="cd_brand_logo">Rocket Care logo</string>
+    <string name="cd_show_password">Show password</string>
+    <string name="cd_hide_password">Hide password</string>
+    <string name="external_app_unavailable">No compatible app found to open this link.</string>
+    <string name="customer_portal_badge">Rocket ISP Self-Care</string>
+    <string name="customer_portal_title">Rocket Care</string>
+    <string name="customer_auth_title">Rocket Care Customer Portal</string>
+    <string name="customer_auth_subtitle">Enter your ID/IP (PPPoE Username) and Password given by your ISP Admin to view bills, pay via bKash/Nagad/Rocket, check your line, and submit complaints.</string>
+    <string name="label_id_ip_pppoe_short">ID/IP (PPPoE Username)</string>
+    <string name="customer_pppoe_password_label">PPPoE / Portal Password</string>
+    <string name="customer_signin_pppoe">Login with PPPoE Account</string>
+    <string name="customer_signin_google">Continue with Google</string>
+    <string name="customer_signout">Sign out</string>
+    <string name="customer_setup_title">Connect Your PPPoE Account</string>
+    <string name="customer_setup_subtitle">Enter your ID/IP (PPPoE Username) and Portal Password given by your ISP Admin to sync your live package, due balance, and official Send Money numbers.</string>
+    <string name="customer_setup_button">Connect PPPoE Account</string>
+    <string name="customer_pay_mfs_title">Pay Bill via bKash, Nagad &amp; Rocket</string>
+    <string name="customer_payment_history">Payment &amp; TxnID Verification History</string>
+    <string name="customer_no_payments_title">No Payments Submitted Yet</string>
+    <string name="customer_no_payments_subtitle">Send Money via bKash, Nagad, or Rocket and submit your TxnID &amp; Sender Account Number. Due balance clears automatically as soon as Admin verifies your TxnID.</string>
+    <string name="customer_tab_overview">My Account</string>
+    <string name="customer_tab_bill_pay">Bill &amp; Pay</string>
+    <string name="customer_tab_complaints">Support</string>
+    <string name="complaint_center_title">Complaints &amp; Package Requests</string>
+    <string name="complaint_new_button">New Ticket</string>
+    <string name="complaint_empty_title">No Support Tickets Yet</string>
+    <string name="complaint_empty_subtitle">Report slow speed, LOS red light, PPPoE disconnection, package upgrades, or TxnID questions directly to Rocket ISP Admin.</string>
+    <string name="customer_package_change_title">Package Change</string>
+    <string name="customer_package_change_subtitle">Upgrade or switch plan</string>
+    <string name="customer_line_check_tile_title">Line Diagnostics</string>
+    <string name="customer_line_check_tile_subtitle">Check ISP ping &amp; network</string>
+    <string name="customer_diagnostics_title">Live Line &amp; ISP Server Check</string>
+    <string name="customer_diagnostics_refresh_cd">Re-run live line diagnostics</string>
+    <string name="customer_diagnostics_checking">Inspecting Wi-Fi/WAN link and Rocket ISP server latency…</string>
+</resources>

@@ -32,6 +32,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.rounded.AccountBalanceWallet
 import androidx.compose.material.icons.rounded.AddCard
+import androidx.compose.material.icons.rounded.Cancel
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Edit
@@ -165,7 +166,6 @@ fun CustomerPortalScreen(
     var complaintPrefillSubject by remember { mutableStateOf("") }
     var complaintPrefillDescription by remember { mutableStateOf("") }
     var selectedReceipt by remember { mutableStateOf<MfsPayment?>(null) }
-    var paymentToVerify by remember { mutableStateOf<MfsPayment?>(null) }
     var selectedComplaint by remember { mutableStateOf<CustomerComplaint?>(null) }
 
     var diagnosticReport by remember { mutableStateOf<NetworkDiagnosticReport?>(null) }
@@ -293,7 +293,6 @@ fun CustomerPortalScreen(
                     onLinkPppoeAccount = { showLinkPppoeDialog = true },
                     onEditProfile = { showProfileDialog = true },
                     onOpenPaymentForm = { showPaymentDialog = true },
-                    onVerifyClick = { paymentToVerify = it },
                     onSelectReceipt = { selectedReceipt = it },
                     modifier = Modifier.weight(1f)
                 )
@@ -370,9 +369,8 @@ fun CustomerPortalScreen(
                 copyTextToClipboard(context, label, number)
                 onShowMessage("Copied $label number: $number")
             },
-            onSubmit = { subId, gw, amount, trx, sender, month, type, note, verifyNow ->
+            onSubmit = { subId, gw, amount, trx, sender, month, type, note ->
                 viewModel.submitPayment(
-                    currentProfile = currentProfile,
                     subscriberId = subId,
                     gateway = gw,
                     amountText = amount,
@@ -381,28 +379,10 @@ fun CustomerPortalScreen(
                     billingMonth = month,
                     paymentType = type,
                     note = note,
-                    verifyImmediately = verifyNow,
                     onSuccess = { showPaymentDialog = false }
                 )
             },
             onDismiss = { showPaymentDialog = false }
-        )
-    }
-
-    paymentToVerify?.let { pendingPayment ->
-        VerifyPaymentDialog(
-            payment = pendingPayment,
-            isBusy = isBusy,
-            onVerify = { enteredTrx, enteredAccount ->
-                viewModel.verifyPaymentWithTxnAndAccount(
-                    payment = pendingPayment,
-                    enteredTrxId = enteredTrx,
-                    enteredAccountNumber = enteredAccount,
-                    currentProfile = currentProfile,
-                    onSuccess = { paymentToVerify = null }
-                )
-            },
-            onDismiss = { paymentToVerify = null }
         )
     }
 
@@ -416,10 +396,6 @@ fun CustomerPortalScreen(
             },
             onShareReceipt = { paid ->
                 sharePaymentReceipt(context, paid, onShowMessage)
-            },
-            onVerify = {
-                selectedReceipt = null
-                paymentToVerify = receipt
             },
             onDelete = {
                 viewModel.deleteSubmittedPayment(receipt.id) {
@@ -634,7 +610,7 @@ private fun CustomerOverviewSection(
         payments.count { PaymentStatus.fromRaw(it.status) == PaymentStatus.VERIFIED }
     }
     val pendingPaymentsCount = remember(payments) {
-        payments.count { PaymentStatus.fromRaw(it.status) != PaymentStatus.VERIFIED }
+        payments.count { PaymentStatus.fromRaw(it.status) == PaymentStatus.SUBMITTED }
     }
     val currentPkg = (profileState as? CustomerUiState.Success)?.data?.packageName.orEmpty()
 
@@ -866,7 +842,7 @@ private fun CustomerOverviewSection(
                     }
 
                     Text(
-                        text = "• Send Money via bKash, Nagad, or Rocket and verify with TxnID + Account Number in Bill & Pay to clear due balance.\n• Use Complaints to report fiber LOS red light, slow speed, or package upgrades.",
+                        text = "• Send Money via bKash, Nagad, or Rocket and submit your TxnID + Account Number in Bill & Pay. Your due clears automatically once ISP Admin verifies.\n• Use Complaints to report fiber LOS red light, slow speed, or package upgrades.",
                         style = MaterialTheme.typography.bodySmall,
                         color = LightTextSecondary
                     )
@@ -1156,7 +1132,6 @@ private fun CustomerBillPaySection(
     onLinkPppoeAccount: () -> Unit,
     onEditProfile: () -> Unit,
     onOpenPaymentForm: () -> Unit,
-    onVerifyClick: (MfsPayment) -> Unit,
     onSelectReceipt: (MfsPayment) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -1332,7 +1307,6 @@ private fun CustomerBillPaySection(
                     items(filteredPayments, key = { it.id }) { payment ->
                         PaymentHistoryRow(
                             payment = payment,
-                            onVerifyClick = { onVerifyClick(payment) },
                             onClick = { onSelectReceipt(payment) }
                         )
                     }
@@ -1755,7 +1729,7 @@ private fun MfsPaymentHubCard(
                 )
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(
-                    text = "Send Money & Verify ${selectedGateway.displayName} TxnID",
+                    text = "Send Money & Submit ${selectedGateway.displayName} TxnID",
                     style = MaterialTheme.typography.labelLarge
                 )
             }
@@ -1766,7 +1740,6 @@ private fun MfsPaymentHubCard(
 @Composable
 private fun PaymentHistoryRow(
     payment: MfsPayment,
-    onVerifyClick: () -> Unit,
     onClick: () -> Unit
 ) {
     val gateway = MfsGateway.fromRaw(payment.gateway)
@@ -1775,6 +1748,16 @@ private fun PaymentHistoryRow(
     val dateLabel = remember(payment.createdAt) {
         val date = payment.createdAt?.toDate()
         if (date != null) SimpleDateFormat("dd MMM, hh:mm a", Locale.US).format(date) else "Pending sync"
+    }
+    val statusColor = when (status) {
+        PaymentStatus.VERIFIED -> StatusSuccess
+        PaymentStatus.REJECTED -> StatusError
+        PaymentStatus.SUBMITTED -> StatusWarning
+    }
+    val statusIcon = when (status) {
+        PaymentStatus.VERIFIED -> Icons.Rounded.CheckCircle
+        PaymentStatus.REJECTED -> Icons.Rounded.Cancel
+        PaymentStatus.SUBMITTED -> Icons.Rounded.Schedule
     }
 
     Surface(
@@ -1855,44 +1838,49 @@ private fun PaymentHistoryRow(
                     Spacer(modifier = Modifier.height(4.dp))
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Icon(
-                            imageVector = if (status == PaymentStatus.VERIFIED) {
-                                Icons.Rounded.CheckCircle
-                            } else {
-                                Icons.Rounded.Schedule
-                            },
+                            imageVector = statusIcon,
                             contentDescription = null,
-                            tint = if (status == PaymentStatus.VERIFIED) StatusSuccess else StatusWarning,
+                            tint = statusColor,
                             modifier = Modifier.size(14.dp)
                         )
                         Spacer(modifier = Modifier.width(4.dp))
                         Text(
                             text = status.label,
                             style = MaterialTheme.typography.labelSmall,
-                            color = if (status == PaymentStatus.VERIFIED) StatusSuccess else StatusWarning
+                            color = statusColor
                         )
                     }
                 }
             }
 
-            if (status != PaymentStatus.VERIFIED) {
-                OutlinedButton(
-                    onClick = onVerifyClick,
-                    colors = ButtonDefaults.outlinedButtonColors(contentColor = StatusSuccess),
+            if (status == PaymentStatus.SUBMITTED) {
+                Surface(
+                    color = StatusWarning.copy(alpha = 0.12f),
                     shape = RoundedCornerShape(10.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(48.dp)
-                        .testTag("verify_payment_button_${payment.id}")
+                    modifier = Modifier.fillMaxWidth()
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.CheckCircle,
-                        contentDescription = null,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
                     Text(
-                        text = "Verify TxnID & Account Number to Mark Paid",
-                        style = MaterialTheme.typography.labelMedium
+                        text = "Waiting for ISP Admin TxnID verification to clear your Due Balance.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = StatusWarning,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                    )
+                }
+            } else if (status == PaymentStatus.REJECTED) {
+                Surface(
+                    color = StatusError.copy(alpha = 0.12f),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = if (payment.note.isNotBlank()) {
+                            "Rejected: ${payment.note}"
+                        } else {
+                            "Rejected by Admin. Tap to remove or re-submit with valid TxnID."
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = StatusError,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
                     )
                 }
             }

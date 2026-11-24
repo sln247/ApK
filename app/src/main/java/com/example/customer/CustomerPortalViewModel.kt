@@ -247,7 +247,6 @@ class CustomerPortalViewModel(
     }
 
     fun submitPayment(
-        currentProfile: BillingProfile?,
         subscriberId: String,
         gateway: MfsGateway,
         amountText: String,
@@ -256,7 +255,6 @@ class CustomerPortalViewModel(
         billingMonth: String,
         paymentType: PaymentCategory,
         note: String,
-        verifyImmediately: Boolean,
         onSuccess: () -> Unit
     ) {
         val amount = amountText.trim().toLongOrNull()
@@ -268,10 +266,10 @@ class CustomerPortalViewModel(
         val existingPayments = (paymentsState.value as? CustomerUiState.Success)?.data.orEmpty()
         if (existingPayments.any {
                 it.transactionId.equals(normalizedTrx, ignoreCase = true) &&
-                    it.status == PaymentStatus.VERIFIED.name
+                    it.status != PaymentStatus.REJECTED.name
             }
         ) {
-            _feedback.tryEmit("TxnID $normalizedTrx is already verified on a paid bill.")
+            _feedback.tryEmit("TxnID $normalizedTrx has already been submitted.")
             return
         }
 
@@ -279,7 +277,6 @@ class CustomerPortalViewModel(
             _isBusy.value = true
             val result = repository.submitMfsPayment(
                 userId = currentUserId,
-                currentProfile = currentProfile,
                 subscriberId = subscriberId,
                 gateway = gateway,
                 amountBdt = amount,
@@ -287,63 +284,18 @@ class CustomerPortalViewModel(
                 senderNumber = senderNumber,
                 billingMonth = billingMonth,
                 paymentType = paymentType,
-                note = note,
-                verifyImmediately = verifyImmediately
+                note = note
             )
             _isBusy.value = false
             result.fold(
                 onSuccess = {
-                    val statusMsg = if (verifyImmediately) {
-                        "${gateway.displayName} TxnID $normalizedTrx verified. Bill marked Paid (৳$amount)!"
-                    } else {
-                        "${gateway.displayName} Send Money submitted (৳$amount). Verify TxnID & Account No. to mark Paid."
-                    }
-                    _feedback.tryEmit(statusMsg)
+                    _feedback.tryEmit(
+                        "${gateway.displayName} TxnID $normalizedTrx sent for Admin verification (৳$amount). Due will clear once Admin verifies."
+                    )
                     onSuccess()
                 },
                 onFailure = { e ->
                     _feedback.tryEmit(e.message ?: "Failed to submit Send Money payment.")
-                }
-            )
-        }
-    }
-
-    fun verifyPaymentWithTxnAndAccount(
-        payment: MfsPayment,
-        enteredTrxId: String,
-        enteredAccountNumber: String,
-        currentProfile: BillingProfile?,
-        onSuccess: () -> Unit = {}
-    ) {
-        val normalizedTrx = CustomerPortalRepository.normalizeTrxId(enteredTrxId)
-        val existingPayments = (paymentsState.value as? CustomerUiState.Success)?.data.orEmpty()
-        if (existingPayments.any {
-                it.id != payment.id &&
-                    it.transactionId.equals(normalizedTrx, ignoreCase = true) &&
-                    it.status == PaymentStatus.VERIFIED.name
-            }
-        ) {
-            _feedback.tryEmit("TxnID $normalizedTrx is already verified on another payment.")
-            return
-        }
-
-        viewModelScope.launch {
-            _isBusy.value = true
-            val result = repository.verifyPaymentWithTxnAndAccount(
-                userId = currentUserId,
-                payment = payment,
-                enteredTrxId = enteredTrxId,
-                enteredAccountNumber = enteredAccountNumber,
-                currentProfile = currentProfile
-            )
-            _isBusy.value = false
-            result.fold(
-                onSuccess = {
-                    _feedback.tryEmit("TxnID & Account No. verified. Bill marked Paid (৳${payment.amountBdt})!")
-                    onSuccess()
-                },
-                onFailure = { e ->
-                    _feedback.tryEmit(e.message ?: "TxnID / Account Number verification failed.")
                 }
             )
         }

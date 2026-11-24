@@ -1,5 +1,8 @@
 package com.example.admin.ui
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -28,11 +31,14 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.rounded.AccountCircle
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Cancel
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CloudSync
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Sync
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -47,6 +53,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -100,7 +107,7 @@ import com.example.ui.theme.StatusWarning
 import com.google.firebase.Firebase
 import com.google.firebase.auth.auth
 
-private enum class AdminSheetTab(val label: String) {
+enum class AdminSyncTab(val label: String) {
     SYNC("Sync Panel"),
     WALLETS("Wallets"),
     INBOX("Inbox")
@@ -108,6 +115,7 @@ private enum class AdminSheetTab(val label: String) {
 
 @Composable
 fun AdminSyncDialog(
+    initialTab: AdminSyncTab = AdminSyncTab.SYNC,
     onCaptureFromMainPanel: ((String?) -> Unit) -> Unit,
     onShowMessage: (String) -> Unit,
     onDismiss: () -> Unit
@@ -137,6 +145,9 @@ fun AdminSyncDialog(
     val subscribers by viewModel.syncedSubscribers.collectAsStateWithLifecycle()
     val payments by viewModel.customerPayments.collectAsStateWithLifecycle()
     val complaints by viewModel.customerComplaints.collectAsStateWithLifecycle()
+    val pendingPaymentsCount = remember(payments) {
+        payments.count { PaymentStatus.fromRaw(it.status) == PaymentStatus.SUBMITTED }
+    }
 
     LaunchedEffect(currentUser?.uid) {
         viewModel.refreshAdminStatus(currentUser)
@@ -146,7 +157,7 @@ fun AdminSyncDialog(
         viewModel.feedback.collect { msg -> onShowMessage(msg) }
     }
 
-    var activeTab by remember { mutableStateOf(AdminSheetTab.SYNC) }
+    var activeTab by remember(initialTab) { mutableStateOf(initialTab) }
     var authBusy by remember { mutableStateOf(false) }
     var authError by remember { mutableStateOf<String?>(null) }
 
@@ -276,7 +287,7 @@ fun AdminSyncDialog(
                                 .background(RocketNavyDeep)
                                 .padding(horizontal = 14.dp, vertical = 8.dp)
                         ) {
-                            AdminSheetTab.entries.forEach { tab ->
+                            AdminSyncTab.entries.forEach { tab ->
                                 val selected = tab == activeTab
                                 Surface(
                                     color = if (selected) RocketBlue else RocketNavySurface,
@@ -286,21 +297,42 @@ fun AdminSyncDialog(
                                         .height(44.dp)
                                         .clip(RoundedCornerShape(12.dp))
                                         .clickable { activeTab = tab }
+                                        .testTag("admin_tab_${tab.name.lowercase()}")
                                 ) {
-                                    Box(contentAlignment = Alignment.Center) {
+                                    Row(
+                                        horizontalArrangement = Arrangement.Center,
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier.padding(horizontal = 6.dp)
+                                    ) {
                                         Text(
                                             text = tab.label,
                                             style = MaterialTheme.typography.labelMedium,
                                             color = if (selected) PureWhite else LightTextSecondary,
-                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                            maxLines = 1
                                         )
+                                        if (tab == AdminSyncTab.INBOX && pendingPaymentsCount > 0) {
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            Surface(
+                                                color = StatusWarning,
+                                                shape = CircleShape
+                                            ) {
+                                                Text(
+                                                    text = pendingPaymentsCount.toString(),
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = RocketNavyDeep,
+                                                    fontWeight = FontWeight.Bold,
+                                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
+                                                )
+                                            }
+                                        }
                                     }
                                 }
                             }
                         }
 
                         when (activeTab) {
-                            AdminSheetTab.SYNC -> {
+                            AdminSyncTab.SYNC -> {
                                 AdminSyncMainPanelTab(
                                     isBusy = isBusy,
                                     extractedRows = extractedRows,
@@ -317,7 +349,7 @@ fun AdminSyncDialog(
                                 )
                             }
 
-                            AdminSheetTab.WALLETS -> {
+                            AdminSyncTab.WALLETS -> {
                                 AdminWalletsTab(
                                     existing = ispConfig,
                                     isBusy = isBusy,
@@ -325,12 +357,18 @@ fun AdminSyncDialog(
                                 )
                             }
 
-                            AdminSheetTab.INBOX -> {
+                            AdminSyncTab.INBOX -> {
                                 AdminInboxTab(
                                     payments = payments,
                                     complaints = complaints,
                                     isBusy = isBusy,
+                                    onCopyTrxId = { trxId ->
+                                        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                        clipboard.setPrimaryClip(ClipData.newPlainText("Customer TxnID", trxId))
+                                        onShowMessage("Copied TxnID: $trxId")
+                                    },
                                     onVerifyPayment = viewModel::approveCustomerPayment,
+                                    onRejectPayment = viewModel::rejectCustomerPayment,
                                     onUpdateComplaint = viewModel::updateComplaintStatus
                                 )
                             }
@@ -829,9 +867,20 @@ private fun AdminInboxTab(
     payments: List<MfsPayment>,
     complaints: List<CustomerComplaint>,
     isBusy: Boolean,
+    onCopyTrxId: (String) -> Unit,
     onVerifyPayment: (MfsPayment) -> Unit,
+    onRejectPayment: (MfsPayment, String) -> Unit,
     onUpdateComplaint: (CustomerComplaint, ComplaintStatus) -> Unit
 ) {
+    val pendingPayments = remember(payments) {
+        payments.filter { PaymentStatus.fromRaw(it.status) == PaymentStatus.SUBMITTED }
+    }
+    val processedPayments = remember(payments) {
+        payments.filter { PaymentStatus.fromRaw(it.status) != PaymentStatus.SUBMITTED }
+    }
+    var paymentToReject by remember { mutableStateOf<MfsPayment?>(null) }
+    var rejectReason by remember { mutableStateOf("") }
+
     LazyColumn(
         verticalArrangement = Arrangement.spacedBy(10.dp),
         modifier = Modifier
@@ -839,52 +888,198 @@ private fun AdminInboxTab(
             .padding(14.dp)
     ) {
         item {
-            Text(
-                text = "Customer Send Money TxnIDs (${payments.size})",
-                style = MaterialTheme.typography.titleSmall,
-                color = RocketCyan,
-                fontWeight = FontWeight.Bold
-            )
-        }
-        items(payments, key = { "pay_${it.userId}_${it.id}" }) { payment ->
-            val gw = MfsGateway.fromRaw(payment.gateway)
-            val st = PaymentStatus.fromRaw(payment.status)
-            Surface(
-                color = RocketNavySurface,
-                shape = RoundedCornerShape(14.dp),
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(12.dp)) {
-                    Row(horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
-                        Text(
-                            text = "${gw.displayName} ৳${payment.amountBdt} • ${payment.subscriberId}",
-                            style = MaterialTheme.typography.titleSmall,
-                            color = PureWhite,
-                            fontWeight = FontWeight.Bold
-                        )
-                        Text(
-                            text = st.label,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = if (st == PaymentStatus.VERIFIED) StatusSuccess else StatusWarning
-                        )
-                    }
+                Text(
+                    text = "Pending TxnID Verification (${pendingPayments.size})",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = if (pendingPayments.isNotEmpty()) StatusWarning else RocketCyan,
+                    fontWeight = FontWeight.Bold
+                )
+                if (pendingPayments.isNotEmpty()) {
                     Text(
-                        text = "TxnID: ${payment.transactionId} • From: ${payment.senderNumber}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = RocketCyan
+                        text = "Due clears on Verify",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = LightTextSecondary
                     )
-                    if (st != PaymentStatus.VERIFIED) {
-                        Button(
-                            onClick = { onVerifyPayment(payment) },
-                            enabled = !isBusy,
-                            colors = ButtonDefaults.buttonColors(containerColor = StatusSuccess, contentColor = PureWhite),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(42.dp)
+                }
+            }
+        }
+
+        if (pendingPayments.isEmpty()) {
+            item {
+                Surface(
+                    color = RocketNavySurface,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = "No pending customer TxnID requests right now. New payments from Rocket Care will appear here automatically.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = LightTextSecondary,
+                        modifier = Modifier.padding(12.dp)
+                    )
+                }
+            }
+        } else {
+            items(pendingPayments, key = { "pending_${it.userId}_${it.id}" }) { payment ->
+                val gw = MfsGateway.fromRaw(payment.gateway)
+                Surface(
+                    color = RocketNavySurface,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(1.dp, StatusWarning.copy(alpha = 0.55f), RoundedCornerShape(14.dp))
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(12.dp)) {
+                        Row(
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.fillMaxWidth()
                         ) {
-                            Icon(imageVector = Icons.Rounded.CheckCircle, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text("Verify & Credit Subscriber Due")
+                            Text(
+                                text = "${gw.displayName} ৳${payment.amountBdt} • ${payment.subscriberId}",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = PureWhite,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Text(
+                                text = PaymentStatus.SUBMITTED.label,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = StatusWarning
+                            )
+                        }
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "TxnID: ${payment.transactionId}",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = RocketCyan,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Text(
+                                    text = "Sender: ${payment.senderNumber} • ${payment.billingMonth}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = LightTextSecondary
+                                )
+                            }
+                            IconButton(
+                                onClick = { onCopyTrxId(payment.transactionId) },
+                                modifier = Modifier.size(44.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.ContentCopy,
+                                    contentDescription = "Copy TxnID",
+                                    tint = RocketCyan,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                        if (payment.note.isNotBlank()) {
+                            Text(
+                                text = "Customer Note: ${payment.note}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = LightTextSecondary
+                            )
+                        }
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            OutlinedButton(
+                                onClick = {
+                                    rejectReason = "TxnID did not match merchant statement."
+                                    paymentToReject = payment
+                                },
+                                enabled = !isBusy,
+                                colors = ButtonDefaults.outlinedButtonColors(contentColor = StatusError),
+                                modifier = Modifier
+                                    .weight(0.4f)
+                                    .height(44.dp)
+                                    .testTag("admin_reject_payment_${payment.id}")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Cancel,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("Reject")
+                            }
+                            Button(
+                                onClick = { onVerifyPayment(payment) },
+                                enabled = !isBusy,
+                                colors = ButtonDefaults.buttonColors(containerColor = StatusSuccess, contentColor = PureWhite),
+                                modifier = Modifier
+                                    .weight(0.6f)
+                                    .height(44.dp)
+                                    .testTag("admin_verify_payment_${payment.id}")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.CheckCircle,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Verify & Clear Due")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (processedPayments.isNotEmpty()) {
+            item {
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = "Processed TxnID History (${processedPayments.size})",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = RocketCyan,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+            items(processedPayments, key = { "proc_${it.userId}_${it.id}" }) { payment ->
+                val gw = MfsGateway.fromRaw(payment.gateway)
+                val st = PaymentStatus.fromRaw(payment.status)
+                Surface(
+                    color = RocketNavySurface,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.padding(12.dp)) {
+                        Row(horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
+                            Text(
+                                text = "${gw.displayName} ৳${payment.amountBdt} • ${payment.subscriberId}",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = PureWhite,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = st.label,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (st == PaymentStatus.VERIFIED) StatusSuccess else StatusError
+                            )
+                        }
+                        Text(
+                            text = "TxnID: ${payment.transactionId} • From: ${payment.senderNumber}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = RocketCyan
+                        )
+                        if (st == PaymentStatus.REJECTED && payment.note.isNotBlank()) {
+                            Text(
+                                text = "Reason: ${payment.note}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = StatusError
+                            )
                         }
                     }
                 }
@@ -955,6 +1150,57 @@ private fun AdminInboxTab(
                 }
             }
         }
+    }
+
+    paymentToReject?.let { target ->
+        AlertDialog(
+            onDismissRequest = { if (!isBusy) paymentToReject = null },
+            containerColor = RocketNavySurface,
+            titleContentColor = PureWhite,
+            textContentColor = PureWhite,
+            title = {
+                Text(
+                    text = "Reject TxnID ${target.transactionId}",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "Customer due (৳${target.amountBdt} for ${target.subscriberId}) will NOT be cleared. Add a reason visible to the customer:",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = LightTextSecondary
+                    )
+                    AdminField(
+                        value = rejectReason,
+                        onValueChange = { rejectReason = it },
+                        label = "Rejection Reason",
+                        singleLine = false
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onRejectPayment(target, rejectReason)
+                        paymentToReject = null
+                    },
+                    enabled = !isBusy,
+                    colors = ButtonDefaults.buttonColors(containerColor = StatusError, contentColor = PureWhite)
+                ) {
+                    Text("Reject Request")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { paymentToReject = null },
+                    enabled = !isBusy
+                ) {
+                    Text("Cancel", color = RocketCyan)
+                }
+            }
+        )
     }
 }
 

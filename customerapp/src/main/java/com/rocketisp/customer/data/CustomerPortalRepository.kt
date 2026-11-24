@@ -1,0 +1,513 @@
+package com.rocketisp.customer.data
+
+import android.content.Context
+import com.google.firebase.Firebase
+import com.google.firebase.Timestamp
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.auth
+import com.google.firebase.firestore.DocumentSnapshot
+import com.google.firebase.firestore.FieldValue
+import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.FirebaseFirestoreException
+import com.google.firebase.firestore.snapshots
+import com.rocketisp.customer.R
+import com.rocketisp.customer.model.BillingProfile
+import com.rocketisp.customer.model.ComplaintCategory
+import com.rocketisp.customer.model.ComplaintPriority
+import com.rocketisp.customer.model.ComplaintStatus
+import com.rocketisp.customer.model.ConnectionStatus
+import com.rocketisp.customer.model.CustomerComplaint
+import com.rocketisp.customer.model.IspPublicConfig
+import com.rocketisp.customer.model.MfsGateway
+import com.rocketisp.customer.model.MfsPayment
+import com.rocketisp.customer.model.PaymentCategory
+import com.rocketisp.customer.model.PaymentStatus
+import com.rocketisp.customer.model.SyncedSubscriber
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.tasks.await
+
+class CustomerPortalRepository(
+    private val db: FirebaseFirestore,
+    private val auth: FirebaseAuth = Firebase.auth
+) {
+    constructor(context: Context) : this(
+        db = FirebaseFirestore.getInstance(
+            context.applicationContext.getString(R.string.firestore_database_id)
+        )
+    )
+
+    private fun requireUserId(): String {
+        return auth.currentUser?.uid
+            ?: throw IllegalStateException("Please sign in with Google first.")
+    }
+
+    fun observeBillingProfile(userId: String): Flow<BillingProfile?> {
+        return flow {
+            val docRef = db.collection("users").document(userId)
+                .collection("billing_profile").document(PROFILE_DOC_ID)
+            emitAll(
+                docRef.snapshots()
+                    .map { snapshot ->
+                        if (!snapshot.exists()) null
+                        else snapshot.toObject(
+                            BillingProfile::class.java,
+                            DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                        )
+                    }
+                    .catch { error ->
+                        unwrapFlowError(error, OperationType.GET, docRef.path, userId)
+                    }
+            )
+        }
+    }
+
+    fun observePayments(userId: String): Flow<List<MfsPayment>> {
+        return flow {
+            val colRef = db.collection("users").document(userId).collection("payments")
+            emitAll(
+                colRef.snapshots()
+                    .map { snapshot ->
+                        snapshot.toObjects(
+                            MfsPayment::class.java,
+                            DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                        ).sortedByDescending { it.createdAt ?: Timestamp(0, 0) }
+                    }
+                    .catch { error ->
+                        unwrapFlowError(error, OperationType.LIST, colRef.path, userId)
+                    }
+            )
+        }
+    }
+
+    fun observeComplaints(userId: String): Flow<List<CustomerComplaint>> {
+        return flow {
+            val colRef = db.collection("users").document(userId).collection("complaints")
+            emitAll(
+                colRef.snapshots()
+                    .map { snapshot ->
+                        snapshot.toObjects(
+                            CustomerComplaint::class.java,
+                            DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                        ).sortedByDescending { it.createdAt ?: Timestamp(0, 0) }
+                    }
+                    .catch { error ->
+                        unwrapFlowError(error, OperationType.LIST, colRef.path, userId)
+                    }
+            )
+        }
+    }
+
+    fun observeIspPublicConfig(): Flow<IspPublicConfig?> {
+        return flow {
+            val docRef = db.collection("isp_config").document(PUBLIC_CONFIG_DOC_ID)
+            emitAll(
+                docRef.snapshots()
+                    .map { snapshot ->
+                        if (!snapshot.exists()) null
+                        else snapshot.toObject(
+                            IspPublicConfig::class.java,
+                            DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                        )
+                    }
+                    .catch { error ->
+                        unwrapFlowError(error, OperationType.GET, docRef.path, null)
+                    }
+            )
+        }
+    }
+
+    fun observeSyncedSubscriber(subscriberKey: String): Flow<SyncedSubscriber?> {
+        val cleanKey = PppoeClaimUtils.normalizeSubscriberKey(subscriberKey)
+        return flow {
+            if (cleanKey.length < 2) {
+                emit(null)
+                return@flow
+            }
+            val docRef = db.collection("subscribers").document(cleanKey)
+            emitAll(
+                docRef.snapshots()
+                    .map { snapshot ->
+                        if (!snapshot.exists()) null
+                        else snapshot.toObject(
+                            SyncedSubscriber::class.java,
+                            DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                        )
+                    }
+                    .catch { error ->
+                        unwrapFlowError(error, OperationType.GET, docRef.path, null)
+                    }
+            )
+        }
+    }
+
+    suspend fun linkSubscriberWithPppoeCredentials(
+        userId: String,
+        pppoeUsername: String,
+        pppoePassword: String,
+        existingProfile: BillingProfile?
+    ): Result<SyncedSubscriber> {
+        val trimmedUser = pppoeUsername.trim()
+        val key = PppoeClaimUtils.normalizeSubscriberKey(trimmedUser)
+        var docPath = "subscriber_claims"
+        return try {
+            val uid = requireUserId()
+            check(uid == userId) { "Signed-in user mismatch; refusing cross-user write." }
+            require(trimmedUser.length in 2..40 && key.length >= 2) {
+                "Enter your valid ID/IP (PPPoE Username)."
+            }
+            require(pppoePassword.trim().length in 4..64) {
+                "Enter your PPPoE / Portal Password (at least 4 characters)."
+            }
+
+            val claimToken = PppoeClaimUtils.computeClaimToken(key, pppoePassword)
+            val claimRef = db.collection("subscriber_claims").document(claimToken)
+            docPath = claimRef.path
+            val claimSnap = claimRef.get().await()
+            if (!claimSnap.exists()) {
+                throw IllegalArgumentException(
+                    "Invalid PPPoE Username or Password, or your ISP Admin has not synced this account yet."
+                )
+            }
+
+            val claimedUid = claimSnap.getString("linkedUserId").orEmpty()
+            if (claimedUid.isNotBlank() && claimedUid != uid) {
+                throw IllegalStateException(
+                    "This PPPoE account is already linked to another Google account."
+                )
+            }
+
+            if (claimedUid.isBlank()) {
+                claimRef.update(
+                    mapOf(
+                        "linkedUserId" to uid,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
+
+            val subKey = claimSnap.getString("subscriberKey").orEmpty().ifBlank { key }
+            val subRef = db.collection("subscribers").document(subKey)
+            docPath = subRef.path
+            val subSnap = subRef.get().await()
+            val synced = subSnap.toObject(
+                SyncedSubscriber::class.java,
+                DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+            ) ?: throw IllegalStateException("Synced subscriber record could not be found.")
+
+            if (synced.linkedUserId.isBlank()) {
+                subRef.update(
+                    mapOf(
+                        "linkedUserId" to uid,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
+
+            val ispConfig = runCatching {
+                db.collection("isp_config")
+                    .document(PUBLIC_CONFIG_DOC_ID)
+                    .get().await()
+                    .toObject(IspPublicConfig::class.java)
+            }.getOrNull()
+
+            val profileRef = db.collection("users").document(uid)
+                .collection("billing_profile").document(PROFILE_DOC_ID)
+            docPath = profileRef.path
+
+            val bkash = ispConfig?.bkashMerchantNumber?.takeIf { it.isNotBlank() }
+                ?: existingProfile?.bkashMerchantNumber.orEmpty()
+            val nagad = ispConfig?.nagadMerchantNumber?.takeIf { it.isNotBlank() }
+                ?: existingProfile?.nagadMerchantNumber.orEmpty()
+            val rocket = ispConfig?.rocketMerchantNumber?.takeIf { it.isNotBlank() }
+                ?: existingProfile?.rocketMerchantNumber.orEmpty()
+
+            if (existingProfile == null) {
+                profileRef.set(
+                    mapOf(
+                        "userId" to uid,
+                        "customerName" to synced.customerName,
+                        "subscriberId" to synced.subscriberId,
+                        "linkedSubscriberKey" to synced.subscriberKey,
+                        "phoneNumber" to synced.phoneNumber,
+                        "packageName" to synced.packageName,
+                        "monthlyFeeBdt" to synced.monthlyFeeBdt,
+                        "dueAmountBdt" to synced.dueAmountBdt,
+                        "billingCycle" to synced.billingCycle,
+                        "connectionStatus" to synced.connectionStatus,
+                        "bkashMerchantNumber" to bkash,
+                        "nagadMerchantNumber" to nagad,
+                        "rocketMerchantNumber" to rocket,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            } else {
+                profileRef.update(
+                    mapOf(
+                        "customerName" to synced.customerName,
+                        "subscriberId" to synced.subscriberId,
+                        "linkedSubscriberKey" to synced.subscriberKey,
+                        "phoneNumber" to synced.phoneNumber,
+                        "packageName" to synced.packageName,
+                        "monthlyFeeBdt" to synced.monthlyFeeBdt,
+                        "dueAmountBdt" to synced.dueAmountBdt,
+                        "billingCycle" to synced.billingCycle,
+                        "connectionStatus" to synced.connectionStatus,
+                        "bkashMerchantNumber" to bkash,
+                        "nagadMerchantNumber" to nagad,
+                        "rocketMerchantNumber" to rocket,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
+
+            Result.success(synced)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun saveBillingProfileContact(
+        userId: String,
+        existingProfile: BillingProfile?,
+        customerName: String,
+        phoneNumber: String
+    ): Result<Unit> {
+        val docPath = "users/$userId/billing_profile/$PROFILE_DOC_ID"
+        return try {
+            val uid = requireUserId()
+            check(uid == userId) { "Signed-in user mismatch." }
+            val existing = existingProfile
+                ?: throw IllegalStateException("Connect your PPPoE account first before editing contact details.")
+            val trimmedName = customerName.trim()
+            val trimmedPhone = phoneNumber.trim()
+            require(trimmedName.length in 2..80) { "Customer name must be 2–80 characters." }
+            require(trimmedPhone.length <= 20) { "Phone number is too long." }
+
+            db.collection("users").document(uid)
+                .collection("billing_profile").document(PROFILE_DOC_ID)
+                .update(
+                    mapOf(
+                        "customerName" to trimmedName,
+                        "phoneNumber" to trimmedPhone,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun submitMfsPayment(
+        userId: String,
+        subscriberId: String,
+        gateway: MfsGateway,
+        amountBdt: Long,
+        transactionId: String,
+        senderNumber: String,
+        billingMonth: String,
+        paymentType: PaymentCategory,
+        note: String
+    ): Result<Unit> {
+        var docPath = "users/$userId/payments"
+        return try {
+            val uid = requireUserId()
+            check(uid == userId) { "Signed-in user mismatch; refusing cross-user write." }
+
+            val trimmedSubId = subscriberId.trim()
+            val trimmedTrx = normalizeTrxId(transactionId)
+            val trimmedSender = senderNumber.trim()
+            val senderDigits = normalizeAccountNumber(trimmedSender)
+            val trimmedMonth = billingMonth.trim()
+            val trimmedNote = note.trim()
+
+            require(trimmedSubId.length in 2..40) { "ID/IP (PPPoE Username) must be 2–40 characters." }
+            require(amountBdt in 1L..1_000_000L) { "Payment amount must be at least 1 BDT." }
+            require(trimmedTrx.length in 6..40 && trimmedTrx.all { it.isLetterOrDigit() || it == '-' }) {
+                "Enter a valid ${gateway.displayName} TxnID (at least 6 alphanumeric characters)."
+            }
+            require(trimmedSender.length in 6..20 && senderDigits.length in 10..15) {
+                "Enter a valid Send Money Account Number (10–15 digits)."
+            }
+            require(trimmedMonth.length in 3..32) { "Billing month must be 3–32 characters." }
+            require(trimmedNote.length <= 200) { "Note must be 200 characters or fewer." }
+
+            val paymentRef = db.collection("users").document(uid).collection("payments").document()
+            docPath = paymentRef.path
+
+            val paymentPayload = mapOf(
+                "userId" to uid,
+                "subscriberId" to trimmedSubId,
+                "gateway" to gateway.name,
+                "amountBdt" to amountBdt,
+                "transactionId" to trimmedTrx,
+                "senderNumber" to trimmedSender,
+                "billingMonth" to trimmedMonth,
+                "paymentType" to paymentType.name,
+                "status" to PaymentStatus.SUBMITTED.name,
+                "note" to trimmedNote,
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+
+            paymentRef.set(paymentPayload).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteSubmittedPayment(userId: String, paymentId: String): Result<Unit> {
+        val docPath = "users/$userId/payments/$paymentId"
+        return try {
+            val uid = requireUserId()
+            check(uid == userId) { "Signed-in user mismatch." }
+            require(paymentId.isNotBlank()) { "Payment ID must not be blank." }
+
+            db.collection("users").document(uid).collection("payments").document(paymentId)
+                .delete().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun submitComplaint(
+        userId: String,
+        subscriberId: String,
+        phoneNumber: String,
+        category: ComplaintCategory,
+        priority: ComplaintPriority,
+        subject: String,
+        description: String
+    ): Result<Unit> {
+        var docPath = "users/$userId/complaints"
+        return try {
+            val uid = requireUserId()
+            check(uid == userId) { "Signed-in user mismatch." }
+
+            val trimmedSubId = subscriberId.trim()
+            val trimmedPhone = phoneNumber.trim()
+            val trimmedSubject = subject.trim()
+            val trimmedDesc = description.trim()
+
+            require(trimmedSubId.length in 2..40) { "ID/IP (PPPoE Username) must be 2–40 characters." }
+            require(trimmedPhone.length <= 20) { "Contact number is too long." }
+            require(trimmedSubject.length in 3..100) { "Complaint subject must be 3–100 characters." }
+            require(trimmedDesc.length in 5..500) { "Description must be 5–500 characters." }
+
+            val compRef = db.collection("users").document(uid).collection("complaints").document()
+            docPath = compRef.path
+
+            val payload = mapOf(
+                "userId" to uid,
+                "subscriberId" to trimmedSubId,
+                "phoneNumber" to trimmedPhone,
+                "category" to category.name,
+                "priority" to priority.name,
+                "subject" to trimmedSubject,
+                "description" to trimmedDesc,
+                "status" to ComplaintStatus.OPEN.name,
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            compRef.set(payload).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun resolveComplaint(userId: String, complaintId: String): Result<Unit> {
+        val docPath = "users/$userId/complaints/$complaintId"
+        return try {
+            val uid = requireUserId()
+            check(uid == userId) { "Signed-in user mismatch." }
+            require(complaintId.isNotBlank()) { "Complaint ID must not be blank." }
+
+            db.collection("users").document(uid).collection("complaints").document(complaintId)
+                .update(
+                    mapOf(
+                        "status" to ComplaintStatus.RESOLVED.name,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteOpenComplaint(userId: String, complaintId: String): Result<Unit> {
+        val docPath = "users/$userId/complaints/$complaintId"
+        return try {
+            val uid = requireUserId()
+            check(uid == userId) { "Signed-in user mismatch." }
+            require(complaintId.isNotBlank()) { "Complaint ID must not be blank." }
+
+            db.collection("users").document(uid).collection("complaints").document(complaintId)
+                .delete().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    private fun unwrapFlowError(
+        error: Throwable,
+        operation: OperationType,
+        path: String,
+        expectedUid: String?
+    ): Nothing {
+        val firestoreError = generateSequence(error) { it.cause }
+            .filterIsInstance<FirebaseFirestoreException>()
+            .firstOrNull()
+        if (firestoreError == null && error is CancellationException) throw error
+        val exceptionToLog = firestoreError ?: (error as? Exception)
+        val shouldLog = if (expectedUid != null) {
+            auth.currentUser?.uid == expectedUid
+        } else {
+            auth.currentUser != null
+        }
+        if (exceptionToLog != null && shouldLog) {
+            handleFirestoreError(exceptionToLog, operation, path)
+        }
+        throw error
+    }
+
+    companion object {
+        const val PROFILE_DOC_ID = "current"
+        const val PUBLIC_CONFIG_DOC_ID = "public_wallets"
+
+        fun normalizeTrxId(raw: String): String = raw.trim().uppercase()
+
+        fun normalizeAccountNumber(raw: String): String = raw.filter { it.isDigit() }
+    }
+}

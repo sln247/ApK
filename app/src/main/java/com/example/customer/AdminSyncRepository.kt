@@ -669,25 +669,27 @@ class AdminSyncRepository(
             val adminUid = requireAdminUid()
             require(payment.userId.isNotBlank() && payment.id.isNotBlank()) { "Invalid payment reference." }
 
-            val subKey = MainPanelDomBridge.normalizeSubscriberKey(payment.subscriberId)
-            val subRef = if (subKey.length >= 2) db.collection("subscribers").document(subKey) else null
-            val subSnap = subRef?.get()?.await()
-
             if (payment.userId.startsWith("pppoe_")) {
                 localStore?.adminVerifyLocalPayment(payment)
+                val subKey = MainPanelDomBridge.normalizeSubscriberKey(payment.subscriberId)
+                val subRef = if (subKey.length >= 2) db.collection("subscribers").document(subKey) else null
+                val subSnap = subRef?.get()?.await()
                 if (subRef != null && subSnap != null && subSnap.exists()) {
                     val curSubDue = subSnap.getLong("dueAmountBdt") ?: 0L
                     val newSubDue = (curSubDue - payment.amountBdt).coerceAtLeast(0L)
                     val newSubStatus = if (newSubDue == 0L) ConnectionStatus.ACTIVE.name
                     else subSnap.getString("connectionStatus") ?: ConnectionStatus.DUE.name
-                    subRef.update(
-                        mapOf(
-                            "dueAmountBdt" to newSubDue,
-                            "connectionStatus" to newSubStatus,
-                            "syncedByAdminUid" to adminUid,
-                            "updatedAt" to FieldValue.serverTimestamp()
-                        )
-                    ).await()
+                    val curCycle = subSnap.getString("billingCycle").orEmpty()
+                    val updates = mutableMapOf<String, Any>(
+                        "dueAmountBdt" to newSubDue,
+                        "connectionStatus" to newSubStatus,
+                        "syncedByAdminUid" to adminUid,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                    if (newSubDue == 0L && curCycle.contains("expired", ignoreCase = true)) {
+                        updates["billingCycle"] = "Monthly • Due 10th"
+                    }
+                    subRef.update(updates).await()
                 }
                 return Result.success(Unit)
             }
@@ -698,6 +700,11 @@ class AdminSyncRepository(
                 .collection("billing_profile").document(CustomerPortalRepository.PROFILE_DOC_ID)
 
             val profileSnap = profileRef.get().await()
+            val linkedKey = profileSnap.getString("linkedSubscriberKey")
+                ?.takeIf { it.isNotBlank() }
+                ?: MainPanelDomBridge.normalizeSubscriberKey(payment.subscriberId)
+            val subRef = if (linkedKey.length >= 2) db.collection("subscribers").document(linkedKey) else null
+            val subSnap = subRef?.get()?.await()
 
             val batch = db.batch()
             if (payment.status != PaymentStatus.VERIFIED.name) {
@@ -715,14 +722,16 @@ class AdminSyncRepository(
                 val newDue = (curDue - payment.amountBdt).coerceAtLeast(0L)
                 val newStatus = if (newDue == 0L) ConnectionStatus.ACTIVE.name
                 else profileSnap.getString("connectionStatus") ?: ConnectionStatus.DUE.name
-                batch.update(
-                    profileRef,
-                    mapOf(
-                        "dueAmountBdt" to newDue,
-                        "connectionStatus" to newStatus,
-                        "updatedAt" to FieldValue.serverTimestamp()
-                    )
+                val curCycle = profileSnap.getString("billingCycle").orEmpty()
+                val profileUpdates = mutableMapOf<String, Any>(
+                    "dueAmountBdt" to newDue,
+                    "connectionStatus" to newStatus,
+                    "updatedAt" to FieldValue.serverTimestamp()
                 )
+                if (newDue == 0L && curCycle.contains("expired", ignoreCase = true)) {
+                    profileUpdates["billingCycle"] = "Monthly • Due 10th"
+                }
+                batch.update(profileRef, profileUpdates)
             }
 
             if (subRef != null && subSnap != null && subSnap.exists()) {
@@ -730,19 +739,52 @@ class AdminSyncRepository(
                 val newSubDue = (curSubDue - payment.amountBdt).coerceAtLeast(0L)
                 val newSubStatus = if (newSubDue == 0L) ConnectionStatus.ACTIVE.name
                 else subSnap.getString("connectionStatus") ?: ConnectionStatus.DUE.name
-                batch.update(
-                    subRef,
-                    mapOf(
-                        "dueAmountBdt" to newSubDue,
-                        "connectionStatus" to newSubStatus,
-                        "syncedByAdminUid" to adminUid,
-                        "updatedAt" to FieldValue.serverTimestamp()
-                    )
+                val curSubCycle = subSnap.getString("billingCycle").orEmpty()
+                val subUpdates = mutableMapOf<String, Any>(
+                    "dueAmountBdt" to newSubDue,
+                    "connectionStatus" to newSubStatus,
+                    "syncedByAdminUid" to adminUid,
+                    "updatedAt" to FieldValue.serverTimestamp()
                 )
+                if (newSubDue == 0L && curSubCycle.contains("expired", ignoreCase = true)) {
+                    subUpdates["billingCycle"] = "Monthly • Due 10th"
+                }
+                batch.update(subRef, subUpdates)
             }
 
             batch.commit().await()
             localStore?.adminVerifyLocalPayment(payment)
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun adminRejectCustomerPayment(payment: MfsPayment, reason: String): Result<Unit> {
+        val path = "users/${payment.userId}/payments/${payment.id}"
+        return try {
+            requireAdminUid()
+            require(payment.userId.isNotBlank() && payment.id.isNotBlank()) { "Invalid payment reference." }
+            val cleanReason = reason.trim().ifBlank { "TxnID did not match merchant statement." }.take(200)
+
+            if (payment.userId.startsWith("pppoe_")) {
+                localStore?.adminRejectLocalPayment(payment, cleanReason)
+                return Result.success(Unit)
+            }
+
+            db.collection("users").document(payment.userId)
+                .collection("payments").document(payment.id)
+                .update(
+                    mapOf(
+                        "status" to PaymentStatus.REJECTED.name,
+                        "note" to cleanReason,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            localStore?.adminRejectLocalPayment(payment, cleanReason)
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e

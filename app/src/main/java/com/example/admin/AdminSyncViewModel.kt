@@ -218,10 +218,26 @@ class AdminSyncViewModel(
             _isBusy.value = false
             result.fold(
                 onSuccess = {
-                    _feedback.tryEmit("Verified TxnID ${payment.transactionId} & updated subscriber due balance.")
+                    _feedback.tryEmit("Verified TxnID ${payment.transactionId} & cleared subscriber due balance.")
                 },
                 onFailure = { e ->
                     _feedback.tryEmit(e.message ?: "Failed to verify payment.")
+                }
+            )
+        }
+    }
+
+    fun rejectCustomerPayment(payment: MfsPayment, reason: String) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            val result = repository.adminRejectCustomerPayment(payment, reason)
+            _isBusy.value = false
+            result.fold(
+                onSuccess = {
+                    _feedback.tryEmit("Rejected TxnID ${payment.transactionId}; customer due balance remains unchanged.")
+                },
+                onFailure = { e ->
+                    _feedback.tryEmit(e.message ?: "Failed to reject payment.")
                 }
             )
         }

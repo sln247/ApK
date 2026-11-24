@@ -54,7 +54,7 @@ service cloud.firestore {
     }
 
     function isValidPaymentStatus(status) {
-      return status in ['SUBMITTED', 'VERIFIED'];
+      return status in ['SUBMITTED', 'VERIFIED', 'REJECTED'];
     }
 
     function isValidComplaintCategory(category) {
@@ -290,8 +290,17 @@ service cloud.firestore {
       allow list: if isOwner(userId);
       allow get: if (isOwner(userId) || isAdmin()) && isValidId(profileId);
 
-      allow create: if (isOwner(userId) || isAdmin()) &&
-                       isValidId(profileId) &&
+      function profileMatchesLinkedSubscriber(data, uid) {
+        return ('linkedSubscriberKey' in data) &&
+               data.linkedSubscriberKey is string &&
+               data.linkedSubscriberKey != '' &&
+               exists(/databases/$(database)/documents/subscribers/$(data.linkedSubscriberKey)) &&
+               get(/databases/$(database)/documents/subscribers/$(data.linkedSubscriberKey)).data.linkedUserId == uid &&
+               data.dueAmountBdt == get(/databases/$(database)/documents/subscribers/$(data.linkedSubscriberKey)).data.dueAmountBdt &&
+               data.connectionStatus == get(/databases/$(database)/documents/subscribers/$(data.linkedSubscriberKey)).data.connectionStatus;
+      }
+
+      allow create: if isValidId(profileId) &&
                        incoming().keys().hasAll([
                          'userId', 'customerName', 'subscriberId', 'packageName',
                          'monthlyFeeBdt', 'dueAmountBdt', 'billingCycle',
@@ -305,10 +314,20 @@ service cloud.firestore {
                        ]) &&
                        incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
                        incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
-                       isValidBillingProfile(incoming(), userId);
+                       isValidBillingProfile(incoming(), userId) &&
+                       (
+                         isAdmin() ||
+                         (
+                           isOwner(userId) &&
+                           (
+                             !('linkedSubscriberKey' in incoming()) ||
+                             incoming().linkedSubscriberKey == '' ||
+                             profileMatchesLinkedSubscriber(incoming(), userId)
+                           )
+                         )
+                       );
 
-      allow update: if (isOwner(userId) || isAdmin()) &&
-                       isValidId(profileId) &&
+      allow update: if isValidId(profileId) &&
                        isValidBillingProfile(incoming(), userId) &&
                        incoming().userId == existing().userId &&
                        incoming().createdAt == existing().createdAt &&
@@ -318,7 +337,22 @@ service cloud.firestore {
                          'packageName', 'monthlyFeeBdt', 'dueAmountBdt', 'billingCycle',
                          'connectionStatus', 'bkashMerchantNumber', 'nagadMerchantNumber',
                          'rocketMerchantNumber', 'updatedAt'
-                       ]);
+                       ]) &&
+                       (
+                         isAdmin() ||
+                         (
+                           isOwner(userId) &&
+                           (
+                             profileMatchesLinkedSubscriber(incoming(), userId) ||
+                             (
+                               (!('linkedSubscriberKey' in existing()) || existing().linkedSubscriberKey == '') &&
+                               (!('linkedSubscriberKey' in incoming()) || incoming().linkedSubscriberKey == '') &&
+                               incoming().dueAmountBdt >= existing().dueAmountBdt &&
+                               incoming().connectionStatus == existing().connectionStatus
+                             )
+                           )
+                         )
+                       );
 
       allow delete: if (isOwner(userId) || isAdmin()) && isValidId(profileId);
     }
@@ -353,13 +387,9 @@ service cloud.firestore {
                          (isAdmin() &&
                           incoming().diff(existing()).affectedKeys().hasOnly(['status', 'note', 'updatedAt'])) ||
                          (isOwner(userId) &&
-                          existing().status != 'VERIFIED' &&
-                          (
-                            (incoming().status == 'VERIFIED' &&
-                             incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])) ||
-                            (incoming().status == existing().status &&
-                             incoming().diff(existing()).affectedKeys().hasOnly(['note', 'updatedAt']))
-                          ))
+                          existing().status == 'SUBMITTED' &&
+                          incoming().status == existing().status &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['note', 'updatedAt']))
                        );
 
       allow delete: if isValidId(paymentId) && (isAdmin() || (isOwner(userId) && existing().status != 'VERIFIED'));

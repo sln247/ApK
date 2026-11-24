@@ -171,7 +171,7 @@ test("Unauthenticated users cannot read or write billing profiles, payments, or 
   await assertFails(unauthDb.collection("isp_config").doc("public_wallets").get());
 });
 
-test("Authenticated owner can create, update, and list their billing profile", async () => {
+test("Authenticated owner cannot self-clear due on billing profile, but can update non-billing fields", async () => {
   const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
   const profileRef = aliceDb
     .collection("users")
@@ -179,15 +179,25 @@ test("Authenticated owner can create, update, and list their billing profile", a
     .collection("billing_profile")
     .doc("current");
 
-  await assertSucceeds(profileRef.set(buildValidProfile(ALICE_UID)));
+  // Unlinked profile creation
+  await assertSucceeds(profileRef.set(buildValidProfile(ALICE_UID, { linkedSubscriberKey: "" })));
   await assertSucceeds(
     aliceDb.collection("users").doc(ALICE_UID).collection("billing_profile").get()
   );
 
-  await assertSucceeds(
+  // Customer CANNOT self-clear due or force connectionStatus = ACTIVE
+  await assertFails(
     profileRef.update({
       dueAmountBdt: 0,
       connectionStatus: "ACTIVE",
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  // Customer CAN update non-billing contact details without lowering due
+  await assertSucceeds(
+    profileRef.update({
+      phoneNumber: "01799887766",
       updatedAt: new Date(Date.now() - 1000),
     })
   );
@@ -207,7 +217,7 @@ test("Authenticated owner can create, update, and list their billing profile", a
   );
 });
 
-test("Authenticated owner can submit bKash, Nagad, and Rocket payments and verify them", async () => {
+test("Authenticated owner can submit bKash/Nagad/Rocket payments as SUBMITTED, but cannot self-verify TxnID", async () => {
   const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
   const paymentsCol = aliceDb
     .collection("users")
@@ -230,11 +240,45 @@ test("Authenticated owner can submit bKash, Nagad, and Rocket payments and verif
 
   await assertSucceeds(paymentsCol.get());
 
-  await assertSucceeds(
+  // Customer CANNOT self-verify or reject their own payment
+  await assertFails(
     paymentsCol.doc("pay_bkash").update({
       status: "VERIFIED",
       updatedAt: new Date(Date.now() - 1000),
     })
+  );
+  await assertFails(
+    paymentsCol.doc("pay_bkash").update({
+      status: "REJECTED",
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  // Customer CAN edit note while SUBMITTED
+  await assertSucceeds(
+    paymentsCol.doc("pay_bkash").update({
+      note: "Updated sender reference",
+      updatedAt: new Date(Date.now() - 800),
+    })
+  );
+
+  // Verified Admin marks payment VERIFIED -> customer can no longer mutate or delete it
+  const adminDb = testEnv
+    .authenticatedContext(ADMIN_UID, {
+      email: ADMIN_EMAIL,
+      email_verified: true,
+    })
+    .firestore();
+  await assertSucceeds(
+    adminDb
+      .collection("users")
+      .doc(ALICE_UID)
+      .collection("payments")
+      .doc("pay_bkash")
+      .update({
+        status: "VERIFIED",
+        updatedAt: new Date(Date.now() - 700),
+      })
   );
 
   await assertFails(
@@ -442,8 +486,37 @@ test("Verified Admin syncs Main Panel subscribers & ISP wallets; Customer links 
     })
   );
 
-  // Now Alice can read her own synced Main Panel record!
+  // Now Alice can read her own synced Main Panel record and link her billing profile (matching server due)
   await assertSucceeds(aliceDb.collection("subscribers").doc(subKey).get());
+  const aliceProfileRef = aliceDb
+    .collection("users")
+    .doc(ALICE_UID)
+    .collection("billing_profile")
+    .doc("current");
+
+  // Tampered due = 0 during linked profile creation MUST fail
+  await assertFails(
+    aliceProfileRef.set(
+      buildValidProfile(ALICE_UID, {
+        subscriberId: "tariq_pppoe",
+        linkedSubscriberKey: subKey,
+        dueAmountBdt: 0,
+        connectionStatus: "ACTIVE",
+      })
+    )
+  );
+
+  // Genuine synced due = 1200 succeeds
+  await assertSucceeds(
+    aliceProfileRef.set(
+      buildValidProfile(ALICE_UID, {
+        subscriberId: "tariq_pppoe",
+        linkedSubscriberKey: subKey,
+        dueAmountBdt: 1200,
+        connectionStatus: "DUE",
+      })
+    )
+  );
 
   // 6. Bob STILL cannot read Alice's synced subscriber PII or re-claim the already claimed token
   await assertFails(bobDb.collection("subscribers").doc(subKey).get());
@@ -455,8 +528,23 @@ test("Verified Admin syncs Main Panel subscribers & ISP wallets; Customer links 
   );
 });
 
-test("Verified Admin can monitor and verify customer payments & complaints via collectionGroup inbox", async () => {
+test("Verified Admin can verify or reject customer TxnIDs & clear due across billing_profile and subscribers", async () => {
   const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const aliceProfileRef = aliceDb
+    .collection("users")
+    .doc(ALICE_UID)
+    .collection("billing_profile")
+    .doc("current");
+  await assertSucceeds(
+    aliceProfileRef.set(
+      buildValidProfile(ALICE_UID, {
+        linkedSubscriberKey: "",
+        dueAmountBdt: 1200,
+        connectionStatus: "DUE",
+      })
+    )
+  );
+
   await assertSucceeds(
     aliceDb
       .collection("users")
@@ -464,6 +552,14 @@ test("Verified Admin can monitor and verify customer payments & complaints via c
       .collection("payments")
       .doc("pay_1")
       .set(buildValidPayment(ALICE_UID))
+  );
+  await assertSucceeds(
+    aliceDb
+      .collection("users")
+      .doc(ALICE_UID)
+      .collection("payments")
+      .doc("pay_bad")
+      .set(buildValidPayment(ALICE_UID, { transactionId: "FAKE9999" }))
   );
   await assertSucceeds(
     aliceDb
@@ -479,7 +575,7 @@ test("Verified Admin can monitor and verify customer payments & complaints via c
   await assertFails(bobDb.collectionGroup("payments").get());
   await assertFails(bobDb.collectionGroup("complaints").get());
 
-  // Verified Admin can list payments & complaints across users and update statuses
+  // Verified Admin can list payments & complaints, reject invalid TxnID, verify valid TxnID, and clear Due
   const adminDb = testEnv
     .authenticatedContext(ADMIN_UID, {
       email: ADMIN_EMAIL,
@@ -495,12 +591,39 @@ test("Verified Admin can monitor and verify customer payments & complaints via c
       .collection("users")
       .doc(ALICE_UID)
       .collection("payments")
+      .doc("pay_bad")
+      .update({
+        status: "REJECTED",
+        note: "TxnID not received in merchant wallet",
+        updatedAt: new Date(Date.now() - 1000),
+      })
+  );
+
+  await assertSucceeds(
+    adminDb
+      .collection("users")
+      .doc(ALICE_UID)
+      .collection("payments")
       .doc("pay_1")
       .update({
         status: "VERIFIED",
         updatedAt: new Date(Date.now() - 1000),
       })
   );
+
+  await assertSucceeds(
+    adminDb
+      .collection("users")
+      .doc(ALICE_UID)
+      .collection("billing_profile")
+      .doc("current")
+      .update({
+        dueAmountBdt: 0,
+        connectionStatus: "ACTIVE",
+        updatedAt: new Date(Date.now() - 1000),
+      })
+  );
+
   await assertSucceeds(
     adminDb
       .collection("users")

@@ -574,8 +574,7 @@ class CustomerLocalBridgeStore(private val storageFile: File) {
         senderNumber: String,
         billingMonth: String,
         paymentType: PaymentCategory,
-        note: String,
-        verifyImmediately: Boolean
+        note: String
     ): Result<Unit> = runCatching {
         val trimmedSubId = subscriberId.trim()
         val trimmedTrx = CustomerPortalRepository.normalizeTrxId(transactionId)
@@ -597,7 +596,6 @@ class CustomerLocalBridgeStore(private val storageFile: File) {
 
         mutex.withLock {
             val now = nowTimestamp()
-            val status = if (verifyImmediately) PaymentStatus.VERIFIED else PaymentStatus.SUBMITTED
             val payment = MfsPayment(
                 id = UUID.randomUUID().toString().replace("-", "").take(20),
                 userId = userId,
@@ -608,55 +606,13 @@ class CustomerLocalBridgeStore(private val storageFile: File) {
                 senderNumber = trimmedSender,
                 billingMonth = trimmedMonth,
                 paymentType = paymentType.name,
-                status = status.name,
+                status = PaymentStatus.SUBMITTED.name,
                 note = trimmedNote,
                 createdAt = now,
                 updatedAt = now
             )
             updateAndPersist { cur ->
-                val withPayment = cur.copy(payments = listOf(payment) + cur.payments)
-                if (verifyImmediately) {
-                    applyCreditLocally(withPayment, userId, trimmedSubId, amountBdt, now)
-                } else {
-                    withPayment
-                }
-            }
-        }
-    }
-
-    suspend fun verifyPaymentWithTxnAndAccount(
-        userId: String,
-        payment: MfsPayment,
-        enteredTrxId: String,
-        enteredAccountNumber: String
-    ): Result<Unit> = runCatching {
-        val normalizedEnteredTrx = CustomerPortalRepository.normalizeTrxId(enteredTrxId)
-        val normalizedRecordTrx = CustomerPortalRepository.normalizeTrxId(payment.transactionId)
-        val normalizedEnteredAcc = CustomerPortalRepository.normalizeAccountNumber(enteredAccountNumber)
-        val normalizedRecordAcc = CustomerPortalRepository.normalizeAccountNumber(payment.senderNumber)
-
-        require(normalizedEnteredTrx.length >= 6) { "Enter the full Send Money TxnID to verify." }
-        require(normalizedEnteredAcc.length >= 10) { "Enter the full Sender Account Number used for Send Money." }
-        require(normalizedEnteredTrx == normalizedRecordTrx) { "TxnID does not match this Send Money submission." }
-        require(normalizedEnteredAcc == normalizedRecordAcc) { "Account Number does not match the Send Money sender number." }
-
-        mutex.withLock {
-            val now = nowTimestamp()
-            updateAndPersist { cur ->
-                val updatedList = cur.payments.map { item ->
-                    if (item.id == payment.id && item.userId == userId) {
-                        item.copy(status = PaymentStatus.VERIFIED.name, updatedAt = now)
-                    } else {
-                        item
-                    }
-                }
-                applyCreditLocally(
-                    cur.copy(payments = updatedList),
-                    userId = userId,
-                    subscriberId = payment.subscriberId,
-                    paidAmountBdt = payment.amountBdt,
-                    now = now
-                )
+                cur.copy(payments = listOf(payment) + cur.payments)
             }
         }
     }
@@ -681,6 +637,27 @@ class CustomerLocalBridgeStore(private val storageFile: File) {
                     paidAmountBdt = payment.amountBdt,
                     now = now
                 )
+            }
+        }
+    }
+
+    suspend fun adminRejectLocalPayment(payment: MfsPayment, reason: String) {
+        val cleanReason = reason.trim().ifBlank { "TxnID did not match merchant statement." }.take(200)
+        mutex.withLock {
+            val now = nowTimestamp()
+            updateAndPersist { cur ->
+                val updatedList = cur.payments.map { item ->
+                    if (item.id == payment.id && item.userId == payment.userId) {
+                        item.copy(
+                            status = PaymentStatus.REJECTED.name,
+                            note = cleanReason,
+                            updatedAt = now
+                        )
+                    } else {
+                        item
+                    }
+                }
+                cur.copy(payments = updatedList)
             }
         }
     }
@@ -780,8 +757,14 @@ class CustomerLocalBridgeStore(private val storageFile: File) {
         val updatedProfiles = if (profile != null) {
             val updatedDue = (profile.dueAmountBdt - paidAmountBdt).coerceAtLeast(0L)
             val updatedStatus = if (updatedDue == 0L) ConnectionStatus.ACTIVE.name else profile.connectionStatus
+            val updatedCycle = if (updatedDue == 0L && profile.billingCycle.contains("expired", ignoreCase = true)) {
+                "Monthly • Due 10th"
+            } else {
+                profile.billingCycle
+            }
             cur.profiles + (userId to profile.copy(
                 dueAmountBdt = updatedDue,
+                billingCycle = updatedCycle,
                 connectionStatus = updatedStatus,
                 updatedAt = now
             ))
@@ -794,8 +777,14 @@ class CustomerLocalBridgeStore(private val storageFile: File) {
         val updatedSubs = if (subscriber != null) {
             val updatedSubDue = (subscriber.dueAmountBdt - paidAmountBdt).coerceAtLeast(0L)
             val updatedSubStatus = if (updatedSubDue == 0L) ConnectionStatus.ACTIVE.name else subscriber.connectionStatus
+            val updatedSubCycle = if (updatedSubDue == 0L && subscriber.billingCycle.contains("expired", ignoreCase = true)) {
+                "Monthly • Due 10th"
+            } else {
+                subscriber.billingCycle
+            }
             cur.subscribers + (subKey to subscriber.copy(
                 dueAmountBdt = updatedSubDue,
+                billingCycle = updatedSubCycle,
                 connectionStatus = updatedSubStatus,
                 updatedAt = now
             ))

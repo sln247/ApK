@@ -194,15 +194,49 @@ class CustomerPortalLogicTest {
             senderNumber = "01712345678",
             billingMonth = "November 2026",
             paymentType = PaymentCategory.MONTHLY_BILL,
-            note = "Bill paid",
-            verifyImmediately = true
+            note = "Bill paid"
         )
         assertTrue(payRes.isSuccess)
+
+        // Before Admin verifies, due balance must stay 1000 and status must remain SUBMITTED
+        val pendingPayments = store.observePayments(session.localUserId).first()
+        assertEquals(1, pendingPayments.size)
+        assertEquals(PaymentStatus.SUBMITTED.name, pendingPayments.first().status)
+        val profileBeforeVerify = store.observeBillingProfile(session.localUserId).first()
+        assertEquals(1000L, profileBeforeVerify?.dueAmountBdt)
+
+        // Rejected TxnID leaves due balance intact with rejection reason
+        val bogusPay = store.submitMfsPayment(
+            userId = session.localUserId,
+            subscriberId = session.subscriberId,
+            gateway = MfsGateway.BKASH,
+            amountBdt = 1000L,
+            transactionId = "BK00FAKE9",
+            senderNumber = "01712345678",
+            billingMonth = "November 2026",
+            paymentType = PaymentCategory.MONTHLY_BILL,
+            note = "Wrong ref"
+        )
+        assertTrue(bogusPay.isSuccess)
+        val bogusRecord = store.observePayments(session.localUserId).first()
+            .first { it.transactionId == "BK00FAKE9" }
+        store.adminRejectLocalPayment(bogusRecord, "TxnID not found in statement")
+        val afterReject = store.observePayments(session.localUserId).first()
+            .first { it.id == bogusRecord.id }
+        assertEquals(PaymentStatus.REJECTED.name, afterReject.status)
+        assertEquals("TxnID not found in statement", afterReject.note)
+        assertEquals(1000L, store.observeBillingProfile(session.localUserId).first()?.dueAmountBdt)
+
+        // Only after Admin verifies does due clear to 0 and status become ACTIVE
+        store.adminVerifyLocalPayment(pendingPayments.first())
 
         val updatedProfile = store.observeBillingProfile(session.localUserId).first()
         assertNotNull(updatedProfile)
         assertEquals(0L, updatedProfile!!.dueAmountBdt)
         assertEquals(ConnectionStatus.ACTIVE.name, updatedProfile.connectionStatus)
+        val verifiedRecord = store.observePayments(session.localUserId).first()
+            .first { it.id == pendingPayments.first().id }
+        assertEquals(PaymentStatus.VERIFIED.name, verifiedRecord.status)
 
         val compRes = store.submitComplaint(
             userId = session.localUserId,

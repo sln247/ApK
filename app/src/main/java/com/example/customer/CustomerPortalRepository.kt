@@ -443,7 +443,6 @@ class CustomerPortalRepository(
 
     suspend fun submitMfsPayment(
         userId: String,
-        currentProfile: BillingProfile?,
         subscriberId: String,
         gateway: MfsGateway,
         amountBdt: Long,
@@ -451,8 +450,7 @@ class CustomerPortalRepository(
         senderNumber: String,
         billingMonth: String,
         paymentType: PaymentCategory,
-        note: String,
-        verifyImmediately: Boolean = false
+        note: String
     ): Result<Unit> {
         var docPath = "users/$userId/payments"
         if (isLocalSession(userId)) {
@@ -465,8 +463,7 @@ class CustomerPortalRepository(
                 senderNumber = senderNumber,
                 billingMonth = billingMonth,
                 paymentType = paymentType,
-                note = note,
-                verifyImmediately = verifyImmediately
+                note = note
             )
         }
         return try {
@@ -510,20 +507,6 @@ class CustomerPortalRepository(
             )
 
             paymentRef.set(paymentPayload).await()
-
-            if (verifyImmediately) {
-                val batch = db.batch()
-                batch.update(
-                    paymentRef,
-                    mapOf(
-                        "status" to PaymentStatus.VERIFIED.name,
-                        "updatedAt" to FieldValue.serverTimestamp()
-                    )
-                )
-                applyProfileCredit(batch, uid, currentProfile, amountBdt)
-                batch.commit().await()
-            }
-
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -531,92 +514,6 @@ class CustomerPortalRepository(
             handleFirestoreError(e, OperationType.CREATE, docPath)
             Result.failure(e)
         }
-    }
-
-    suspend fun verifyPaymentWithTxnAndAccount(
-        userId: String,
-        payment: MfsPayment,
-        enteredTrxId: String,
-        enteredAccountNumber: String,
-        currentProfile: BillingProfile?
-    ): Result<Unit> {
-        val docPath = "users/$userId/payments/${payment.id}"
-        if (isLocalSession(userId)) {
-            return localStore!!.verifyPaymentWithTxnAndAccount(
-                userId = userId,
-                payment = payment,
-                enteredTrxId = enteredTrxId,
-                enteredAccountNumber = enteredAccountNumber
-            )
-        }
-        return try {
-            val uid = requireUserId()
-            check(uid == userId) { "Signed-in user mismatch." }
-            require(payment.id.isNotBlank()) { "Payment ID must not be blank." }
-
-            val normalizedEnteredTrx = normalizeTrxId(enteredTrxId)
-            val normalizedRecordTrx = normalizeTrxId(payment.transactionId)
-            val normalizedEnteredAcc = normalizeAccountNumber(enteredAccountNumber)
-            val normalizedRecordAcc = normalizeAccountNumber(payment.senderNumber)
-
-            require(normalizedEnteredTrx.length >= 6) {
-                "Enter the full Send Money TxnID to verify."
-            }
-            require(normalizedEnteredAcc.length >= 10) {
-                "Enter the full Sender Account Number used for Send Money."
-            }
-            require(normalizedEnteredTrx == normalizedRecordTrx) {
-                "TxnID does not match this Send Money submission."
-            }
-            require(normalizedEnteredAcc == normalizedRecordAcc) {
-                "Account Number does not match the Send Money sender number."
-            }
-
-            val paymentRef = db.collection("users").document(uid)
-                .collection("payments").document(payment.id)
-
-            val batch = db.batch()
-            batch.update(
-                paymentRef,
-                mapOf(
-                    "status" to PaymentStatus.VERIFIED.name,
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
-            )
-            applyProfileCredit(batch, uid, currentProfile, payment.amountBdt)
-            batch.commit().await()
-            Result.success(Unit)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.UPDATE, docPath)
-            Result.failure(e)
-        }
-    }
-
-    private fun applyProfileCredit(
-        batch: com.google.firebase.firestore.WriteBatch,
-        uid: String,
-        currentProfile: BillingProfile?,
-        paidAmountBdt: Long
-    ) {
-        if (currentProfile == null) return
-        val profileRef = db.collection("users").document(uid)
-            .collection("billing_profile").document(PROFILE_DOC_ID)
-        val updatedDue = (currentProfile.dueAmountBdt - paidAmountBdt).coerceAtLeast(0L)
-        val updatedStatus = if (updatedDue == 0L) {
-            ConnectionStatus.ACTIVE.name
-        } else {
-            currentProfile.connectionStatus
-        }
-        batch.update(
-            profileRef,
-            mapOf(
-                "dueAmountBdt" to updatedDue,
-                "connectionStatus" to updatedStatus,
-                "updatedAt" to FieldValue.serverTimestamp()
-            )
-        )
     }
 
     suspend fun deleteSubmittedPayment(userId: String, paymentId: String): Result<Unit> {

@@ -64,6 +64,7 @@ fun TopStatusBar(
     loadingProgress: Int,
     isDesktopMode: Boolean,
     autoSyncedCount: Int = 0,
+    pendingTxnCount: Int = 0,
     onToggleDesktopMode: () -> Unit,
     onAdminSyncClick: () -> Unit,
     onRefresh: () -> Unit,
@@ -186,12 +187,29 @@ fun TopStatusBar(
                         .size(48.dp)
                         .testTag("toolbar_admin_sync_button")
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.CloudSync,
-                        contentDescription = stringResource(R.string.action_admin_sync),
-                        tint = RocketCyan,
-                        modifier = Modifier.size(21.dp)
-                    )
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Rounded.CloudSync,
+                            contentDescription = stringResource(R.string.action_admin_sync),
+                            tint = if (pendingTxnCount > 0) StatusWarning else RocketCyan,
+                            modifier = Modifier.size(21.dp)
+                        )
+                        if (pendingTxnCount > 0) {
+                            Surface(
+                                color = StatusWarning,
+                                shape = CircleShape,
+                                modifier = Modifier.align(Alignment.TopEnd)
+                            ) {
+                                Text(
+                                    text = if (pendingTxnCount > 9) "9+" else pendingTxnCount.toString(),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = RocketNavy,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(horizontal = 4.dp)
+                                )
+                            }
+                        }
+                    }
                 }
 
                 IconButton(

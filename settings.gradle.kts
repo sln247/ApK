@@ -24,4 +24,4 @@ dependencyResolutionManagement {
 
 rootProject.name = "Rocket ISP Manager"
 
-include(":app")
+include(":app", ":customerapp")

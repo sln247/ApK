@@ -140,8 +140,10 @@ import com.example.ui.theme.StatusWarning
 
 @Composable
 fun PppoeDashboardScreen(
+    pendingTxnCount: Int = 0,
     onOpenCloudPanel: () -> Unit,
     onOpenAdminSync: () -> Unit,
+    onOpenPaymentInbox: () -> Unit = onOpenAdminSync,
     onShowMessage: (String) -> Unit,
     onSyncLatestFromPanel: (suspend () -> PanelRefreshOutcome)? = null,
     modifier: Modifier = Modifier
@@ -192,6 +194,7 @@ fun PppoeDashboardScreen(
     ) {
         DashboardHeaderWithSearch(
             uiState = uiState,
+            pendingTxnCount = pendingTxnCount,
             isRefreshing = isRefreshing,
             onSearchQueryChange = viewModel::onSearchQueryChanged,
             onClearSearch = {
@@ -207,7 +210,7 @@ fun PppoeDashboardScreen(
             },
             onOpenAdminSync = {
                 focusManager.clearFocus(force = true)
-                onOpenAdminSync()
+                if (pendingTxnCount > 0) onOpenPaymentInbox() else onOpenAdminSync()
             },
             onSearchSubmitted = {
                 focusManager.clearFocus(force = true)
@@ -227,6 +230,7 @@ fun PppoeDashboardScreen(
                 listState = listState,
                 uiStateState = uiStateState,
                 isBusyState = isBusyState,
+                pendingTxnCount = pendingTxnCount,
                 showDefaultPinGloballyState = showDefaultPinGloballyState,
                 perCardPinVisibility = perCardPinVisibility,
                 onClearAllFilters = {
@@ -235,6 +239,7 @@ fun PppoeDashboardScreen(
                 },
                 onOpenCloudPanel = onOpenCloudPanel,
                 onOpenAdminSync = onOpenAdminSync,
+                onOpenPaymentInbox = onOpenPaymentInbox,
                 onMarkPaid = viewModel::markBillPaid,
                 onUpdateConnectionStatus = viewModel::updateConnectionStatus,
                 onEditSubscriber = { subscriber ->
@@ -339,11 +344,13 @@ private fun DashboardUserListContent(
     listState: LazyListState,
     uiStateState: State<PppoeDashboardUiState>,
     isBusyState: State<Boolean>,
+    pendingTxnCount: Int,
     showDefaultPinGloballyState: androidx.compose.runtime.MutableState<Boolean>,
     perCardPinVisibility: SnapshotStateMap<String, Boolean>,
     onClearAllFilters: () -> Unit,
     onOpenCloudPanel: () -> Unit,
     onOpenAdminSync: () -> Unit,
+    onOpenPaymentInbox: () -> Unit,
     onMarkPaid: (SyncedSubscriber) -> Unit,
     onUpdateConnectionStatus: (SyncedSubscriber, ConnectionStatus) -> Unit,
     onEditSubscriber: (SyncedSubscriber) -> Unit,
@@ -363,6 +370,59 @@ private fun DashboardUserListContent(
             .fillMaxSize()
             .testTag("dashboard_user_list")
     ) {
+        if (pendingTxnCount > 0) {
+            item(key = "pending_txn_alert_banner") {
+                Surface(
+                    color = StatusWarning.copy(alpha = 0.16f),
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .border(1.dp, StatusWarning.copy(alpha = 0.65f), RoundedCornerShape(16.dp))
+                        .clickable(onClick = onOpenPaymentInbox)
+                        .testTag("dashboard_pending_txn_banner")
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Schedule,
+                                contentDescription = null,
+                                tint = StatusWarning,
+                                modifier = Modifier.size(22.dp)
+                            )
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Column {
+                                Text(
+                                    text = "$pendingTxnCount Customer TxnID Request(s) Waiting",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = PureWhite,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = "Tap to verify TxnID & clear subscriber Due Balance",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = StatusWarning
+                                )
+                            }
+                        }
+                        Text(
+                            text = "Verify ->",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = StatusWarning,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+            }
+        }
+
         item(key = "default_password_card") {
             DefaultCustomerPasswordBanner(
                 defaultPassword = uiState.defaultPortalPassword,
@@ -535,6 +595,7 @@ private fun DashboardUserListContent(
 @Composable
 private fun DashboardHeaderWithSearch(
     uiState: PppoeDashboardUiState,
+    pendingTxnCount: Int,
     isRefreshing: Boolean,
     onSearchQueryChange: (String) -> Unit,
     onClearSearch: () -> Unit,
@@ -632,12 +693,29 @@ private fun DashboardHeaderWithSearch(
                         .size(48.dp)
                         .testTag("dashboard_admin_sync_button")
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.CloudSync,
-                        contentDescription = stringResource(R.string.action_admin_sync),
-                        tint = RocketCyan,
-                        modifier = Modifier.size(22.dp)
-                    )
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Rounded.CloudSync,
+                            contentDescription = stringResource(R.string.action_admin_sync),
+                            tint = if (pendingTxnCount > 0) StatusWarning else RocketCyan,
+                            modifier = Modifier.size(22.dp)
+                        )
+                        if (pendingTxnCount > 0) {
+                            Surface(
+                                color = StatusWarning,
+                                shape = CircleShape,
+                                modifier = Modifier.align(Alignment.TopEnd)
+                            ) {
+                                Text(
+                                    text = if (pendingTxnCount > 9) "9+" else pendingTxnCount.toString(),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = RocketNavyDeep,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(horizontal = 4.dp)
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }

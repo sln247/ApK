@@ -69,6 +69,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import com.example.admin.PanelRefreshOutcome
 import com.example.admin.ui.AdminSyncDialog
+import com.example.admin.ui.AdminSyncTab
 import com.example.admin.ui.PppoeDashboardScreen
 import com.example.customer.AdminSyncRepository
 import com.example.customer.CustomerLocalBridgeStore
@@ -262,6 +263,7 @@ private fun RocketIspApp(
     val focusManager = androidx.compose.ui.platform.LocalFocusManager.current
     var activePortal by rememberSaveable { mutableStateOf(PortalTab.CLOUD_PANEL) }
     var showAdminSyncDialog by remember { mutableStateOf(false) }
+    var adminSyncInitialTab by remember { mutableStateOf(AdminSyncTab.SYNC) }
     var isWebViewReadyToMount by remember { mutableStateOf(false) }
 
     LaunchedEffect(activePortal, showAdminSyncDialog) {
@@ -446,8 +448,16 @@ private fun RocketIspApp(
                             loadingProgress = uiState.loadingProgress,
                             isDesktopMode = uiState.isDesktopMode,
                             autoSyncedCount = uiState.autoSyncedCount,
+                            pendingTxnCount = uiState.pendingTxnCount,
                             onToggleDesktopMode = viewModel::toggleDesktopMode,
-                            onAdminSyncClick = { showAdminSyncDialog = true },
+                            onAdminSyncClick = {
+                                adminSyncInitialTab = if (uiState.pendingTxnCount > 0) {
+                                    AdminSyncTab.INBOX
+                                } else {
+                                    AdminSyncTab.SYNC
+                                }
+                                showAdminSyncDialog = true
+                            },
                             onRefresh = viewModel::triggerRefresh,
                             onHome = viewModel::loadHome
                         )
@@ -519,8 +529,16 @@ private fun RocketIspApp(
 
                 if (activePortal == PortalTab.PPPOE_DASHBOARD) {
                     PppoeDashboardScreen(
+                        pendingTxnCount = uiState.pendingTxnCount,
                         onOpenCloudPanel = { activePortal = PortalTab.CLOUD_PANEL },
-                        onOpenAdminSync = { showAdminSyncDialog = true },
+                        onOpenAdminSync = {
+                            adminSyncInitialTab = AdminSyncTab.SYNC
+                            showAdminSyncDialog = true
+                        },
+                        onOpenPaymentInbox = {
+                            adminSyncInitialTab = AdminSyncTab.INBOX
+                            showAdminSyncDialog = true
+                        },
                         onShowMessage = { msg -> viewModel.emitSnackbar(msg) },
                         onSyncLatestFromPanel = {
                             if (!uiState.isOnline) {
@@ -612,6 +630,7 @@ private fun RocketIspApp(
 
         if (showAdminSyncDialog && activePortal != PortalTab.CUSTOMER_PORTAL) {
             AdminSyncDialog(
+                initialTab = adminSyncInitialTab,
                 onCaptureFromMainPanel = { onCaptured ->
                     webViewHolder.evaluateJs(MainPanelDomBridge.EXTRACT_SUBSCRIBERS_JS) { result ->
                         onCaptured(result)

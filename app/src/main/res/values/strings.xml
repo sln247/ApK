@@ -59,7 +59,7 @@
     <string name="customer_pay_mfs_title">Send Money via bKash, Nagad &amp; Rocket</string>
     <string name="customer_payment_history">Payment &amp; TxnID Verification History</string>
     <string name="customer_no_payments_title">No Send Money Payments Yet</string>
-    <string name="customer_no_payments_subtitle">Send Money via bKash, Nagad, or Rocket and verify with TxnID &amp; Account Number to mark your bill Paid.</string>
+    <string name="customer_no_payments_subtitle">Send Money via bKash, Nagad, or Rocket and submit your TxnID &amp; Account Number. Wait for Admin verification to clear your due balance.</string>
     <string name="billing_profile_dialog_title">Subscriber &amp; PPPoE Details</string>
     <string name="customer_tab_overview">My Account</string>
     <string name="customer_tab_bill_pay">Bill &amp; Pay</string>

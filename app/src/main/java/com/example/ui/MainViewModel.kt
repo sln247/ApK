@@ -8,9 +8,14 @@ import androidx.lifecycle.viewModelScope
 import com.example.customer.AdminSyncRepository
 import com.example.customer.CustomerLocalBridgeStore
 import com.example.customer.MainPanelDomBridge
+import com.example.customer.PaymentStatus
+import com.example.customer.authStateFlow
 import com.example.network.ConnectivityObserver
 import com.example.webview.UrlPolicy
+import com.google.firebase.Firebase
+import com.google.firebase.auth.auth
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -18,6 +23,9 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -79,7 +87,8 @@ data class MainUiState(
     val showExitDialog: Boolean = false,
     val popupWebView: WebView? = null,
     val isDesktopMode: Boolean = false,
-    val autoSyncedCount: Int = 0
+    val autoSyncedCount: Int = 0,
+    val pendingTxnCount: Int = 0
 )
 
 class MainViewModel(
@@ -118,7 +127,35 @@ class MainViewModel(
     init {
         observeConnectivity()
         observeSyncedSubscriberCount()
+        observePendingTxnRequests()
         startSplashTimers()
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private fun observePendingTxnRequests() {
+        if (adminSyncRepositoryProvider == null) return
+        viewModelScope.launch(Dispatchers.IO) {
+            val repo = adminSyncRepository ?: return@launch
+            var previousPendingCount: Int? = null
+            Firebase.auth.authStateFlow()
+                .flatMapLatest { user ->
+                    if (user != null && repo.verifyAdminStatus(user)) {
+                        repo.observeAllCustomerPayments()
+                            .catch { emit(emptyList()) }
+                    } else {
+                        flowOf(emptyList())
+                    }
+                }
+                .collect { payments ->
+                    val pending = payments.count { PaymentStatus.fromRaw(it.status) == PaymentStatus.SUBMITTED }
+                    _uiState.update { it.copy(pendingTxnCount = pending) }
+                    val prev = previousPendingCount
+                    if (prev != null && pending > prev) {
+                        emitSnackbar("New customer TxnID payment verification request ($pending pending)")
+                    }
+                    previousPendingCount = pending
+                }
+        }
     }
 
     private fun observeSyncedSubscriberCount() {
