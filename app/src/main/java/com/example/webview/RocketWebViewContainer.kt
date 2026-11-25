@@ -450,8 +450,14 @@ private fun configureWebView(
                             }, 450L)
                         }
                     } else if (onAutoSyncPayload != null) {
-                        val discoverLinks = autoSyncState?.hasCompletedInitialDiscovery == false
-                        if (discoverLinks && autoSyncState != null) {
+                        val isClientOrMonitoring = url.contains("client", ignoreCase = true) ||
+                            url.contains("monitor", ignoreCase = true) ||
+                            url.contains("active", ignoreCase = true) ||
+                            url.contains("pppoe", ignoreCase = true) ||
+                            url.contains("dashboard", ignoreCase = true) ||
+                            url.contains("home", ignoreCase = true)
+                        val discoverLinks = (autoSyncState?.hasCompletedInitialDiscovery == false) || isClientOrMonitoring
+                        if (autoSyncState != null && !autoSyncState.hasCompletedInitialDiscovery) {
                             autoSyncState.hasCompletedInitialDiscovery = true
                         }
                         view.postDelayed({

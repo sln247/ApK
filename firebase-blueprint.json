@@ -319,6 +319,70 @@
           "type": "string",
           "description": "Admin UID that synced this subscriber"
         },
+        "rawPanelStatus": {
+          "type": "string",
+          "description": "Raw status label from Main Panel Client List (e.g., Active, Inactive)"
+        },
+        "zoneArea": {
+          "type": "string",
+          "description": "Zone or area name from Main Panel Client List"
+        },
+        "subZoneBox": {
+          "type": "string",
+          "description": "Sub-zone or distribution box from Main Panel Client List"
+        },
+        "connectionType": {
+          "type": "string",
+          "description": "Connection type (PPPoE, Hotspot, Static IP)"
+        },
+        "ipAddress": {
+          "type": "string",
+          "description": "Assigned or last-known IP address"
+        },
+        "macAddress": {
+          "type": "string",
+          "description": "ONU or router MAC address"
+        },
+        "activeOnline": {
+          "type": "boolean",
+          "description": "Whether the subscriber is currently present in Active Client Monitoring"
+        },
+        "hasMonitoringSnapshot": {
+          "type": "boolean",
+          "description": "Whether Active Client Monitoring telemetry was captured for this sync"
+        },
+        "liveIp": {
+          "type": "string",
+          "description": "Live session IP address from Active Client Monitoring"
+        },
+        "uptime": {
+          "type": "string",
+          "description": "Active PPPoE session uptime"
+        },
+        "callerIdMac": {
+          "type": "string",
+          "description": "Active session Caller-ID / MAC address"
+        },
+        "rxRate": {
+          "type": "string",
+          "description": "Live download throughput rate"
+        },
+        "txRate": {
+          "type": "string",
+          "description": "Live upload throughput rate"
+        },
+        "rxTotal": {
+          "type": "string",
+          "description": "Session download usage total"
+        },
+        "txTotal": {
+          "type": "string",
+          "description": "Session upload usage total"
+        },
+        "nasInterface": {
+          "type": "string",
+          "description": "MikroTik NAS / Router interface name"
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time",
@@ -386,6 +450,69 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "SupportChatThread": {
+      "title": "SupportChatThread",
+      "description": "Live chat thread summary between Customer Portal and ISP Admin",
+      "type": "object",
+      "properties": {
+        "subscriberKey": { "type": "string" },
+        "subscriberId": { "type": "string" },
+        "customerName": { "type": "string" },
+        "linkedUserId": { "type": "string" },
+        "lastMessage": { "type": "string" },
+        "lastSenderRole": { "type": "string", "enum": ["CUSTOMER", "ADMIN"] },
+        "unreadForAdmin": { "type": "integer" },
+        "unreadForCustomer": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "subscriberKey", "subscriberId", "customerName", "linkedUserId",
+        "lastMessage", "lastSenderRole", "unreadForAdmin", "unreadForCustomer",
+        "createdAt", "updatedAt"
+      ]
+    },
+    "SupportChatMessage": {
+      "title": "SupportChatMessage",
+      "description": "Individual message inside a subscriber live chat thread",
+      "type": "object",
+      "properties": {
+        "subscriberKey": { "type": "string" },
+        "senderUid": { "type": "string" },
+        "senderRole": { "type": "string", "enum": ["CUSTOMER", "ADMIN"] },
+        "senderName": { "type": "string" },
+        "text": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "subscriberKey", "senderUid", "senderRole", "senderName", "text", "createdAt"
+      ]
+    },
+    "ScreenShareSession": {
+      "title": "ScreenShareSession",
+      "description": "Remote screen sharing state and live JPEG frame buffer between Rocket Care and Admin",
+      "type": "object",
+      "properties": {
+        "subscriberKey": { "type": "string" },
+        "subscriberId": { "type": "string" },
+        "customerName": { "type": "string" },
+        "linkedUserId": { "type": "string" },
+        "status": { "type": "string", "enum": ["REQUESTED", "SHARING", "ENDED"] },
+        "requestedByAdminUid": { "type": "string" },
+        "frameBase64": { "type": "string" },
+        "frameSeq": { "type": "integer" },
+        "frameWidth": { "type": "integer" },
+        "frameHeight": { "type": "integer" },
+        "deviceInfo": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "subscriberKey", "subscriberId", "customerName", "linkedUserId",
+        "status", "requestedByAdminUid", "frameBase64", "frameSeq",
+        "frameWidth", "frameHeight", "deviceInfo", "createdAt", "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -412,6 +539,18 @@
     "/subscriber_claims/{claimToken}": {
       "schema": { "$ref": "#/entities/SubscriberClaim" },
       "description": "Zero-PII PPPoE credential claim records for linking Customer Portal accounts"
+    },
+    "/support_chats/{subscriberKey}": {
+      "schema": { "$ref": "#/entities/SupportChatThread" },
+      "description": "Real-time customer support chat thread metadata"
+    },
+    "/support_chats/{subscriberKey}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/SupportChatMessage" },
+      "description": "Real-time customer support chat messages"
+    },
+    "/screen_share_sessions/{subscriberKey}": {
+      "schema": { "$ref": "#/entities/ScreenShareSession" },
+      "description": "Remote customer screen sharing stream session"
     }
   }
 }

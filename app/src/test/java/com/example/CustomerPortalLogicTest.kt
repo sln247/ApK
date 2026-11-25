@@ -731,4 +731,155 @@ class CustomerPortalLogicTest {
         assertEquals(4, toggledBack.filteredSubscribers.size)
         collectJob.cancel()
     }
+
+    @Test
+    fun mainPanelDomBridge_sl110TokenMatchesSingleColonSha256_andMergeAlwaysAppliesAuthoritativeDue() {
+        val key = MainPanelDomBridge.normalizeSubscriberKey("SL@110")
+        assertEquals("sl_110", key)
+        val expectedDigest = java.security.MessageDigest.getInstance("SHA-256")
+            .digest("sl_110:1133".toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
+        assertEquals(expectedDigest, MainPanelDomBridge.computeClaimToken("SL@110", "1133"))
+
+        val newerLocalBase = BillingProfile(
+            userId = "uid1",
+            customerName = "Customer",
+            subscriberId = "SL@110",
+            linkedSubscriberKey = "sl_110",
+            packageName = "50 Mbps",
+            monthlyFeeBdt = 1000L,
+            dueAmountBdt = 1000L,
+            connectionStatus = ConnectionStatus.DUE.name,
+            updatedAt = Timestamp(9000L, 0)
+        )
+        val syncedCleared = SyncedSubscriber(
+            subscriberKey = "sl_110",
+            subscriberId = "SL@110",
+            customerName = "Customer",
+            packageName = "50 Mbps",
+            monthlyFeeBdt = 1000L,
+            dueAmountBdt = 0L,
+            connectionStatus = ConnectionStatus.ACTIVE.name,
+            updatedAt = Timestamp(1000L, 0)
+        )
+        val merged = CustomerPortalViewModel.mergeSyncedBillingProfile(newerLocalBase, syncedCleared, null)
+        assertEquals(0L, merged.dueAmountBdt)
+        assertEquals(ConnectionStatus.ACTIVE.name, merged.connectionStatus)
+    }
+
+    @Test
+    fun localBridgeStore_clearLocalSubscriberLink_resetsLinkedUidWhileKeepingAccount() = runTest {
+        val tempFile = File.createTempFile("clear_link_test_", ".json")
+        tempFile.deleteOnExit()
+        val store = CustomerLocalBridgeStore(tempFile)
+
+        store.mirrorSingleSubscriber(
+            SyncedSubscriber(
+                subscriberKey = "sl_110",
+                subscriberId = "SL@110",
+                customerName = "Client 110",
+                packageName = "50 Mbps",
+                monthlyFeeBdt = 1000L,
+                dueAmountBdt = 500L,
+                connectionStatus = ConnectionStatus.DUE.name,
+                claimToken = MainPanelDomBridge.computeClaimToken("sl_110", "1133"),
+                linkedUserId = "old_google_uid"
+            )
+        )
+        assertEquals("old_google_uid", store.getLocalSubscribersSnapshot().first().linkedUserId)
+
+        val cleared = store.clearLocalSubscriberLink("sl_110")
+        assertNotNull(cleared)
+        assertEquals("", cleared!!.linkedUserId)
+        assertEquals("SL@110", cleared.subscriberId)
+        assertEquals(500L, cleared.dueAmountBdt)
+    }
+
+    @Test
+    fun mainViewModel_tracksRealtimeConnectivityAndCloudSyncStatusTransitions() = runTest {
+        val onlineFlow = kotlinx.coroutines.flow.MutableStateFlow(true)
+        val transportFlow = kotlinx.coroutines.flow.MutableStateFlow("Wi-Fi")
+        val fakeConnectivity = object : com.example.network.ConnectivityObserver {
+            override val isOnline: kotlinx.coroutines.flow.StateFlow<Boolean> = onlineFlow
+            override val transportLabel: kotlinx.coroutines.flow.StateFlow<String> = transportFlow
+            override fun checkNow(): Boolean = onlineFlow.value
+            override fun unregister() {}
+        }
+
+        val tempFile = File.createTempFile("main_vm_status_", ".json")
+        tempFile.deleteOnExit()
+        val store = CustomerLocalBridgeStore(tempFile)
+
+        val viewModel = com.example.ui.MainViewModel(
+            connectivityObserver = fakeConnectivity,
+            localBridgeStoreProvider = { store },
+            adminSyncRepositoryProvider = null
+        )
+
+        suspend fun awaitVm(predicate: (com.example.ui.MainUiState) -> Boolean): com.example.ui.MainUiState {
+            var attempts = 0
+            while (attempts < 80 && !predicate(viewModel.uiState.value)) {
+                org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                    Thread.sleep(15L)
+                }
+                org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+                attempts++
+            }
+            return viewModel.uiState.value
+        }
+
+        val initial = awaitVm { it.networkTransportLabel == "Wi-Fi" }
+        assertTrue(initial.isOnline)
+        assertEquals("Wi-Fi", initial.networkTransportLabel)
+        assertEquals(com.example.ui.CloudPanelSyncStatus.IDLE, initial.cloudSyncStatus)
+
+        // Auto-sync payload drives SYNCED state and updates lastSyncedAtMillis
+        viewModel.onMainPanelAutoSyncPayload(
+            """
+                {
+                  "ispName": "SL Network",
+                  "subscribers": [
+                    {
+                      "subscriberId": "SL@110",
+                      "customerName": "Client 110",
+                      "packageName": "50 Mbps",
+                      "monthlyFeeBdt": 1000,
+                      "dueAmountBdt": 1000,
+                      "connectionStatus": "DUE",
+                      "pppoePassword": ""
+                    }
+                  ]
+                }
+            """.trimIndent()
+        )
+        val afterSync = awaitVm {
+            it.cloudSyncStatus == com.example.ui.CloudPanelSyncStatus.SYNCED && it.autoSyncedCount == 1
+        }
+        assertNotNull(afterSync.lastSyncedAtMillis)
+        assertEquals(1, afterSync.autoSyncedCount)
+
+        // Main frame error transitions cloud sync status to ERROR when online
+        viewModel.onMainFrameError(-2, "ERR_CONNECTION_TIMED_OUT", "https://rocketinternet.ispdigital.cloud/")
+        val afterError = awaitVm { it.cloudSyncStatus == com.example.ui.CloudPanelSyncStatus.ERROR }
+        assertEquals("ERR_CONNECTION_TIMED_OUT", afterError.cloudSyncError)
+
+        // Network drop transitions to OFFLINE & Offline transport label
+        onlineFlow.value = false
+        transportFlow.value = "Offline"
+        val offlineState = awaitVm {
+            !it.isOnline && it.cloudSyncStatus == com.example.ui.CloudPanelSyncStatus.OFFLINE
+        }
+        assertEquals("Offline", offlineState.networkTransportLabel)
+
+        // Recover on Mobile Data transitions back online and clears error
+        onlineFlow.value = true
+        transportFlow.value = "Mobile Data"
+        val recoveredState = awaitVm {
+            it.isOnline &&
+                it.networkTransportLabel == "Mobile Data" &&
+                it.cloudSyncStatus == com.example.ui.CloudPanelSyncStatus.SYNCED
+        }
+        assertTrue(recoveredState.isOnline)
+    }
 }

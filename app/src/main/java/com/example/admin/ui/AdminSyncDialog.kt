@@ -36,6 +36,7 @@ import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CloudSync
 import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.LinkOff
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material3.AlertDialog
@@ -345,6 +346,8 @@ fun AdminSyncDialog(
                                     onClearCaptured = viewModel::clearExtractedRows,
                                     onSyncCaptured = viewModel::syncCapturedRows,
                                     onApplyBatchPassword = viewModel::applyPortalPasswordToUnclaimed,
+                                    onSyncLocalToCloud = viewModel::syncLocalCapturedToCloud,
+                                    onUnlinkCustomer = viewModel::unlinkCustomerGoogleAccount,
                                     onSaveSingle = viewModel::saveSingleSubscriber
                                 )
                             }
@@ -489,6 +492,8 @@ private fun AdminSyncMainPanelTab(
     onClearCaptured: () -> Unit,
     onSyncCaptured: (String) -> Unit,
     onApplyBatchPassword: (String) -> Unit,
+    onSyncLocalToCloud: () -> Unit,
+    onUnlinkCustomer: (SyncedSubscriber) -> Unit,
     onSaveSingle: (
         subscriberId: String,
         pppoePassword: String,
@@ -735,12 +740,34 @@ private fun AdminSyncMainPanelTab(
         }
 
         item {
-            Text(
-                text = "Synced Subscribers (${subscribers.size})",
-                style = MaterialTheme.typography.titleSmall,
-                color = RocketCyan,
-                fontWeight = FontWeight.Bold
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    text = "Synced Subscribers (${subscribers.size})",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = RocketCyan,
+                    fontWeight = FontWeight.Bold
+                )
+                if (subscribers.isNotEmpty()) {
+                    TextButton(
+                        onClick = onSyncLocalToCloud,
+                        enabled = !isBusy,
+                        modifier = Modifier.testTag("admin_sync_local_cloud_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.CloudSync,
+                            contentDescription = null,
+                            tint = RocketCyan,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("Sync Captured to Cloud", color = RocketCyan)
+                    }
+                }
+            }
         }
 
         items(subscribers, key = { it.subscriberKey }) { item ->
@@ -805,6 +832,26 @@ private fun AdminSyncMainPanelTab(
                             style = MaterialTheme.typography.labelSmall,
                             color = LightTextSecondary
                         )
+                        if (item.linkedUserId.isNotBlank()) {
+                            TextButton(
+                                onClick = { onUnlinkCustomer(item) },
+                                enabled = !isBusy,
+                                modifier = Modifier.testTag("admin_reset_link_${item.subscriberKey}")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.LinkOff,
+                                    contentDescription = null,
+                                    tint = StatusWarning,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text(
+                                    text = "Reset Link",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = StatusWarning
+                                )
+                            }
+                        }
                     }
                 }
             }

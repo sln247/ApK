@@ -130,7 +130,23 @@ service cloud.firestore {
              data.connectionStatus is string && isValidConnectionStatus(data.connectionStatus) &&
              isValidClaimToken(data.claimToken) &&
              data.linkedUserId is string && data.linkedUserId.size() <= 128 &&
-             data.syncedByAdminUid is string && data.syncedByAdminUid.size() >= 1 && data.syncedByAdminUid.size() <= 128;
+             data.syncedByAdminUid is string && data.syncedByAdminUid.size() >= 1 && data.syncedByAdminUid.size() <= 128 &&
+             (!('rawPanelStatus' in data) || (data.rawPanelStatus is string && data.rawPanelStatus.size() <= 40)) &&
+             (!('zoneArea' in data) || (data.zoneArea is string && data.zoneArea.size() <= 60)) &&
+             (!('subZoneBox' in data) || (data.subZoneBox is string && data.subZoneBox.size() <= 60)) &&
+             (!('connectionType' in data) || (data.connectionType is string && data.connectionType.size() <= 30)) &&
+             (!('ipAddress' in data) || (data.ipAddress is string && data.ipAddress.size() <= 64)) &&
+             (!('macAddress' in data) || (data.macAddress is string && data.macAddress.size() <= 32)) &&
+             (!('activeOnline' in data) || data.activeOnline is bool) &&
+             (!('hasMonitoringSnapshot' in data) || data.hasMonitoringSnapshot is bool) &&
+             (!('liveIp' in data) || (data.liveIp is string && data.liveIp.size() <= 64)) &&
+             (!('uptime' in data) || (data.uptime is string && data.uptime.size() <= 40)) &&
+             (!('callerIdMac' in data) || (data.callerIdMac is string && data.callerIdMac.size() <= 40)) &&
+             (!('rxRate' in data) || (data.rxRate is string && data.rxRate.size() <= 32)) &&
+             (!('txRate' in data) || (data.txRate is string && data.txRate.size() <= 32)) &&
+             (!('rxTotal' in data) || (data.rxTotal is string && data.rxTotal.size() <= 32)) &&
+             (!('txTotal' in data) || (data.txTotal is string && data.txTotal.size() <= 32)) &&
+             (!('nasInterface' in data) || (data.nasInterface is string && data.nasInterface.size() <= 60));
     }
 
     function isValidSubscriberClaim(data) {
@@ -138,6 +154,55 @@ service cloud.firestore {
              data.subscriberId is string && data.subscriberId.size() >= 2 && data.subscriberId.size() <= 40 &&
              data.linkedUserId is string && data.linkedUserId.size() <= 128 &&
              data.syncedByAdminUid is string && data.syncedByAdminUid.size() >= 1 && data.syncedByAdminUid.size() <= 128;
+    }
+
+    function isSubLinkedToCaller(subscriberKey) {
+      return isSignedIn() && isValidId(subscriberKey) &&
+             exists(/databases/$(database)/documents/subscribers/$(subscriberKey)) &&
+             get(/databases/$(database)/documents/subscribers/$(subscriberKey)).data.linkedUserId == request.auth.uid;
+    }
+
+    function isChatOwner(subscriberKey) {
+      return isSubLinkedToCaller(subscriberKey) || (
+        isSignedIn() && isValidId(subscriberKey) &&
+        exists(/databases/$(database)/documents/support_chats/$(subscriberKey)) &&
+        get(/databases/$(database)/documents/support_chats/$(subscriberKey)).data.linkedUserId == request.auth.uid
+      );
+    }
+
+    function isValidSupportChat(data, subscriberKey) {
+      return data.subscriberKey is string && data.subscriberKey == subscriberKey &&
+             data.subscriberKey.size() >= 2 && data.subscriberKey.size() <= 40 &&
+             data.subscriberId is string && data.subscriberId.size() >= 2 && data.subscriberId.size() <= 40 &&
+             data.customerName is string && data.customerName.size() >= 2 && data.customerName.size() <= 80 &&
+             data.linkedUserId is string && data.linkedUserId.size() <= 128 &&
+             data.lastMessage is string && data.lastMessage.size() <= 300 &&
+             data.lastSenderRole in ['CUSTOMER', 'ADMIN'] &&
+             data.unreadForAdmin is int && data.unreadForAdmin >= 0 && data.unreadForAdmin <= 10000 &&
+             data.unreadForCustomer is int && data.unreadForCustomer >= 0 && data.unreadForCustomer <= 10000;
+    }
+
+    function isValidSupportMessage(data, subscriberKey) {
+      return data.subscriberKey is string && data.subscriberKey == subscriberKey &&
+             data.senderUid is string && data.senderUid == request.auth.uid &&
+             data.senderRole in ['CUSTOMER', 'ADMIN'] &&
+             data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 80 &&
+             data.text is string && data.text.size() >= 1 && data.text.size() <= 1000;
+    }
+
+    function isValidScreenShareSession(data, subscriberKey) {
+      return data.subscriberKey is string && data.subscriberKey == subscriberKey &&
+             data.subscriberKey.size() >= 2 && data.subscriberKey.size() <= 40 &&
+             data.subscriberId is string && data.subscriberId.size() >= 2 && data.subscriberId.size() <= 40 &&
+             data.customerName is string && data.customerName.size() >= 2 && data.customerName.size() <= 80 &&
+             data.linkedUserId is string && data.linkedUserId.size() <= 128 &&
+             data.status in ['REQUESTED', 'SHARING', 'ENDED'] &&
+             data.requestedByAdminUid is string && data.requestedByAdminUid.size() <= 128 &&
+             data.frameBase64 is string && data.frameBase64.size() <= 350000 &&
+             data.frameSeq is int && data.frameSeq >= 0 &&
+             data.frameWidth is int && data.frameWidth >= 0 && data.frameWidth <= 2000 &&
+             data.frameHeight is int && data.frameHeight >= 0 && data.frameHeight <= 3000 &&
+             data.deviceInfo is string && data.deviceInfo.size() <= 100;
     }
 
     // Admin registry (read own marker only)
@@ -246,6 +311,10 @@ service cloud.firestore {
                          'subscriberKey', 'subscriberId', 'customerName', 'phoneNumber',
                          'packageName', 'monthlyFeeBdt', 'dueAmountBdt', 'billingCycle',
                          'connectionStatus', 'claimToken', 'linkedUserId', 'syncedByAdminUid',
+                         'rawPanelStatus', 'zoneArea', 'subZoneBox', 'connectionType',
+                         'ipAddress', 'macAddress', 'activeOnline', 'hasMonitoringSnapshot',
+                         'liveIp', 'uptime', 'callerIdMac', 'rxRate', 'txRate',
+                         'rxTotal', 'txTotal', 'nasInterface',
                          'createdAt', 'updatedAt'
                        ]) &&
                        incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
@@ -263,7 +332,11 @@ service cloud.firestore {
                           incoming().diff(existing()).affectedKeys().hasOnly([
                             'subscriberId', 'customerName', 'phoneNumber', 'packageName',
                             'monthlyFeeBdt', 'dueAmountBdt', 'billingCycle', 'connectionStatus',
-                            'claimToken', 'linkedUserId', 'syncedByAdminUid', 'updatedAt'
+                            'claimToken', 'linkedUserId', 'syncedByAdminUid',
+                            'rawPanelStatus', 'zoneArea', 'subZoneBox', 'connectionType',
+                            'ipAddress', 'macAddress', 'activeOnline', 'hasMonitoringSnapshot',
+                            'liveIp', 'uptime', 'callerIdMac', 'rxRate', 'txRate',
+                            'rxTotal', 'txTotal', 'nasInterface', 'updatedAt'
                           ])) ||
                          (isSignedIn() &&
                           existing().linkedUserId == '' &&
@@ -271,6 +344,151 @@ service cloud.firestore {
                           incoming().diff(existing()).affectedKeys().hasOnly(['linkedUserId', 'updatedAt']) &&
                           exists(/databases/$(database)/documents/subscriber_claims/$(existing().claimToken)) &&
                           get(/databases/$(database)/documents/subscriber_claims/$(existing().claimToken)).data.linkedUserId == request.auth.uid)
+                       );
+
+      allow delete: if isAdmin() && isValidId(subscriberKey);
+    }
+
+    // Real-time online support chat between Customer Portal (Rocket Care) and Admin (Rocket ISP Manager)
+    match /support_chats/{subscriberKey} {
+      allow list: if isAdmin();
+      allow get: if isAdmin() || (
+        isSignedIn() && isValidId(subscriberKey) && (
+          (resource == null && isSubLinkedToCaller(subscriberKey)) ||
+          (resource != null && (existing().linkedUserId == request.auth.uid || isSubLinkedToCaller(subscriberKey)))
+        )
+      );
+
+      allow create: if isValidId(subscriberKey) &&
+                       incoming().keys().hasAll([
+                         'subscriberKey', 'subscriberId', 'customerName', 'linkedUserId',
+                         'lastMessage', 'lastSenderRole', 'unreadForAdmin', 'unreadForCustomer',
+                         'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'subscriberKey', 'subscriberId', 'customerName', 'linkedUserId',
+                         'lastMessage', 'lastSenderRole', 'unreadForAdmin', 'unreadForCustomer',
+                         'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                       incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                       isValidSupportChat(incoming(), subscriberKey) &&
+                       (
+                         (isAdmin() && incoming().lastSenderRole == 'ADMIN') ||
+                         (isSubLinkedToCaller(subscriberKey) &&
+                          incoming().linkedUserId == request.auth.uid &&
+                          incoming().lastSenderRole == 'CUSTOMER')
+                       );
+
+      allow update: if isValidId(subscriberKey) &&
+                       isValidSupportChat(incoming(), subscriberKey) &&
+                       incoming().subscriberKey == existing().subscriberKey &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                       (
+                         (isAdmin() &&
+                          incoming().diff(existing()).affectedKeys().hasOnly([
+                            'subscriberId', 'customerName', 'linkedUserId', 'lastMessage',
+                            'lastSenderRole', 'unreadForAdmin', 'unreadForCustomer', 'updatedAt'
+                          ])) ||
+                         (isChatOwner(subscriberKey) &&
+                          incoming().linkedUserId == request.auth.uid &&
+                          (
+                            (incoming().lastSenderRole == 'CUSTOMER' &&
+                             incoming().diff(existing()).affectedKeys().hasOnly([
+                               'subscriberId', 'customerName', 'linkedUserId', 'lastMessage',
+                               'lastSenderRole', 'unreadForAdmin', 'unreadForCustomer', 'updatedAt'
+                             ])) ||
+                            (incoming().lastSenderRole == existing().lastSenderRole &&
+                             incoming().lastMessage == existing().lastMessage &&
+                             incoming().unreadForAdmin == existing().unreadForAdmin &&
+                             incoming().unreadForCustomer == 0 &&
+                             incoming().diff(existing()).affectedKeys().hasOnly([
+                               'unreadForCustomer', 'updatedAt'
+                             ]))
+                          ))
+                       );
+
+      allow delete: if isAdmin() && isValidId(subscriberKey);
+
+      match /messages/{messageId} {
+        allow list, get: if (isAdmin() || isChatOwner(subscriberKey)) && isValidId(subscriberKey);
+
+        allow create: if isValidId(subscriberKey) &&
+                         isValidId(messageId) &&
+                         incoming().keys().hasAll([
+                           'subscriberKey', 'senderUid', 'senderRole', 'senderName', 'text', 'createdAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'subscriberKey', 'senderUid', 'senderRole', 'senderName', 'text', 'createdAt'
+                         ]) &&
+                         incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                         isValidSupportMessage(incoming(), subscriberKey) &&
+                         (
+                           (isAdmin() && incoming().senderRole == 'ADMIN') ||
+                           (isChatOwner(subscriberKey) && incoming().senderRole == 'CUSTOMER')
+                         );
+
+        allow update: if false;
+        allow delete: if isAdmin() && isValidId(subscriberKey);
+      }
+    }
+
+    // Remote device screen sharing sessions (Rocket Care Customer -> Rocket ISP Manager Admin)
+    match /screen_share_sessions/{subscriberKey} {
+      allow list: if isAdmin();
+      allow get: if isAdmin() || (
+        isSignedIn() && isValidId(subscriberKey) && (
+          (resource == null && isSubLinkedToCaller(subscriberKey)) ||
+          (resource != null && (existing().linkedUserId == request.auth.uid || isSubLinkedToCaller(subscriberKey)))
+        )
+      );
+
+      allow create: if isValidId(subscriberKey) &&
+                       incoming().keys().hasAll([
+                         'subscriberKey', 'subscriberId', 'customerName', 'linkedUserId',
+                         'status', 'requestedByAdminUid', 'frameBase64', 'frameSeq',
+                         'frameWidth', 'frameHeight', 'deviceInfo', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'subscriberKey', 'subscriberId', 'customerName', 'linkedUserId',
+                         'status', 'requestedByAdminUid', 'frameBase64', 'frameSeq',
+                         'frameWidth', 'frameHeight', 'deviceInfo', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                       incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                       isValidScreenShareSession(incoming(), subscriberKey) &&
+                       (
+                         (isAdmin() &&
+                          incoming().requestedByAdminUid == request.auth.uid &&
+                          incoming().status in ['REQUESTED', 'ENDED']) ||
+                         (isSubLinkedToCaller(subscriberKey) &&
+                          incoming().linkedUserId == request.auth.uid &&
+                          incoming().status in ['SHARING', 'ENDED'])
+                       );
+
+      allow update: if isValidId(subscriberKey) &&
+                       isValidScreenShareSession(incoming(), subscriberKey) &&
+                       incoming().subscriberKey == existing().subscriberKey &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                       (
+                         (isAdmin() &&
+                          incoming().requestedByAdminUid == request.auth.uid &&
+                          incoming().status in ['REQUESTED', 'ENDED'] &&
+                          incoming().diff(existing()).affectedKeys().hasOnly([
+                            'subscriberId', 'customerName', 'linkedUserId', 'status',
+                            'requestedByAdminUid', 'frameBase64', 'frameSeq',
+                            'frameWidth', 'frameHeight', 'deviceInfo', 'updatedAt'
+                          ])) ||
+                         (isSubLinkedToCaller(subscriberKey) &&
+                          incoming().linkedUserId == request.auth.uid &&
+                          incoming().status in ['SHARING', 'ENDED'] &&
+                          incoming().diff(existing()).affectedKeys().hasOnly([
+                            'subscriberId', 'customerName', 'linkedUserId', 'status',
+                            'frameBase64', 'frameSeq', 'frameWidth', 'frameHeight',
+                            'deviceInfo', 'updatedAt'
+                          ]))
                        );
 
       allow delete: if isAdmin() && isValidId(subscriberKey);

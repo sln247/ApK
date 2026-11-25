@@ -10,6 +10,8 @@ import kotlinx.coroutines.flow.asStateFlow
 
 interface ConnectivityObserver {
     val isOnline: StateFlow<Boolean>
+    val transportLabel: StateFlow<String>
+        get() = MutableStateFlow(if (isOnline.value) "Connected" else "Offline")
     fun checkNow(): Boolean
     fun unregister()
 }
@@ -22,13 +24,16 @@ class AndroidConnectivityObserver(context: Context) : ConnectivityObserver {
     private val _isOnline = MutableStateFlow(readCurrentConnectivity())
     override val isOnline: StateFlow<Boolean> = _isOnline.asStateFlow()
 
+    private val _transportLabel = MutableStateFlow(readTransportLabel())
+    override val transportLabel: StateFlow<String> = _transportLabel.asStateFlow()
+
     private val networkCallback = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) {
-            _isOnline.value = readCurrentConnectivity()
+            refreshState()
         }
 
         override fun onLost(network: Network) {
-            _isOnline.value = readCurrentConnectivity()
+            refreshState()
         }
 
         override fun onCapabilitiesChanged(
@@ -37,11 +42,13 @@ class AndroidConnectivityObserver(context: Context) : ConnectivityObserver {
         ) {
             val hasInternet = networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
             val isValidated = networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
-            _isOnline.value = hasInternet && isValidated || readCurrentConnectivity()
+            _isOnline.value = (hasInternet && isValidated) || readCurrentConnectivity()
+            _transportLabel.value = resolveTransportLabel(networkCapabilities)
         }
 
         override fun onUnavailable() {
             _isOnline.value = false
+            _transportLabel.value = "Offline"
         }
     }
 
@@ -52,15 +59,20 @@ class AndroidConnectivityObserver(context: Context) : ConnectivityObserver {
     }
 
     override fun checkNow(): Boolean {
-        val online = readCurrentConnectivity()
-        _isOnline.value = online
-        return online
+        return refreshState()
     }
 
     override fun unregister() {
         runCatching {
             connectivityManager.unregisterNetworkCallback(networkCallback)
         }
+    }
+
+    private fun refreshState(): Boolean {
+        val online = readCurrentConnectivity()
+        _isOnline.value = online
+        _transportLabel.value = if (online) readTransportLabel() else "Offline"
+        return online
     }
 
     private fun readCurrentConnectivity(): Boolean {
@@ -72,5 +84,24 @@ class AndroidConnectivityObserver(context: Context) : ConnectivityObserver {
                 capabilities.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) ||
                 capabilities.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) ||
                 capabilities.hasTransport(NetworkCapabilities.TRANSPORT_VPN))
+    }
+
+    private fun readTransportLabel(): String {
+        val activeNetwork = connectivityManager.activeNetwork ?: return "Offline"
+        val capabilities = connectivityManager.getNetworkCapabilities(activeNetwork) ?: return "Offline"
+        return resolveTransportLabel(capabilities)
+    }
+
+    private fun resolveTransportLabel(capabilities: NetworkCapabilities): String {
+        if (!capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) {
+            return "Offline"
+        }
+        return when {
+            capabilities.hasTransport(NetworkCapabilities.TRANSPORT_VPN) -> "VPN"
+            capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> "Wi-Fi"
+            capabilities.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> "Mobile Data"
+            capabilities.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> "Ethernet"
+            else -> "Connected"
+        }
     }
 }

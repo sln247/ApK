@@ -110,17 +110,23 @@ object MainPanelDomBridge {
           if (!v || v.length < 2) return true;
           return /^(sl|s\.l|s\/l|sl\.|serial|no|no\.|total|grand total|sub total|id\/ip|id \/ ip|pppoe|username|user id|n\/a|none|null|-|--)$/.test(v);
         };
+        var extractIpFromText = function(txt) {
+          var m = clean(txt).match(/\b(\d{1,3}(?:\.\d{1,3}){3})\b/);
+          return m ? m[1] : '';
+        };
+        var extractMacFromText = function(txt) {
+          var m = clean(txt).match(/\b([0-9A-Fa-f]{2}(?::|-)[0-9A-Fa-f]{2}(?::|-)[0-9A-Fa-f]{2}(?::|-)[0-9A-Fa-f]{2}(?::|-)[0-9A-Fa-f]{2}(?::|-)[0-9A-Fa-f]{2})\b/);
+          return m ? m[1].toUpperCase() : '';
+        };
         var extractIdIpValue = function(cell) {
           if (!cell) return '';
           var raw = (cell.innerText || cell.textContent || '').trim();
           if (!raw) return '';
           var normalized = raw.replace(/\r/g, '\n');
-          // Split multi-line, slash, or pipe values such as "rahim_01 / 10.10.2.5" or "rahim_01\n10.10.2.5"
           var parts = normalized.split(/[\n\/|]+/);
           var candidates = [];
           for (var p = 0; p < parts.length; p++) {
             var token = clean(parts[p]).replace(/\(\s*\d{1,3}(?:\.\d{1,3}){3}\s*\)$/, '').trim();
-            // Also split trailing inline IPv4 if formatted as "rahim_01 10.10.2.5"
             var spaceIp = token.match(/^([^\s]+)\s+\d{1,3}(?:\.\d{1,3}){3}$/);
             if (spaceIp) token = spaceIp[1];
             if (!token || isInvalidIdToken(token)) continue;
@@ -148,6 +154,57 @@ object MainPanelDomBridge {
           if (c.includes('code') && !c.includes('zip') && !c.includes('postal')) return 20;
           return -1;
         };
+        var getDocSignalText = function(doc, pageUrl) {
+          var path = '';
+          try { path = new URL(pageUrl).pathname + ' ' + new URL(pageUrl).search; } catch (_) {}
+          var hEl = doc.querySelector('h1, h2, h3, .page-title, .content-header, .breadcrumb, .card-title');
+          var hTxt = hEl ? (hEl.innerText || hEl.textContent || '') : '';
+          return clean(path + ' ' + (doc.title || '') + ' ' + hTxt).toLowerCase();
+        };
+        var isNoiseFinancialOrTicketUrl = function(textLower) {
+          return /invoice|billing|billpay|payment|ledger|voucher|expense|ticket|complain|audit|mikrotik.*log|salary|staff|employee|notice|sms/.test(textLower);
+        };
+        var isActiveMonitoringSignal = function(textLower) {
+          if (/inactive|disconn|offline/.test(textLower) && !/active.*monitor|online/.test(textLower)) return false;
+          return /active\s*client|active[-_\/ ]?client|client[-_\/ ]?monitor|active[-_\/ ]?monitor|active[-_\/ ]?user|active[-_\/ ]?pppoe|online[-_\/ ]?client|online[-_\/ ]?user|live[-_\/ ]?client/.test(textLower);
+        };
+        var isClientListSignal = function(textLower) {
+          if (isNoiseFinancialOrTicketUrl(textLower) || isActiveMonitoringSignal(textLower)) return false;
+          return /client\s*list|client[-_\/ ]?list|all\s*client|customer[-_\/ ]?list|subscriber[-_\/ ]?list|\/clients?(?:\/index)?(?:\?|$)|\/client\/list/.test(textLower);
+        };
+        var getAllTableRows = function(doc, table) {
+          try {
+            if (doc === document && typeof window.jQuery === 'function' && window.jQuery.fn && window.jQuery.fn.DataTable && window.jQuery.fn.DataTable.isDataTable(table)) {
+              var dtNodes = window.jQuery(table).DataTable().rows().nodes();
+              if (dtNodes && dtNodes.length) {
+                return Array.prototype.slice.call(dtNodes);
+              }
+            }
+          } catch (_) {}
+          var bodyRows = table.querySelectorAll('tbody tr');
+          if (!bodyRows.length) bodyRows = table.querySelectorAll('tr');
+          return Array.prototype.slice.call(bodyRows);
+        };
+        var getPaginationUrls = function(doc, baseUrl) {
+          var urls = [];
+          try {
+            var base = new URL(baseUrl);
+            var seen = {};
+            seen[base.href] = true;
+            var pageLinks = doc.querySelectorAll('.pagination a[href], ul.pagination a[href], .pager a[href], a.page-link[href], a[href*="page="]');
+            for (var i = 0; i < pageLinks.length; i++) {
+              var rawHref = pageLinks[i].getAttribute('href') || '';
+              if (!rawHref || rawHref.startsWith('#') || rawHref.startsWith('javascript:')) continue;
+              var u = new URL(rawHref, baseUrl);
+              if (u.origin !== base.origin || u.pathname !== base.pathname) continue;
+              if (!seen[u.href]) {
+                seen[u.href] = true;
+                urls.push(u.href);
+              }
+            }
+          } catch (_) {}
+          return urls.slice(0, 14);
+        };
         var extractSubscribersFromDoc = function(doc, baseHref) {
           var results = [];
           var detailQueue = [];
@@ -161,7 +218,9 @@ object MainPanelDomBridge {
             }
             if (headers.length < 2) continue;
 
-            var idxId = -1, bestIdScore = -1, idxName = -1, idxPhone = -1, idxPkg = -1, idxFee = -1, idxDue = -1, idxStatus = -1, idxPass = -1, idxExpiry = -1;
+            var idxId = -1, bestIdScore = -1, idxName = -1, idxPhone = -1, idxPkg = -1;
+            var idxFee = -1, idxDue = -1, idxStatus = -1, idxPass = -1, idxExpiry = -1;
+            var idxZone = -1, idxBox = -1, idxConnType = -1, idxIp = -1, idxMac = -1;
             for (var i = 0; i < headers.length; i++) {
               var col = headers[i];
               if (idxPass < 0 && (col.includes('pass') || col.includes('secret') || col.includes('pwd'))) {
@@ -183,18 +242,23 @@ object MainPanelDomBridge {
               if (idxFee < 0 && (hCol.includes('monthly') || hCol.includes('m.bill') || hCol === 'bill' || hCol.includes('fee') || hCol.includes('amount') || hCol.includes('rate') || hCol.includes('tariff'))) idxFee = j;
               if (idxDue < 0 && (hCol.includes('due') || hCol.includes('balance') || hCol.includes('arrear'))) idxDue = j;
               if (idxExpiry < 0 && (hCol.includes('expir') || hCol.includes('valid') || hCol.includes('bill date') || hCol.includes('due date'))) idxExpiry = j;
-              if (idxStatus < 0 && hCol.includes('status')) idxStatus = j;
+              if (idxStatus < 0 && (hCol.includes('status') || hCol === 'state')) idxStatus = j;
+              if (idxZone < 0 && (hCol.includes('zone') && !hCol.includes('sub'))) idxZone = j;
+              if (idxBox < 0 && (hCol.includes('sub zone') || hCol.includes('subzone') || hCol.includes('box') || hCol.includes('tj') || hCol.includes('olt'))) idxBox = j;
+              if (idxConnType < 0 && (hCol.includes('conn') || hCol.includes('service type') || hCol === 'type')) idxConnType = j;
+              if (idxIp < 0 && (hCol === 'ip' || hCol.includes('ip address') || hCol.includes('remote address'))) idxIp = j;
+              if (idxMac < 0 && (hCol.includes('mac') || hCol.includes('caller'))) idxMac = j;
             }
             if (idxId < 0 && idxName < 0) continue;
 
-            var bodyRows = table.querySelectorAll('tbody tr');
-            if (!bodyRows.length) bodyRows = table.querySelectorAll('tr');
+            var bodyRows = getAllTableRows(doc, table);
             for (var r = 0; r < bodyRows.length; r++) {
               var row = bodyRows[r];
               if (row.querySelectorAll('th').length > 0) continue;
               var cells = row.querySelectorAll('td');
               if (cells.length < 2) continue;
 
+              var rawIdCell = idxId >= 0 && cells[idxId] ? (cells[idxId].innerText || cells[idxId].textContent || '') : '';
               var rawId = idxId >= 0 && cells[idxId] ? extractIdIpValue(cells[idxId]) : '';
               var rawName = idxName >= 0 && cells[idxName] ? clean(cells[idxName].innerText || cells[idxName].textContent) : '';
               if (idxId >= 0 && !rawId) continue;
@@ -208,10 +272,12 @@ object MainPanelDomBridge {
               var due = idxDue >= 0 && cells[idxDue] ? parseNum(cells[idxDue].innerText || cells[idxDue].textContent) : fee;
               var expText = idxExpiry >= 0 && cells[idxExpiry] ? clean(cells[idxExpiry].innerText || cells[idxExpiry].textContent) : '';
               var billingCycle = (expText && expText.length >= 3 && !/^[-n\/a]+$/i.test(expText)) ? ('Exp: ' + expText.slice(0, 32)) : '';
-              var statusRaw = idxStatus >= 0 && cells[idxStatus] ? clean(cells[idxStatus].innerText || cells[idxStatus].textContent).toUpperCase() : '';
+              var statusRawText = idxStatus >= 0 && cells[idxStatus] ? clean(cells[idxStatus].innerText || cells[idxStatus].textContent) : '';
+              var statusRaw = statusRawText.toUpperCase();
               var isExpiredRow = statusRaw.includes('EXPIRE');
+              var isInactiveRow = statusRaw.includes('INACTIVE') || statusRaw.includes('DISABLE') || statusRaw.includes('SUSPEND') || statusRaw.includes('LOCK') || statusRaw === 'OFF';
               var status = 'ACTIVE';
-              if (statusRaw.includes('INACTIVE') || statusRaw.includes('DISABLE') || statusRaw.includes('SUSPEND') || statusRaw.includes('LOCK') || statusRaw.includes('OFF') || isExpiredRow) {
+              if (isInactiveRow) {
                 status = 'SUSPENDED';
               } else if (due > 0 || statusRaw.includes('DUE') || statusRaw.includes('UNPAID')) {
                 status = 'DUE';
@@ -219,6 +285,12 @@ object MainPanelDomBridge {
               if (isExpiredRow && !/expired/i.test(billingCycle)) {
                 billingCycle = (billingCycle ? (billingCycle + ' • Expired') : 'Expired').slice(0, 40);
               }
+
+              var zoneArea = idxZone >= 0 && cells[idxZone] ? clean(cells[idxZone].innerText || cells[idxZone].textContent) : '';
+              var subZoneBox = idxBox >= 0 && cells[idxBox] ? clean(cells[idxBox].innerText || cells[idxBox].textContent) : '';
+              var connType = idxConnType >= 0 && cells[idxConnType] ? clean(cells[idxConnType].innerText || cells[idxConnType].textContent) : '';
+              var ipAddr = idxIp >= 0 && cells[idxIp] ? extractIpFromText(cells[idxIp].innerText || cells[idxIp].textContent) : extractIpFromText(rawIdCell);
+              var macAddr = idxMac >= 0 && cells[idxMac] ? extractMacFromText(cells[idxMac].innerText || cells[idxMac].textContent) : '';
 
               var rowPass = '';
               if (idxPass >= 0 && cells[idxPass]) {
@@ -257,12 +329,93 @@ object MainPanelDomBridge {
                 dueAmountBdt: due,
                 billingCycle: billingCycle,
                 connectionStatus: status,
-                pppoePassword: rowPass
+                pppoePassword: rowPass,
+                rawPanelStatus: statusRawText.slice(0, 40),
+                zoneArea: zoneArea.slice(0, 60),
+                subZoneBox: subZoneBox.slice(0, 60),
+                connectionType: connType.slice(0, 30),
+                ipAddress: ipAddr.slice(0, 64),
+                macAddress: macAddr.slice(0, 32)
               });
-              if (results.length >= 150) break;
+              if (results.length >= 600) break;
             }
           }
           return { rows: results, detailQueue: detailQueue };
+        };
+
+        var extractActiveMonitoringFromDoc = function(doc) {
+          var entries = [];
+          var tables = doc.querySelectorAll('table');
+          for (var t = 0; t < tables.length; t++) {
+            var table = tables[t];
+            var headerCells = table.querySelectorAll('thead th, tr:first-child th');
+            var headers = [];
+            for (var h = 0; h < headerCells.length; h++) {
+              headers.push(clean(headerCells[h].innerText || headerCells[h].textContent).toLowerCase());
+            }
+            if (headers.length < 2) continue;
+
+            var idxId = -1, bestIdScore = -1, idxName = -1, idxPkg = -1;
+            var idxIp = -1, idxUptime = -1, idxCaller = -1, idxRx = -1, idxTx = -1, idxRxTotal = -1, idxTxTotal = -1, idxNas = -1;
+            for (var i = 0; i < headers.length; i++) {
+              var sScore = scoreIdHeader(headers[i]);
+              if (sScore > bestIdScore) {
+                bestIdScore = sScore;
+                idxId = i;
+              }
+            }
+            for (var j = 0; j < headers.length; j++) {
+              var col = headers[j];
+              if (j === idxId || isSerialHeader(col)) continue;
+              if (idxName < 0 && (col.includes('name') || col === 'client' || col === 'customer')) idxName = j;
+              if (idxPkg < 0 && (col.includes('package') || col.includes('profile') || col.includes('plan'))) idxPkg = j;
+              if (idxIp < 0 && (col.includes('ip') || col.includes('address') || col.includes('remote'))) idxIp = j;
+              if (idxUptime < 0 && (col.includes('uptime') || col.includes('duration') || col.includes('connected') || col.includes('session time'))) idxUptime = j;
+              if (idxCaller < 0 && (col.includes('caller') || col.includes('mac'))) idxCaller = j;
+              if (idxRxTotal < 0 && (col.includes('total rx') || col.includes('rx byte') || col.includes('download mb') || col.includes('download gb') || col.includes('used rx'))) idxRxTotal = j;
+              if (idxTxTotal < 0 && (col.includes('total tx') || col.includes('tx byte') || col.includes('upload mb') || col.includes('upload gb') || col.includes('used tx'))) idxTxTotal = j;
+              if (idxRx < 0 && (col.includes('rx') || col.includes('download') || col.includes('down speed'))) idxRx = j;
+              if (idxTx < 0 && (col.includes('tx') || col.includes('upload') || col.includes('up speed'))) idxTx = j;
+              if (idxNas < 0 && (col.includes('nas') || col.includes('interface') || col.includes('router') || col.includes('mikrotik'))) idxNas = j;
+            }
+            if (idxId < 0) continue;
+
+            var bodyRows = getAllTableRows(doc, table);
+            for (var r = 0; r < bodyRows.length; r++) {
+              var row = bodyRows[r];
+              if (row.querySelectorAll('th').length > 0) continue;
+              var cells = row.querySelectorAll('td');
+              if (cells.length < 2) continue;
+              var subId = cells[idxId] ? extractIdIpValue(cells[idxId]) : '';
+              if (!subId || isInvalidIdToken(subId)) continue;
+              var rawIdTxt = cells[idxId] ? (cells[idxId].innerText || cells[idxId].textContent || '') : '';
+              var custName = idxName >= 0 && cells[idxName] ? clean(cells[idxName].innerText || cells[idxName].textContent) : '';
+              var pkg = idxPkg >= 0 && cells[idxPkg] ? clean(cells[idxPkg].innerText || cells[idxPkg].textContent) : '';
+              var liveIp = idxIp >= 0 && cells[idxIp] ? (extractIpFromText(cells[idxIp].innerText || cells[idxIp].textContent) || clean(cells[idxIp].innerText || cells[idxIp].textContent)) : extractIpFromText(rawIdTxt);
+              var uptime = idxUptime >= 0 && cells[idxUptime] ? clean(cells[idxUptime].innerText || cells[idxUptime].textContent) : '';
+              var caller = idxCaller >= 0 && cells[idxCaller] ? clean(cells[idxCaller].innerText || cells[idxCaller].textContent) : '';
+              var rxRate = idxRx >= 0 && cells[idxRx] ? clean(cells[idxRx].innerText || cells[idxRx].textContent) : '';
+              var txRate = idxTx >= 0 && cells[idxTx] ? clean(cells[idxTx].innerText || cells[idxTx].textContent) : '';
+              var rxTotal = idxRxTotal >= 0 && cells[idxRxTotal] ? clean(cells[idxRxTotal].innerText || cells[idxRxTotal].textContent) : '';
+              var txTotal = idxTxTotal >= 0 && cells[idxTxTotal] ? clean(cells[idxTxTotal].innerText || cells[idxTxTotal].textContent) : '';
+              var nas = idxNas >= 0 && cells[idxNas] ? clean(cells[idxNas].innerText || cells[idxNas].textContent) : '';
+              entries.push({
+                subscriberId: subId.slice(0, 40),
+                customerName: custName.slice(0, 80),
+                packageName: pkg.slice(0, 60),
+                liveIp: liveIp.slice(0, 64),
+                uptime: uptime.slice(0, 40),
+                callerIdMac: caller.slice(0, 40),
+                rxRate: rxRate.slice(0, 32),
+                txRate: txRate.slice(0, 32),
+                rxTotal: rxTotal.slice(0, 32),
+                txTotal: txTotal.slice(0, 32),
+                nasInterface: nas.slice(0, 60)
+              });
+              if (entries.length >= 600) break;
+            }
+          }
+          return entries;
         };
 
         var extractWalletsFromDoc = function(doc) {
@@ -327,17 +480,19 @@ object MainPanelDomBridge {
             (function() {
               try {
                 $SHARED_DOM_HELPERS_JS
-                var mergedMap = {};
-                var addRows = function(list) {
+                var clientListMap = {};
+                var monitoringMap = {};
+                var detailQueue = [];
+                var addClientRows = function(list) {
                   for (var i = 0; i < list.length; i++) {
                     var r = list[i];
                     var key = (r.subscriberId || '').trim().toLowerCase();
                     if (!key) continue;
-                    var prev = mergedMap[key];
+                    var prev = clientListMap[key];
                     if (!prev) {
-                      mergedMap[key] = r;
+                      clientListMap[key] = r;
                     } else {
-                      mergedMap[key] = {
+                      clientListMap[key] = {
                         subscriberId: prev.subscriberId || r.subscriberId,
                         customerName: (r.customerName && r.customerName !== r.subscriberId) ? r.customerName : prev.customerName,
                         phoneNumber: prev.phoneNumber || r.phoneNumber,
@@ -346,58 +501,114 @@ object MainPanelDomBridge {
                         dueAmountBdt: r.dueAmountBdt > 0 ? r.dueAmountBdt : prev.dueAmountBdt,
                         billingCycle: r.billingCycle || prev.billingCycle || '',
                         connectionStatus: r.connectionStatus || prev.connectionStatus,
-                        pppoePassword: prev.pppoePassword || r.pppoePassword || ''
+                        pppoePassword: prev.pppoePassword || r.pppoePassword || '',
+                        rawPanelStatus: r.rawPanelStatus || prev.rawPanelStatus || '',
+                        zoneArea: r.zoneArea || prev.zoneArea || '',
+                        subZoneBox: r.subZoneBox || prev.subZoneBox || '',
+                        connectionType: r.connectionType || prev.connectionType || '',
+                        ipAddress: r.ipAddress || prev.ipAddress || '',
+                        macAddress: r.macAddress || prev.macAddress || ''
                       };
                     }
                   }
                 };
+                var addMonitoringRows = function(list) {
+                  for (var i = 0; i < list.length; i++) {
+                    var m = list[i];
+                    var key = (m.subscriberId || '').trim().toLowerCase();
+                    if (!key) continue;
+                    monitoringMap[key] = m;
+                  }
+                };
 
                 var wallets = extractWalletsFromDoc(document);
-                var currentRes = extractSubscribersFromDoc(document, window.location.href);
-                addRows(currentRes.rows);
+                var currentSignal = getDocSignalText(document, window.location.href);
+                var currentIsMonitoring = isActiveMonitoringSignal(currentSignal);
+                var currentIsClientList = isClientListSignal(currentSignal);
+                var currentIsNoise = isNoiseFinancialOrTicketUrl(currentSignal);
+                var isAuthoritativeClientList = false;
+                var hasActiveMonitoringSnapshot = false;
+                var clientListUrl = currentIsClientList ? window.location.href : '';
+                var activeMonitoringUrl = currentIsMonitoring ? window.location.href : '';
 
-                var detailQueue = currentRes.detailQueue.slice(0, 12);
+                if (currentIsMonitoring) {
+                  var mRows = extractActiveMonitoringFromDoc(document);
+                  if (mRows.length > 0) {
+                    addMonitoringRows(mRows);
+                    hasActiveMonitoringSnapshot = true;
+                  }
+                } else if (currentIsClientList) {
+                  var clRes = extractSubscribersFromDoc(document, window.location.href);
+                  if (clRes.rows.length > 0) {
+                    addClientRows(clRes.rows);
+                    isAuthoritativeClientList = true;
+                    detailQueue = detailQueue.concat(clRes.detailQueue).slice(0, 12);
+                  }
+                } else if (!currentIsNoise) {
+                  var genRes = extractSubscribersFromDoc(document, window.location.href);
+                  if (genRes.rows.length > 0) {
+                    addClientRows(genRes.rows);
+                    detailQueue = detailQueue.concat(genRes.detailQueue).slice(0, 12);
+                  }
+                }
+
                 var discoveredUrls = [];
+                var clientListCandidateUrls = [];
+                var activeMonitorCandidateUrls = [];
+                var walletCandidateUrls = [];
                 if ($refetchFlag) {
                   discoveredUrls.push(window.location.href);
                 }
+
                 if ($discoverFlag) {
                   var links = document.querySelectorAll('a[href]');
                   var seen = {};
                   var currentPath = window.location.pathname;
                   seen[window.location.href] = true;
-                  var priorityLinks = [];
                   for (var i = 0; i < links.length; i++) {
                     var rawHref = links[i].getAttribute('href') || '';
                     if (!rawHref || rawHref.startsWith('#') || rawHref.startsWith('javascript:')) continue;
                     try {
                       var u = new URL(rawHref, window.location.href);
                       if (u.origin !== window.location.origin) continue;
-                      if (u.pathname === currentPath && u.search === window.location.search) continue;
                       if (seen[u.href]) continue;
-                      var full = (u.pathname + ' ' + (links[i].innerText || '')).toLowerCase();
-                      if (/logout|logoff|signout|delete|remove|print|pdf|export|download/.test(full)) continue;
-                      var score = 0;
-                      if (/client|customer|subscriber|pppoe|user/.test(full)) score += 3;
-                      if (/due|billing|bill|invoice|list|active/.test(full)) score += 2;
-                      if (/billpayment|payment|bkash|nagad|rocket|wallet|merchant|setting/.test(full)) score += 3;
-                      if (score > 0) {
-                        seen[u.href] = true;
-                        priorityLinks.push({ url: u.href, score: score });
+                      var linkText = clean(links[i].innerText || links[i].textContent || '');
+                      var full = (u.pathname + ' ' + u.search + ' ' + linkText).toLowerCase();
+                      if (/logout|logoff|signout|delete|remove|print|pdf|export|download|add|create/.test(full)) continue;
+                      seen[u.href] = true;
+                      if (isActiveMonitoringSignal(full)) {
+                        activeMonitorCandidateUrls.push(u.href);
+                      } else if (isClientListSignal(full)) {
+                        clientListCandidateUrls.push(u.href);
+                      } else if (/billpayment|bkash|nagad|rocket|wallet|merchant|setting/.test(full)) {
+                        walletCandidateUrls.push(u.href);
                       }
                     } catch (_) {}
                   }
-                  priorityLinks.sort(function(a, b) { return b.score - a.score; });
-                  for (var p = 0; p < Math.min(8, priorityLinks.length); p++) {
-                    discoveredUrls.push(priorityLinks[p].url);
-                  }
                 }
+
+                var currentPagination = [];
+                if (currentIsClientList || currentIsMonitoring) {
+                  currentPagination = getPaginationUrls(document, window.location.href);
+                }
+
+                discoveredUrls = discoveredUrls.concat(
+                  clientListCandidateUrls.slice(0, 2),
+                  activeMonitorCandidateUrls.slice(0, 2),
+                  walletCandidateUrls.slice(0, 2)
+                );
 
                 var emitSnapshot = function() {
                   var outRows = [];
-                  for (var k in mergedMap) {
-                    if (Object.prototype.hasOwnProperty.call(mergedMap, k)) {
-                      outRows.push(mergedMap[k]);
+                  for (var k in clientListMap) {
+                    if (Object.prototype.hasOwnProperty.call(clientListMap, k)) {
+                      outRows.push(clientListMap[k]);
+                    }
+                  }
+                  var outMonitoring = [];
+                  for (var mk in monitoringMap) {
+                    if (Object.prototype.hasOwnProperty.call(monitoringMap, mk)) {
+                      outMonitoring.push(monitoringMap[mk]);
                     }
                   }
                   var payload = JSON.stringify({
@@ -407,8 +618,13 @@ object MainPanelDomBridge {
                     rocketNumber: wallets.rocket || '',
                     supportNotice: wallets.notice || '',
                     sourceUrl: window.location.href,
+                    isAuthoritativeClientList: isAuthoritativeClientList,
+                    hasActiveMonitoringSnapshot: hasActiveMonitoringSnapshot,
+                    clientListUrl: clientListUrl,
+                    activeMonitoringUrl: activeMonitoringUrl,
                     discoveredUrls: discoveredUrls,
-                    subscribers: outRows.slice(0, 200)
+                    subscribers: outRows.slice(0, 600),
+                    activeMonitoringEntries: outMonitoring.slice(0, 600)
                   });
                   if (window.RocketAutoSyncBridge && typeof window.RocketAutoSyncBridge.onAutoSyncPayload === 'function') {
                     window.RocketAutoSyncBridge.onAutoSyncPayload(payload);
@@ -420,43 +636,118 @@ object MainPanelDomBridge {
                   ? { credentials: 'same-origin', cache: 'no-store' }
                   : { credentials: 'same-origin' };
 
+                var fetchDoc = async function(targetUrl) {
+                  var resp = await fetch(targetUrl, fetchOpts);
+                  if (!resp.ok) return null;
+                  var ctype = (resp.headers.get('content-type') || '').toLowerCase();
+                  if (!ctype.includes('text/html')) return null;
+                  var html = await resp.text();
+                  return new DOMParser().parseFromString(html, 'text/html');
+                };
+
                 var runAsync = async function() {
-                  for (var i = 0; i < discoveredUrls.length; i++) {
+                  // 1. If we started on Client List or Active Monitoring, crawl any server-side pagination links
+                  if ($refetchFlag && (currentIsClientList || currentIsMonitoring)) {
+                    var curRefetched = await fetchDoc(window.location.href);
+                    if (curRefetched) {
+                      if (currentIsClientList) {
+                        clientListMap = {};
+                        var cr = extractSubscribersFromDoc(curRefetched, window.location.href);
+                        if (cr.rows.length > 0) {
+                          addClientRows(cr.rows);
+                          isAuthoritativeClientList = true;
+                        }
+                      } else if (currentIsMonitoring) {
+                        monitoringMap = {};
+                        var mr = extractActiveMonitoringFromDoc(curRefetched);
+                        if (mr.length > 0) {
+                          addMonitoringRows(mr);
+                          hasActiveMonitoringSnapshot = true;
+                        }
+                      }
+                    }
+                  }
+                  for (var cp = 0; cp < currentPagination.length; cp++) {
                     try {
-                      var resp = await fetch(discoveredUrls[i], fetchOpts);
-                      if (!resp.ok) continue;
-                      var ctype = (resp.headers.get('content-type') || '').toLowerCase();
-                      if (!ctype.includes('text/html')) continue;
-                      var html = await resp.text();
-                      var doc = new DOMParser().parseFromString(html, 'text/html');
-                      var w = extractWalletsFromDoc(doc);
-                      if (!wallets.bkash && w.bkash) wallets.bkash = w.bkash;
-                      if (!wallets.nagad && w.nagad) wallets.nagad = w.nagad;
-                      if (!wallets.rocket && w.rocket) wallets.rocket = w.rocket;
-                      if (!wallets.ispName && w.ispName) wallets.ispName = w.ispName;
-                      var subRes = extractSubscribersFromDoc(doc, discoveredUrls[i]);
-                      addRows(subRes.rows);
-                      if (detailQueue.length < 12 && subRes.detailQueue.length) {
-                        detailQueue = detailQueue.concat(subRes.detailQueue).slice(0, 12);
+                      var pDoc = await fetchDoc(currentPagination[cp]);
+                      if (!pDoc) continue;
+                      if (currentIsClientList) {
+                        addClientRows(extractSubscribersFromDoc(pDoc, currentPagination[cp]).rows);
+                      } else if (currentIsMonitoring) {
+                        addMonitoringRows(extractActiveMonitoringFromDoc(pDoc));
                       }
                     } catch (_) {}
                   }
 
+                  // 2. Discover & crawl exact Client List link (authoritative override)
+                  for (var ci = 0; ci < clientListCandidateUrls.length && !isAuthoritativeClientList; ci++) {
+                    try {
+                      var clUrl = clientListCandidateUrls[ci];
+                      var clDoc = await fetchDoc(clUrl);
+                      if (!clDoc) continue;
+                      var clExtract = extractSubscribersFromDoc(clDoc, clUrl);
+                      if (clExtract.rows.length > 0) {
+                        clientListMap = {};
+                        addClientRows(clExtract.rows);
+                        isAuthoritativeClientList = true;
+                        clientListUrl = clUrl;
+                        detailQueue = detailQueue.concat(clExtract.detailQueue).slice(0, 12);
+                        var clPages = getPaginationUrls(clDoc, clUrl);
+                        for (var clp = 0; clp < clPages.length; clp++) {
+                          var clPageDoc = await fetchDoc(clPages[clp]);
+                          if (clPageDoc) addClientRows(extractSubscribersFromDoc(clPageDoc, clPages[clp]).rows);
+                        }
+                      }
+                    } catch (_) {}
+                  }
+
+                  // 3. Discover & crawl Active Client Monitoring link
+                  for (var ai = 0; ai < activeMonitorCandidateUrls.length && !hasActiveMonitoringSnapshot; ai++) {
+                    try {
+                      var amUrl = activeMonitorCandidateUrls[ai];
+                      var amDoc = await fetchDoc(amUrl);
+                      if (!amDoc) continue;
+                      var amRows = extractActiveMonitoringFromDoc(amDoc);
+                      if (amRows.length > 0) {
+                        addMonitoringRows(amRows);
+                        hasActiveMonitoringSnapshot = true;
+                        activeMonitoringUrl = amUrl;
+                        var amPages = getPaginationUrls(amDoc, amUrl);
+                        for (var amp = 0; amp < amPages.length; amp++) {
+                          var amPageDoc = await fetchDoc(amPages[amp]);
+                          if (amPageDoc) addMonitoringRows(extractActiveMonitoringFromDoc(amPageDoc));
+                        }
+                      }
+                    } catch (_) {}
+                  }
+
+                  // 4. Inspect Wallet / Merchant pages ONLY for ISP wallet numbers
+                  for (var wi = 0; wi < walletCandidateUrls.length && wi < 3; wi++) {
+                    try {
+                      var wDoc = await fetchDoc(walletCandidateUrls[wi]);
+                      if (!wDoc) continue;
+                      var w = extractWalletsFromDoc(wDoc);
+                      if (!wallets.bkash && w.bkash) wallets.bkash = w.bkash;
+                      if (!wallets.nagad && w.nagad) wallets.nagad = w.nagad;
+                      if (!wallets.rocket && w.rocket) wallets.rocket = w.rocket;
+                      if (!wallets.ispName && w.ispName) wallets.ispName = w.ispName;
+                    } catch (_) {}
+                  }
+
+                  // 5. Try detail password lookup up to 12 clients
                   for (var d = 0; d < detailQueue.length; d++) {
                     var item = detailQueue[d];
                     var key = (item.subscriberId || '').trim().toLowerCase();
-                    if (!key || !mergedMap[key] || mergedMap[key].pppoePassword) continue;
+                    if (!key || !clientListMap[key] || clientListMap[key].pppoePassword) continue;
                     try {
-                      var dResp = await fetch(item.url, fetchOpts);
-                      if (!dResp.ok) continue;
-                      var dHtml = await dResp.text();
-                      var dDoc = new DOMParser().parseFromString(dHtml, 'text/html');
+                      var dDoc = await fetchDoc(item.url);
+                      if (!dDoc) continue;
                       var pEl = dDoc.querySelector(
                         'input[name*="pppoepass" i], input[name*="password" i], input[name*="secret" i], input[id*="password" i], input[id*="secret" i]'
                       );
                       var foundPass = validPass(pEl ? pEl.value : '');
                       if (foundPass) {
-                        mergedMap[key].pppoePassword = foundPass;
+                        clientListMap[key].pppoePassword = foundPass;
                       }
                     } catch (_) {}
                   }
@@ -464,8 +755,15 @@ object MainPanelDomBridge {
                   emitSnapshot();
                 };
 
-                if (discoveredUrls.length > 0 || detailQueue.length > 0) {
-                  if (currentRes.rows.length > 0 && !$refetchFlag) {
+                var needsAsync = currentPagination.length > 0 ||
+                  clientListCandidateUrls.length > 0 ||
+                  activeMonitorCandidateUrls.length > 0 ||
+                  walletCandidateUrls.length > 0 ||
+                  detailQueue.length > 0 ||
+                  $refetchFlag;
+
+                if (needsAsync) {
+                  if (!$refetchFlag && (Object.keys(clientListMap).length > 0 || Object.keys(monitoringMap).length > 0)) {
                     emitSnapshot();
                   }
                   runAsync();
@@ -495,6 +793,7 @@ object MainPanelDomBridge {
         if (rawJson.isNullOrBlank() || rawJson == "null") return null
         val obj = runCatching { JSONObject(rawJson) }.getOrNull() ?: return null
         val rows = obj.optJSONArray("subscribers")?.let { parseSubscribersArray(it) }.orEmpty()
+        val monitoring = obj.optJSONArray("activeMonitoringEntries")?.let { parseActiveMonitoringArray(it) }.orEmpty()
         val urls = mutableListOf<String>()
         obj.optJSONArray("discoveredUrls")?.let { arr ->
             for (i in 0 until arr.length()) {
@@ -509,6 +808,11 @@ object MainPanelDomBridge {
             rocketNumber = sanitizeBdPhone(obj.optString("rocketNumber")),
             supportNotice = obj.optString("supportNotice").trim().take(240),
             subscribers = rows,
+            isAuthoritativeClientList = obj.optBoolean("isAuthoritativeClientList", false),
+            hasActiveMonitoringSnapshot = obj.optBoolean("hasActiveMonitoringSnapshot", false) || monitoring.isNotEmpty(),
+            activeMonitoringEntries = monitoring,
+            clientListUrl = obj.optString("clientListUrl").trim(),
+            activeMonitoringUrl = obj.optString("activeMonitoringUrl").trim(),
             discoveredUrls = urls,
             sourceUrl = obj.optString("sourceUrl").trim()
         )
@@ -609,7 +913,37 @@ object MainPanelDomBridge {
                 dueAmountBdt = dueAmount,
                 connectionStatus = status,
                 pppoePassword = cleanPass,
-                billingCycle = billingCycle
+                billingCycle = billingCycle,
+                rawPanelStatus = obj.optString("rawPanelStatus").trim().take(40),
+                zoneArea = obj.optString("zoneArea").trim().take(60),
+                subZoneBox = obj.optString("subZoneBox").trim().take(60),
+                connectionType = obj.optString("connectionType").trim().take(30),
+                ipAddress = obj.optString("ipAddress").trim().take(64),
+                macAddress = obj.optString("macAddress").trim().take(32)
+            )
+        }
+        return list.distinctBy { normalizeSubscriberKey(it.subscriberId) }
+    }
+
+    private fun parseActiveMonitoringArray(array: JSONArray): List<ActiveMonitoringEntry> {
+        val list = mutableListOf<ActiveMonitoringEntry>()
+        for (i in 0 until array.length()) {
+            val obj = array.optJSONObject(i) ?: continue
+            val subscriberId = extractCleanIdIpToken(obj.optString("subscriberId"))
+            val key = normalizeSubscriberKey(subscriberId)
+            if (subscriberId.length < 2 || key.length < 2 || isJunkSubscriberIdentifier(subscriberId)) continue
+            list += ActiveMonitoringEntry(
+                subscriberId = subscriberId.take(40),
+                customerName = obj.optString("customerName").trim().take(80),
+                packageName = obj.optString("packageName").trim().take(60),
+                liveIp = obj.optString("liveIp").trim().take(64),
+                uptime = obj.optString("uptime").trim().take(40),
+                callerIdMac = obj.optString("callerIdMac").trim().take(40),
+                rxRate = obj.optString("rxRate").trim().take(32),
+                txRate = obj.optString("txRate").trim().take(32),
+                rxTotal = obj.optString("rxTotal").trim().take(32),
+                txTotal = obj.optString("txTotal").trim().take(32),
+                nasInterface = obj.optString("nasInterface").trim().take(60)
             )
         }
         return list.distinctBy { normalizeSubscriberKey(it.subscriberId) }

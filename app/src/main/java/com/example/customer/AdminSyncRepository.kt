@@ -252,7 +252,13 @@ class AdminSyncRepository(
         monthlyFeeBdt: Long,
         dueAmountBdt: Long,
         billingCycle: String,
-        connectionStatus: ConnectionStatus
+        connectionStatus: ConnectionStatus,
+        rawPanelStatus: String = "",
+        zoneArea: String = "",
+        subZoneBox: String = "",
+        connectionType: String = "",
+        ipAddress: String = "",
+        macAddress: String = ""
     ): Result<Unit> {
         val trimmedSubId = subscriberId.trim()
         val key = MainPanelDomBridge.normalizeSubscriberKey(trimmedSubId)
@@ -280,6 +286,30 @@ class AdminSyncRepository(
             val existingSnap = subRef.get().await()
             val existingLinkedUid = existingSnap.getString("linkedUserId").orEmpty()
             val oldClaimToken = existingSnap.getString("claimToken").orEmpty()
+
+            val resolvedRawStatus = rawPanelStatus.trim().take(40)
+                .ifBlank { existingSnap.getString("rawPanelStatus").orEmpty().take(40) }
+            val resolvedZone = zoneArea.trim().take(60)
+                .ifBlank { existingSnap.getString("zoneArea").orEmpty().take(60) }
+            val resolvedSubZone = subZoneBox.trim().take(60)
+                .ifBlank { existingSnap.getString("subZoneBox").orEmpty().take(60) }
+            val resolvedConnType = connectionType.trim().take(30)
+                .ifBlank { existingSnap.getString("connectionType").orEmpty().take(30) }
+            val resolvedIp = ipAddress.trim().take(64)
+                .ifBlank { existingSnap.getString("ipAddress").orEmpty().take(64) }
+            val resolvedMac = macAddress.trim().take(32)
+                .ifBlank { existingSnap.getString("macAddress").orEmpty().take(32) }
+
+            val existingActiveOnline = existingSnap.getBoolean("activeOnline") ?: false
+            val existingHasMon = existingSnap.getBoolean("hasMonitoringSnapshot") ?: false
+            val existingLiveIp = existingSnap.getString("liveIp").orEmpty().take(64)
+            val existingUptime = existingSnap.getString("uptime").orEmpty().take(40)
+            val existingCallerIdMac = existingSnap.getString("callerIdMac").orEmpty().take(40)
+            val existingRxRate = existingSnap.getString("rxRate").orEmpty().take(32)
+            val existingTxRate = existingSnap.getString("txRate").orEmpty().take(32)
+            val existingRxTotal = existingSnap.getString("rxTotal").orEmpty().take(32)
+            val existingTxTotal = existingSnap.getString("txTotal").orEmpty().take(32)
+            val existingNas = existingSnap.getString("nasInterface").orEmpty().take(60)
 
             val claimRef = db.collection("subscriber_claims").document(claimToken)
             val existingClaimSnap = claimRef.get().await()
@@ -330,6 +360,22 @@ class AdminSyncRepository(
                         "claimToken" to claimToken,
                         "linkedUserId" to "",
                         "syncedByAdminUid" to adminUid,
+                        "rawPanelStatus" to resolvedRawStatus,
+                        "zoneArea" to resolvedZone,
+                        "subZoneBox" to resolvedSubZone,
+                        "connectionType" to resolvedConnType,
+                        "ipAddress" to resolvedIp,
+                        "macAddress" to resolvedMac,
+                        "activeOnline" to false,
+                        "hasMonitoringSnapshot" to false,
+                        "liveIp" to "",
+                        "uptime" to "",
+                        "callerIdMac" to "",
+                        "rxRate" to "",
+                        "txRate" to "",
+                        "rxTotal" to "",
+                        "txTotal" to "",
+                        "nasInterface" to "",
                         "createdAt" to FieldValue.serverTimestamp(),
                         "updatedAt" to FieldValue.serverTimestamp()
                     )
@@ -349,6 +395,12 @@ class AdminSyncRepository(
                         "claimToken" to claimToken,
                         "linkedUserId" to existingLinkedUid,
                         "syncedByAdminUid" to adminUid,
+                        "rawPanelStatus" to resolvedRawStatus,
+                        "zoneArea" to resolvedZone,
+                        "subZoneBox" to resolvedSubZone,
+                        "connectionType" to resolvedConnType,
+                        "ipAddress" to resolvedIp,
+                        "macAddress" to resolvedMac,
                         "updatedAt" to FieldValue.serverTimestamp()
                     )
                 )
@@ -368,7 +420,23 @@ class AdminSyncRepository(
                     connectionStatus = connectionStatus.name,
                     claimToken = claimToken,
                     linkedUserId = existingLinkedUid,
-                    syncedByAdminUid = adminUid
+                    syncedByAdminUid = adminUid,
+                    rawPanelStatus = resolvedRawStatus,
+                    zoneArea = resolvedZone,
+                    subZoneBox = resolvedSubZone,
+                    connectionType = resolvedConnType,
+                    ipAddress = resolvedIp,
+                    macAddress = resolvedMac,
+                    activeOnline = existingActiveOnline,
+                    hasMonitoringSnapshot = existingHasMon,
+                    liveIp = existingLiveIp,
+                    uptime = existingUptime,
+                    callerIdMac = existingCallerIdMac,
+                    rxRate = existingRxRate,
+                    txRate = existingTxRate,
+                    rxTotal = existingRxTotal,
+                    txTotal = existingTxTotal,
+                    nasInterface = existingNas
                 )
             )
             Result.success(Unit)
@@ -460,15 +528,21 @@ class AdminSyncRepository(
         }
     }
 
+    data class CloudAutoSyncOutcome(
+        val uploadedSubscribers: Int = 0,
+        val needsAdminAuth: Boolean = false,
+        val errorMessage: String? = null
+    )
+
     suspend fun syncAutoCapturedSnapshotToCloud(
         snapshot: AutoSyncSnapshot,
         fallbackPortalPassword: String = MainPanelDomBridge.defaultPppoePortalPassword()
-    ) {
-        val currentUser = auth.currentUser ?: return
-        if (!verifyAdminStatus(currentUser)) return
+    ): CloudAutoSyncOutcome {
+        val currentUser = auth.currentUser ?: return CloudAutoSyncOutcome(needsAdminAuth = true)
+        if (!verifyAdminStatus(currentUser)) return CloudAutoSyncOutcome(needsAdminAuth = true)
         val safeFallback = fallbackPortalPassword.trim().takeIf { it.length in 4..64 }.orEmpty()
 
-        runCatching {
+        return try {
             val hasWalletInfo = snapshot.bkashNumber.isNotBlank() ||
                 snapshot.nagadNumber.isNotBlank() ||
                 snapshot.rocketNumber.isNotBlank()
@@ -488,16 +562,49 @@ class AdminSyncRepository(
                 )
             }
 
-            for (row in snapshot.subscribers.take(120)) {
-                if (MainPanelDomBridge.isJunkSubscriberIdentifier(row.subscriberId)) continue
+            val validRows = snapshot.subscribers
+                .filter { row ->
+                    !MainPanelDomBridge.isJunkSubscriberIdentifier(row.subscriberId) &&
+                        MainPanelDomBridge.normalizeSubscriberKey(row.subscriberId).length >= 2
+                }
+                .take(500)
+
+            if (snapshot.isAuthoritativeClientList && validRows.isNotEmpty()) {
+                val authoritativeKeys = validRows
+                    .map { MainPanelDomBridge.normalizeSubscriberKey(it.subscriberId) }
+                    .toSet()
+                val existingDocs = db.collection("subscribers").get().await().documents
+                val staleDocs = existingDocs.filter { it.id !in authoritativeKeys }
+                if (staleDocs.isNotEmpty()) {
+                    staleDocs.chunked(200).forEach { chunk ->
+                        val deleteBatch = db.batch()
+                        chunk.forEach { doc ->
+                            deleteBatch.delete(doc.reference)
+                            val token = doc.getString("claimToken").orEmpty()
+                            if (token.matches(CLAIM_TOKEN_REGEX)) {
+                                deleteBatch.delete(db.collection("subscriber_claims").document(token))
+                            }
+                        }
+                        deleteBatch.commit().await()
+                    }
+                }
+            }
+
+            var uploadedCount = 0
+            for (row in validRows) {
                 val key = MainPanelDomBridge.normalizeSubscriberKey(row.subscriberId)
-                if (key.length < 2) continue
                 val safeName = row.customerName.trim().take(80).takeIf { it.length >= 2 }
                     ?: row.subscriberId.trim().take(80)
                 val safePhone = row.phoneNumber.trim().take(20)
                 val safePkg = row.packageName.trim().take(60).takeIf { it.length >= 2 }
                     ?: "Rocket Fiber Broadband"
                 val safeCycle = row.billingCycle.trim().take(40).ifBlank { "Monthly • Due 10th" }
+                val safeRawStatus = row.rawPanelStatus.trim().take(40)
+                val safeZone = row.zoneArea.trim().take(60)
+                val safeSubZone = row.subZoneBox.trim().take(60)
+                val safeConnType = row.connectionType.trim().take(30)
+                val safeIp = row.ipAddress.trim().take(64)
+                val safeMac = row.macAddress.trim().take(32)
 
                 if (row.pppoePassword.length in 4..64) {
                     val upsertResult = upsertSyncedSubscriber(
@@ -509,19 +616,34 @@ class AdminSyncRepository(
                         monthlyFeeBdt = row.monthlyFeeBdt.coerceIn(0L, 1_000_000L),
                         dueAmountBdt = row.dueAmountBdt.coerceIn(0L, 1_000_000L),
                         billingCycle = safeCycle,
-                        connectionStatus = row.connectionStatus
+                        connectionStatus = row.connectionStatus,
+                        rawPanelStatus = safeRawStatus,
+                        zoneArea = safeZone,
+                        subZoneBox = safeSubZone,
+                        connectionType = safeConnType,
+                        ipAddress = safeIp,
+                        macAddress = safeMac
                     )
-                    val failure = upsertResult.exceptionOrNull()
-                    if (failure is FirebaseFirestoreException &&
-                        failure.code == FirebaseFirestoreException.Code.PERMISSION_DENIED
-                    ) {
-                        break
+                    if (upsertResult.isSuccess) {
+                        uploadedCount++
+                    } else {
+                        val failure = upsertResult.exceptionOrNull()
+                        if (failure is FirebaseFirestoreException &&
+                            failure.code == FirebaseFirestoreException.Code.PERMISSION_DENIED
+                        ) {
+                            return CloudAutoSyncOutcome(
+                                uploadedSubscribers = uploadedCount,
+                                needsAdminAuth = true,
+                                errorMessage = failure.message
+                            )
+                        }
                     }
                 } else {
                     val subRef = db.collection("subscribers").document(key)
                     val existingSnap = subRef.get().await()
                     val existingClaim = existingSnap.getString("claimToken").orEmpty()
                     if (existingSnap.exists() && existingClaim.matches(CLAIM_TOKEN_REGEX)) {
+                        val existingLinkedUid = existingSnap.getString("linkedUserId").orEmpty()
                         val resolvedName = safeName.takeIf { it.length >= 2 }
                             ?: existingSnap.getString("customerName")?.takeIf { it.length >= 2 }
                             ?: row.subscriberId.trim().take(80)
@@ -530,7 +652,25 @@ class AdminSyncRepository(
                         val resolvedPkg = row.packageName.trim().take(60).takeIf { it.length >= 2 }
                             ?: existingSnap.getString("packageName")?.takeIf { it.length >= 2 }
                             ?: "Rocket Fiber Broadband"
-                        subRef.update(
+
+                        val claimRef = db.collection("subscriber_claims").document(existingClaim)
+                        val claimSnap = claimRef.get().await()
+                        val batch = db.batch()
+                        if (!claimSnap.exists()) {
+                            batch.set(
+                                claimRef,
+                                mapOf(
+                                    "subscriberKey" to key,
+                                    "subscriberId" to row.subscriberId.trim().take(40),
+                                    "linkedUserId" to existingLinkedUid,
+                                    "syncedByAdminUid" to currentUser.uid,
+                                    "createdAt" to FieldValue.serverTimestamp(),
+                                    "updatedAt" to FieldValue.serverTimestamp()
+                                )
+                            )
+                        }
+                        batch.update(
+                            subRef,
                             mapOf(
                                 "customerName" to resolvedName,
                                 "phoneNumber" to resolvedPhone,
@@ -539,10 +679,18 @@ class AdminSyncRepository(
                                 "dueAmountBdt" to row.dueAmountBdt.coerceIn(0L, 1_000_000L),
                                 "billingCycle" to if (row.billingCycle.isNotBlank()) safeCycle else (existingSnap.getString("billingCycle") ?: "Monthly • Due 10th"),
                                 "connectionStatus" to row.connectionStatus.name,
+                                "rawPanelStatus" to safeRawStatus.ifBlank { existingSnap.getString("rawPanelStatus").orEmpty().take(40) },
+                                "zoneArea" to safeZone.ifBlank { existingSnap.getString("zoneArea").orEmpty().take(60) },
+                                "subZoneBox" to safeSubZone.ifBlank { existingSnap.getString("subZoneBox").orEmpty().take(60) },
+                                "connectionType" to safeConnType.ifBlank { existingSnap.getString("connectionType").orEmpty().take(30) },
+                                "ipAddress" to safeIp.ifBlank { existingSnap.getString("ipAddress").orEmpty().take(64) },
+                                "macAddress" to safeMac.ifBlank { existingSnap.getString("macAddress").orEmpty().take(32) },
                                 "syncedByAdminUid" to currentUser.uid,
                                 "updatedAt" to FieldValue.serverTimestamp()
                             )
-                        ).await()
+                        )
+                        batch.commit().await()
+                        uploadedCount++
                     } else if (safeFallback.isNotEmpty()) {
                         val upsertResult = upsertSyncedSubscriber(
                             subscriberId = row.subscriberId,
@@ -553,18 +701,303 @@ class AdminSyncRepository(
                             monthlyFeeBdt = row.monthlyFeeBdt.coerceIn(0L, 1_000_000L),
                             dueAmountBdt = row.dueAmountBdt.coerceIn(0L, 1_000_000L),
                             billingCycle = safeCycle,
-                            connectionStatus = row.connectionStatus
+                            connectionStatus = row.connectionStatus,
+                            rawPanelStatus = safeRawStatus,
+                            zoneArea = safeZone,
+                            subZoneBox = safeSubZone,
+                            connectionType = safeConnType,
+                            ipAddress = safeIp,
+                            macAddress = safeMac
                         )
-                        val failure = upsertResult.exceptionOrNull()
-                        if (failure is FirebaseFirestoreException &&
-                            failure.code == FirebaseFirestoreException.Code.PERMISSION_DENIED
-                        ) {
-                            break
+                        if (upsertResult.isSuccess) {
+                            uploadedCount++
+                        } else {
+                            val failure = upsertResult.exceptionOrNull()
+                            if (failure is FirebaseFirestoreException &&
+                                failure.code == FirebaseFirestoreException.Code.PERMISSION_DENIED
+                            ) {
+                                return CloudAutoSyncOutcome(
+                                    uploadedSubscribers = uploadedCount,
+                                    needsAdminAuth = true,
+                                    errorMessage = failure.message
+                                )
+                            }
                         }
                     }
                 }
             }
+
+            if (snapshot.hasActiveMonitoringSnapshot) {
+                val monitoringByKey = snapshot.activeMonitoringEntries
+                    .filter { entry ->
+                        !MainPanelDomBridge.isJunkSubscriberIdentifier(entry.subscriberId) &&
+                            MainPanelDomBridge.normalizeSubscriberKey(entry.subscriberId).length >= 2
+                    }
+                    .associateBy { MainPanelDomBridge.normalizeSubscriberKey(it.subscriberId) }
+
+                val cloudDocs = db.collection("subscribers").get().await().documents
+                if (cloudDocs.isNotEmpty()) {
+                    cloudDocs.chunked(350).forEach { chunk ->
+                        val monBatch = db.batch()
+                        chunk.forEach { doc ->
+                            val entry = monitoringByKey[doc.id]
+                            val monUpdates = mutableMapOf<String, Any>(
+                                "hasMonitoringSnapshot" to true,
+                                "activeOnline" to (entry != null),
+                                "liveIp" to (entry?.liveIp?.trim()?.take(64) ?: ""),
+                                "uptime" to (entry?.uptime?.trim()?.take(40) ?: ""),
+                                "callerIdMac" to (entry?.callerIdMac?.trim()?.take(40) ?: ""),
+                                "rxRate" to (entry?.rxRate?.trim()?.take(32) ?: ""),
+                                "txRate" to (entry?.txRate?.trim()?.take(32) ?: ""),
+                                "rxTotal" to (entry?.rxTotal?.trim()?.take(32) ?: ""),
+                                "txTotal" to (entry?.txTotal?.trim()?.take(32) ?: ""),
+                                "nasInterface" to (entry?.nasInterface?.trim()?.take(60) ?: ""),
+                                "syncedByAdminUid" to currentUser.uid,
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
+                            if (entry != null) {
+                                if (doc.getString("ipAddress").isNullOrBlank() && entry.liveIp.isNotBlank()) {
+                                    monUpdates["ipAddress"] = entry.liveIp.trim().take(64)
+                                }
+                                if (doc.getString("macAddress").isNullOrBlank() && entry.callerIdMac.isNotBlank()) {
+                                    monUpdates["macAddress"] = entry.callerIdMac.trim().take(32)
+                                }
+                            }
+                            monBatch.update(doc.reference, monUpdates)
+                        }
+                        monBatch.commit().await()
+                    }
+                }
+            }
+            CloudAutoSyncOutcome(uploadedSubscribers = uploadedCount)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            CloudAutoSyncOutcome(errorMessage = e.message ?: "Cloud auto-sync failed.")
         }
+    }
+
+    suspend fun syncLocalBridgeToCloud(
+        fallbackPortalPassword: String = MainPanelDomBridge.defaultPppoePortalPassword()
+    ): CloudAutoSyncOutcome {
+        val store = localStore ?: return CloudAutoSyncOutcome()
+        val currentUser = auth.currentUser ?: return CloudAutoSyncOutcome(needsAdminAuth = true)
+        if (!verifyAdminStatus(currentUser)) return CloudAutoSyncOutcome(needsAdminAuth = true)
+        val safeFallback = fallbackPortalPassword.trim().takeIf { it.length in 4..64 } ?: "1133"
+
+        return try {
+            val localConfig = store.getIspPublicConfigSnapshot()
+            if (localConfig != null && (
+                    localConfig.bkashMerchantNumber.isNotBlank() ||
+                        localConfig.nagadMerchantNumber.isNotBlank() ||
+                        localConfig.rocketMerchantNumber.isNotBlank() ||
+                        localConfig.ispName.isNotBlank()
+                    )
+            ) {
+                val docRef = db.collection("isp_config").document(PUBLIC_CONFIG_DOC_ID)
+                val existingSnap = docRef.get().await()
+                val existing = if (existingSnap.exists()) existingSnap.toObject(IspPublicConfig::class.java) else null
+                saveIspPublicConfig(
+                    existing = existing,
+                    ispName = localConfig.ispName.ifBlank { existing?.ispName ?: "Rocket Internet ISP" },
+                    bkashNumber = localConfig.bkashMerchantNumber.ifBlank { existing?.bkashMerchantNumber.orEmpty() },
+                    nagadNumber = localConfig.nagadMerchantNumber.ifBlank { existing?.nagadMerchantNumber.orEmpty() },
+                    rocketNumber = localConfig.rocketMerchantNumber.ifBlank { existing?.rocketMerchantNumber.orEmpty() },
+                    supportNotice = localConfig.supportNotice.ifBlank { existing?.supportNotice.orEmpty() }
+                )
+            }
+
+            var syncedCount = 0
+            val localSubs = store.getLocalSubscribersSnapshot().take(500)
+            for (sub in localSubs) {
+                if (MainPanelDomBridge.isJunkSubscriberIdentifier(sub.subscriberId)) continue
+                val key = MainPanelDomBridge.normalizeSubscriberKey(sub.subscriberKey.ifBlank { sub.subscriberId })
+                if (key.length < 2) continue
+
+                val subId = sub.subscriberId.trim().take(40).takeIf { it.length >= 2 } ?: key
+                val safeName = sub.customerName.trim().take(80).takeIf { it.length >= 2 } ?: subId
+                val safePhone = sub.phoneNumber.trim().take(20)
+                val safePkg = sub.packageName.trim().take(60).takeIf { it.length >= 2 } ?: "Rocket Fiber Broadband"
+                val safeCycle = sub.billingCycle.trim().take(40).ifBlank { "Monthly • Due 10th" }
+                val safeMonthly = sub.monthlyFeeBdt.coerceIn(0L, 1_000_000L)
+                val safeDue = sub.dueAmountBdt.coerceIn(0L, 1_000_000L)
+                val safeStatus = ConnectionStatus.fromRaw(sub.connectionStatus)
+
+                val subRef = db.collection("subscribers").document(key)
+                val existingSnap = subRef.get().await()
+                if (!existingSnap.exists()) {
+                    val claimToken = sub.claimToken.takeIf { it.matches(CLAIM_TOKEN_REGEX) }
+                        ?: MainPanelDomBridge.computeClaimToken(key, safeFallback)
+                    val claimRef = db.collection("subscriber_claims").document(claimToken)
+                    val claimSnap = claimRef.get().await()
+                    val batch = db.batch()
+                    if (!claimSnap.exists()) {
+                        batch.set(
+                            claimRef,
+                            mapOf(
+                                "subscriberKey" to key,
+                                "subscriberId" to subId,
+                                "linkedUserId" to "",
+                                "syncedByAdminUid" to currentUser.uid,
+                                "createdAt" to FieldValue.serverTimestamp(),
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
+                        )
+                    }
+                    batch.set(
+                        subRef,
+                        mapOf(
+                            "subscriberKey" to key,
+                            "subscriberId" to subId,
+                            "customerName" to safeName,
+                            "phoneNumber" to safePhone,
+                            "packageName" to safePkg,
+                            "monthlyFeeBdt" to safeMonthly,
+                            "dueAmountBdt" to safeDue,
+                            "billingCycle" to safeCycle,
+                            "connectionStatus" to safeStatus.name,
+                            "claimToken" to claimToken,
+                            "linkedUserId" to "",
+                            "syncedByAdminUid" to currentUser.uid,
+                            "rawPanelStatus" to sub.rawPanelStatus.trim().take(40),
+                            "zoneArea" to sub.zoneArea.trim().take(60),
+                            "subZoneBox" to sub.subZoneBox.trim().take(60),
+                            "connectionType" to sub.connectionType.trim().take(30),
+                            "ipAddress" to sub.ipAddress.trim().take(64),
+                            "macAddress" to sub.macAddress.trim().take(32),
+                            "activeOnline" to sub.activeOnline,
+                            "hasMonitoringSnapshot" to sub.hasMonitoringSnapshot,
+                            "liveIp" to sub.liveIp.trim().take(64),
+                            "uptime" to sub.uptime.trim().take(40),
+                            "callerIdMac" to sub.callerIdMac.trim().take(40),
+                            "rxRate" to sub.rxRate.trim().take(32),
+                            "txRate" to sub.txRate.trim().take(32),
+                            "rxTotal" to sub.rxTotal.trim().take(32),
+                            "txTotal" to sub.txTotal.trim().take(32),
+                            "nasInterface" to sub.nasInterface.trim().take(60),
+                            "createdAt" to FieldValue.serverTimestamp(),
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                    batch.commit().await()
+                    syncedCount++
+                } else {
+                    val existingClaim = existingSnap.getString("claimToken").orEmpty()
+                    val existingLinkedUid = existingSnap.getString("linkedUserId").orEmpty()
+                    val claimToken = existingClaim.takeIf { it.matches(CLAIM_TOKEN_REGEX) }
+                        ?: sub.claimToken.takeIf { it.matches(CLAIM_TOKEN_REGEX) }
+                        ?: MainPanelDomBridge.computeClaimToken(key, safeFallback)
+                    val claimRef = db.collection("subscriber_claims").document(claimToken)
+                    val claimSnap = claimRef.get().await()
+                    val localSeconds = sub.updatedAt?.seconds ?: 0L
+                    val cloudSeconds = existingSnap.getTimestamp("updatedAt")?.seconds ?: 0L
+                    val localIsNewer = localSeconds > cloudSeconds
+                    val needsSubUpdate = !existingClaim.matches(CLAIM_TOKEN_REGEX) ||
+                        existingClaim != claimToken ||
+                        localIsNewer
+
+                    if (!claimSnap.exists() || needsSubUpdate) {
+                        val batch = db.batch()
+                        if (!claimSnap.exists()) {
+                            batch.set(
+                                claimRef,
+                                mapOf(
+                                    "subscriberKey" to key,
+                                    "subscriberId" to subId,
+                                    "linkedUserId" to existingLinkedUid,
+                                    "syncedByAdminUid" to currentUser.uid,
+                                    "createdAt" to FieldValue.serverTimestamp(),
+                                    "updatedAt" to FieldValue.serverTimestamp()
+                                )
+                            )
+                        }
+                        if (needsSubUpdate) {
+                            val subUpdates = mutableMapOf<String, Any>(
+                                "subscriberId" to subId,
+                                "claimToken" to claimToken,
+                                "syncedByAdminUid" to currentUser.uid,
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
+                            if (localIsNewer) {
+                                subUpdates["customerName"] = safeName
+                                subUpdates["phoneNumber"] = safePhone
+                                subUpdates["packageName"] = safePkg
+                                subUpdates["monthlyFeeBdt"] = safeMonthly
+                                subUpdates["dueAmountBdt"] = safeDue
+                                subUpdates["billingCycle"] = safeCycle
+                                subUpdates["connectionStatus"] = safeStatus.name
+                                subUpdates["rawPanelStatus"] = sub.rawPanelStatus.trim().take(40)
+                                subUpdates["zoneArea"] = sub.zoneArea.trim().take(60)
+                                subUpdates["subZoneBox"] = sub.subZoneBox.trim().take(60)
+                                subUpdates["connectionType"] = sub.connectionType.trim().take(30)
+                                subUpdates["ipAddress"] = sub.ipAddress.trim().take(64)
+                                subUpdates["macAddress"] = sub.macAddress.trim().take(32)
+                                if (sub.hasMonitoringSnapshot) {
+                                    subUpdates["hasMonitoringSnapshot"] = true
+                                    subUpdates["activeOnline"] = sub.activeOnline
+                                    subUpdates["liveIp"] = sub.liveIp.trim().take(64)
+                                    subUpdates["uptime"] = sub.uptime.trim().take(40)
+                                    subUpdates["callerIdMac"] = sub.callerIdMac.trim().take(40)
+                                    subUpdates["rxRate"] = sub.rxRate.trim().take(32)
+                                    subUpdates["txRate"] = sub.txRate.trim().take(32)
+                                    subUpdates["rxTotal"] = sub.rxTotal.trim().take(32)
+                                    subUpdates["txTotal"] = sub.txTotal.trim().take(32)
+                                    subUpdates["nasInterface"] = sub.nasInterface.trim().take(60)
+                                }
+                            }
+                            batch.update(subRef, subUpdates)
+                        }
+                        batch.commit().await()
+                        syncedCount++
+                    }
+                }
+            }
+            CloudAutoSyncOutcome(uploadedSubscribers = syncedCount)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            CloudAutoSyncOutcome(errorMessage = e.message ?: "Failed to sync local captured accounts to cloud.")
+        }
+    }
+
+    suspend fun adminUnlinkSubscriberDevice(subscriber: SyncedSubscriber): Result<Unit> = runCatching {
+        val currentUser = auth.currentUser
+        val cleanKey = MainPanelDomBridge.normalizeSubscriberKey(subscriber.subscriberKey.ifBlank { subscriber.subscriberId })
+        require(cleanKey.length >= 2) { "Invalid subscriber key." }
+
+        if (currentUser != null && verifyAdminStatus(currentUser)) {
+            val subRef = db.collection("subscribers").document(cleanKey)
+            val snap = subRef.get().await()
+            val batch = db.batch()
+            if (snap.exists()) {
+                val claimToken = snap.getString("claimToken").orEmpty().ifBlank { subscriber.claimToken }
+                batch.update(
+                    subRef,
+                    mapOf(
+                        "linkedUserId" to "",
+                        "syncedByAdminUid" to currentUser.uid,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+                if (claimToken.matches(CLAIM_TOKEN_REGEX)) {
+                    val claimRef = db.collection("subscriber_claims").document(claimToken)
+                    val claimSnap = claimRef.get().await()
+                    if (claimSnap.exists()) {
+                        batch.update(
+                            claimRef,
+                            mapOf(
+                                "linkedUserId" to "",
+                                "syncedByAdminUid" to currentUser.uid,
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
+                        )
+                    }
+                }
+                batch.commit().await()
+            }
+        }
+        localStore?.clearLocalSubscriberLink(cleanKey)
+        Unit
     }
 
     suspend fun adminMarkSubscriberPaid(subscriber: SyncedSubscriber): Result<Unit> = runCatching {
@@ -577,6 +1010,7 @@ class AdminSyncRepository(
                 val updates = mutableMapOf<String, Any>(
                     "dueAmountBdt" to 0L,
                     "connectionStatus" to ConnectionStatus.ACTIVE.name,
+                    "rawPanelStatus" to "Active",
                     "syncedByAdminUid" to currentUser.uid,
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
@@ -594,7 +1028,13 @@ class AdminSyncRepository(
                     monthlyFeeBdt = updatedLocal.monthlyFeeBdt,
                     dueAmountBdt = 0L,
                     billingCycle = updatedLocal.billingCycle,
-                    connectionStatus = ConnectionStatus.ACTIVE
+                    connectionStatus = ConnectionStatus.ACTIVE,
+                    rawPanelStatus = updatedLocal.rawPanelStatus,
+                    zoneArea = updatedLocal.zoneArea,
+                    subZoneBox = updatedLocal.subZoneBox,
+                    connectionType = updatedLocal.connectionType,
+                    ipAddress = updatedLocal.ipAddress,
+                    macAddress = updatedLocal.macAddress
                 )
             }
         }
@@ -611,13 +1051,16 @@ class AdminSyncRepository(
             val subRef = db.collection("subscribers").document(subscriber.subscriberKey)
             val snap = subRef.get().await()
             if (snap.exists()) {
-                subRef.update(
-                    mapOf(
-                        "connectionStatus" to newStatus.name,
-                        "syncedByAdminUid" to currentUser.uid,
-                        "updatedAt" to FieldValue.serverTimestamp()
-                    )
-                ).await()
+                val updates = mutableMapOf<String, Any>(
+                    "connectionStatus" to newStatus.name,
+                    "rawPanelStatus" to if (newStatus == ConnectionStatus.SUSPENDED) "Inactive" else "Active",
+                    "syncedByAdminUid" to currentUser.uid,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+                if (newStatus == ConnectionStatus.SUSPENDED) {
+                    updates["activeOnline"] = false
+                }
+                subRef.update(updates).await()
             }
         }
         Unit
@@ -732,6 +1175,37 @@ class AdminSyncRepository(
                     profileUpdates["billingCycle"] = "Monthly • Due 10th"
                 }
                 batch.update(profileRef, profileUpdates)
+            } else if (subSnap != null && subSnap.exists()) {
+                val curSubDue = subSnap.getLong("dueAmountBdt") ?: 0L
+                val newSubDue = (curSubDue - payment.amountBdt).coerceAtLeast(0L)
+                val newSubStatus = if (newSubDue == 0L) ConnectionStatus.ACTIVE.name
+                else subSnap.getString("connectionStatus") ?: ConnectionStatus.DUE.name
+                val subName = subSnap.getString("customerName")?.takeIf { it.length >= 2 }
+                    ?: payment.subscriberId.trim().take(80).ifBlank { "Rocket Customer" }
+                val subPkg = subSnap.getString("packageName")?.takeIf { it.length >= 2 }
+                    ?: "Rocket Fiber Broadband"
+                val curCycle = subSnap.getString("billingCycle")?.takeIf { it.isNotBlank() }
+                    ?: "Monthly • Due 10th"
+                val resolvedCycle = if (newSubDue == 0L && curCycle.contains("expired", ignoreCase = true)) {
+                    "Monthly • Due 10th"
+                } else curCycle
+                batch.set(
+                    profileRef,
+                    mapOf(
+                        "userId" to payment.userId,
+                        "customerName" to subName,
+                        "subscriberId" to (subSnap.getString("subscriberId") ?: payment.subscriberId).trim().take(40),
+                        "linkedSubscriberKey" to linkedKey,
+                        "phoneNumber" to subSnap.getString("phoneNumber").orEmpty().trim().take(20),
+                        "packageName" to subPkg,
+                        "monthlyFeeBdt" to (subSnap.getLong("monthlyFeeBdt") ?: 0L).coerceIn(0L, 1_000_000L),
+                        "dueAmountBdt" to newSubDue,
+                        "billingCycle" to resolvedCycle,
+                        "connectionStatus" to newSubStatus,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
             }
 
             if (subRef != null && subSnap != null && subSnap.exists()) {
@@ -816,6 +1290,277 @@ class AdminSyncRepository(
                         "updatedAt" to FieldValue.serverTimestamp()
                     )
                 ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    fun observeSupportChatThreads(): Flow<List<SupportChatThread>> = flow {
+        val colRef = db.collection("support_chats")
+        emitAll(
+            colRef.snapshots()
+                .map { snapshot ->
+                    snapshot.toObjects(
+                        SupportChatThread::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    ).sortedByDescending { it.updatedAt ?: Timestamp(0, 0) }
+                }
+                .catch { error ->
+                    unwrapFirestoreFlowError(error, OperationType.LIST, colRef.path)
+                }
+        )
+    }
+
+    fun observeSupportChatMessages(subscriberKey: String): Flow<List<SupportChatMessage>> = flow {
+        val cleanKey = MainPanelDomBridge.normalizeSubscriberKey(subscriberKey)
+        if (cleanKey.length < 2) {
+            emit(emptyList())
+            return@flow
+        }
+        val colRef = db.collection("support_chats").document(cleanKey).collection("messages")
+        emitAll(
+            colRef.snapshots()
+                .map { snapshot ->
+                    snapshot.toObjects(
+                        SupportChatMessage::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    ).sortedBy { it.createdAt?.toDate()?.time ?: Long.MAX_VALUE }
+                }
+                .catch { error ->
+                    unwrapFirestoreFlowError(error, OperationType.LIST, colRef.path)
+                }
+        )
+    }
+
+    suspend fun sendAdminChatMessage(
+        subscriber: SyncedSubscriber,
+        text: String
+    ): Result<Unit> {
+        val cleanKey = MainPanelDomBridge.normalizeSubscriberKey(
+            subscriber.subscriberKey.ifBlank { subscriber.subscriberId }
+        )
+        val path = "support_chats/$cleanKey"
+        return try {
+            val adminUid = requireAdminUid()
+            val trimmedText = text.trim()
+            require(cleanKey.length in 2..40) { "Invalid subscriber key for chat." }
+            require(trimmedText.length in 1..1000) { "Message must be 1–1000 characters." }
+
+            val threadRef = db.collection("support_chats").document(cleanKey)
+            val threadSnap = threadRef.get().await()
+            val msgRef = threadRef.collection("messages").document()
+            val safeSubId = subscriber.subscriberId.trim().take(40).ifBlank { cleanKey }
+            val safeName = subscriber.customerName.trim().take(80).takeIf { it.length >= 2 } ?: safeSubId
+            val linkedUid = subscriber.linkedUserId.trim().ifBlank {
+                threadSnap.getString("linkedUserId").orEmpty()
+            }.take(128)
+            val preview = trimmedText.take(300)
+
+            val batch = db.batch()
+            if (!threadSnap.exists()) {
+                batch.set(
+                    threadRef,
+                    mapOf(
+                        "subscriberKey" to cleanKey,
+                        "subscriberId" to safeSubId,
+                        "customerName" to safeName,
+                        "linkedUserId" to linkedUid,
+                        "lastMessage" to preview,
+                        "lastSenderRole" to "ADMIN",
+                        "unreadForAdmin" to 0L,
+                        "unreadForCustomer" to 1L,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+            } else {
+                batch.update(
+                    threadRef,
+                    mapOf(
+                        "subscriberId" to safeSubId,
+                        "customerName" to safeName,
+                        "linkedUserId" to linkedUid,
+                        "lastMessage" to preview,
+                        "lastSenderRole" to "ADMIN",
+                        "unreadForAdmin" to 0L,
+                        "unreadForCustomer" to FieldValue.increment(1L),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+            }
+            batch.set(
+                msgRef,
+                mapOf(
+                    "subscriberKey" to cleanKey,
+                    "senderUid" to adminUid,
+                    "senderRole" to "ADMIN",
+                    "senderName" to "ISP Support Admin",
+                    "text" to trimmedText,
+                    "createdAt" to FieldValue.serverTimestamp()
+                )
+            )
+            batch.commit().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun markChatReadByAdmin(subscriberKey: String): Result<Unit> {
+        val cleanKey = MainPanelDomBridge.normalizeSubscriberKey(subscriberKey)
+        if (cleanKey.length < 2) return Result.success(Unit)
+        val path = "support_chats/$cleanKey"
+        return try {
+            requireAdminUid()
+            val threadRef = db.collection("support_chats").document(cleanKey)
+            val snap = threadRef.get().await()
+            if (snap.exists() && (snap.getLong("unreadForAdmin") ?: 0L) > 0L) {
+                threadRef.update(
+                    mapOf(
+                        "unreadForAdmin" to 0L,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    fun observeAllScreenShareSessions(): Flow<List<ScreenShareSession>> = flow {
+        val colRef = db.collection("screen_share_sessions")
+        emitAll(
+            colRef.snapshots()
+                .map { snapshot ->
+                    snapshot.toObjects(
+                        ScreenShareSession::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    ).sortedByDescending { it.updatedAt ?: Timestamp(0, 0) }
+                }
+                .catch { error ->
+                    unwrapFirestoreFlowError(error, OperationType.LIST, colRef.path)
+                }
+        )
+    }
+
+    fun observeScreenShareSession(subscriberKey: String): Flow<ScreenShareSession?> = flow {
+        val cleanKey = MainPanelDomBridge.normalizeSubscriberKey(subscriberKey)
+        if (cleanKey.length < 2) {
+            emit(null)
+            return@flow
+        }
+        val docRef = db.collection("screen_share_sessions").document(cleanKey)
+        emitAll(
+            docRef.snapshots()
+                .map { snapshot ->
+                    if (!snapshot.exists()) null
+                    else snapshot.toObject(
+                        ScreenShareSession::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    )
+                }
+                .catch { error ->
+                    unwrapFirestoreFlowError(error, OperationType.GET, docRef.path)
+                }
+        )
+    }
+
+    suspend fun requestRemoteScreenShare(subscriber: SyncedSubscriber): Result<Unit> {
+        val cleanKey = MainPanelDomBridge.normalizeSubscriberKey(
+            subscriber.subscriberKey.ifBlank { subscriber.subscriberId }
+        )
+        val path = "screen_share_sessions/$cleanKey"
+        return try {
+            val adminUid = requireAdminUid()
+            require(cleanKey.length in 2..40) { "Invalid subscriber key for screen share." }
+            val safeSubId = subscriber.subscriberId.trim().take(40).ifBlank { cleanKey }
+            val safeName = subscriber.customerName.trim().take(80).takeIf { it.length >= 2 } ?: safeSubId
+            val docRef = db.collection("screen_share_sessions").document(cleanKey)
+            val snap = docRef.get().await()
+            val linkedUid = subscriber.linkedUserId.trim().ifBlank {
+                snap.getString("linkedUserId").orEmpty()
+            }.take(128)
+
+            if (!snap.exists()) {
+                docRef.set(
+                    mapOf(
+                        "subscriberKey" to cleanKey,
+                        "subscriberId" to safeSubId,
+                        "customerName" to safeName,
+                        "linkedUserId" to linkedUid,
+                        "status" to "REQUESTED",
+                        "requestedByAdminUid" to adminUid,
+                        "frameBase64" to "",
+                        "frameSeq" to 0L,
+                        "frameWidth" to 0,
+                        "frameHeight" to 0,
+                        "deviceInfo" to "",
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            } else {
+                docRef.update(
+                    mapOf(
+                        "subscriberId" to safeSubId,
+                        "customerName" to safeName,
+                        "linkedUserId" to linkedUid,
+                        "status" to "REQUESTED",
+                        "requestedByAdminUid" to adminUid,
+                        "frameBase64" to "",
+                        "frameSeq" to 0L,
+                        "frameWidth" to 0,
+                        "frameHeight" to 0,
+                        "deviceInfo" to "",
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun endRemoteScreenShare(subscriberKey: String): Result<Unit> {
+        val cleanKey = MainPanelDomBridge.normalizeSubscriberKey(subscriberKey)
+        if (cleanKey.length < 2) return Result.success(Unit)
+        val path = "screen_share_sessions/$cleanKey"
+        return try {
+            val adminUid = requireAdminUid()
+            val docRef = db.collection("screen_share_sessions").document(cleanKey)
+            val snap = docRef.get().await()
+            if (snap.exists()) {
+                docRef.update(
+                    mapOf(
+                        "subscriberId" to snap.getString("subscriberId").orEmpty().ifBlank { cleanKey }.take(40),
+                        "customerName" to snap.getString("customerName").orEmpty().ifBlank { cleanKey }.take(80),
+                        "linkedUserId" to snap.getString("linkedUserId").orEmpty().take(128),
+                        "status" to "ENDED",
+                        "requestedByAdminUid" to adminUid,
+                        "frameBase64" to "",
+                        "frameSeq" to (snap.getLong("frameSeq") ?: 0L),
+                        "frameWidth" to (snap.getLong("frameWidth")?.toInt() ?: 0),
+                        "frameHeight" to (snap.getLong("frameHeight")?.toInt() ?: 0),
+                        "deviceInfo" to snap.getString("deviceInfo").orEmpty().take(100),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e

@@ -259,6 +259,44 @@ class AdminSyncViewModel(
         }
     }
 
+    fun unlinkCustomerGoogleAccount(subscriber: SyncedSubscriber) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            val result = repository.adminUnlinkSubscriberDevice(subscriber)
+            _isBusy.value = false
+            result.fold(
+                onSuccess = {
+                    _feedback.tryEmit("Device link reset for ${subscriber.subscriberId}. Customer can log in on any Google account now.")
+                },
+                onFailure = { e ->
+                    _feedback.tryEmit(e.message ?: "Failed to reset customer link.")
+                }
+            )
+        }
+    }
+
+    fun syncLocalCapturedToCloud() {
+        viewModelScope.launch {
+            _isBusy.value = true
+            val outcome = repository.syncLocalBridgeToCloud()
+            _isBusy.value = false
+            when {
+                outcome.needsAdminAuth -> {
+                    _feedback.tryEmit("Sign in with Admin Google Account to upload captured subscribers.")
+                }
+                outcome.errorMessage != null -> {
+                    _feedback.tryEmit(outcome.errorMessage)
+                }
+                outcome.uploadedSubscribers > 0 -> {
+                    _feedback.tryEmit("Uploaded ${outcome.uploadedSubscribers} captured subscriber(s) to Rocket Care Cloud.")
+                }
+                else -> {
+                    _feedback.tryEmit("All captured subscribers are already up to date in Cloud.")
+                }
+            }
+        }
+    }
+
     private fun unwrapError(label: String, error: Throwable) {
         val firestoreError = generateSequence(error) { it.cause }
             .filterIsInstance<FirebaseFirestoreException>()

@@ -48,6 +48,7 @@ import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.Language
+import androidx.compose.material.icons.rounded.LinkOff
 import androidx.compose.material.icons.rounded.PauseCircle
 import androidx.compose.material.icons.rounded.PersonAdd
 import androidx.compose.material.icons.rounded.Phone
@@ -246,6 +247,7 @@ fun PppoeDashboardScreen(
                     editingSubscriber = subscriber
                     showCreateSubscriberDialog = true
                 },
+                onUnlinkCustomer = viewModel::unlinkCustomerGoogleAccount,
                 onShowMessage = onShowMessage
             )
         }
@@ -354,6 +356,7 @@ private fun DashboardUserListContent(
     onMarkPaid: (SyncedSubscriber) -> Unit,
     onUpdateConnectionStatus: (SyncedSubscriber, ConnectionStatus) -> Unit,
     onEditSubscriber: (SyncedSubscriber) -> Unit,
+    onUnlinkCustomer: (SyncedSubscriber) -> Unit,
     onShowMessage: (String) -> Unit
 ) {
     val context = LocalContext.current
@@ -585,6 +588,9 @@ private fun DashboardUserListContent(
                     },
                     onEditSubscriber = {
                         onEditSubscriber(subscriber)
+                    },
+                    onUnlinkCustomer = {
+                        onUnlinkCustomer(subscriber)
                     }
                 )
             }
@@ -1096,7 +1102,8 @@ private fun PppoeUserAccountCard(
     onToggleSuspend: () -> Unit,
     onCallSubscriber: () -> Unit,
     onShareSubscriber: () -> Unit,
-    onEditSubscriber: () -> Unit
+    onEditSubscriber: () -> Unit,
+    onUnlinkCustomer: () -> Unit
 ) {
     val status = ConnectionStatus.fromRaw(subscriber.connectionStatus)
     val isExpired = remember(subscriber.connectionStatus, subscriber.billingCycle) {
@@ -1459,6 +1466,17 @@ private fun PppoeUserAccountCard(
                     onClick = onEditSubscriber,
                     testTag = "dashboard_edit_${subscriber.subscriberKey}"
                 )
+
+                if (subscriber.linkedUserId.isNotBlank()) {
+                    DashboardCardActionChip(
+                        label = stringResource(R.string.dashboard_action_reset_link),
+                        icon = Icons.Rounded.LinkOff,
+                        accentColor = StatusWarning,
+                        enabled = !isBusy,
+                        onClick = onUnlinkCustomer,
+                        testTag = "dashboard_reset_link_${subscriber.subscriberKey}"
+                    )
+                }
             }
         }
     }

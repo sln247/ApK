@@ -193,6 +193,7 @@ class PppoeDashboardViewModel(
                             localStore.applyPortalPasswordToUnclaimed(defaultPassword)
                         }
                     }
+                    repo?.syncLocalBridgeToCloud(defaultPassword)
                     repo?.refreshSubscribersFromCloud()?.getOrNull() ?: 0
                 }
                 val panelOutcome = onRequestPanelSync?.invoke()
@@ -258,6 +259,27 @@ class PppoeDashboardViewModel(
                 },
                 onFailure = { err ->
                     _feedback.tryEmit(err.message ?: "Failed to update connection status.")
+                }
+            )
+        }
+    }
+
+    fun unlinkCustomerGoogleAccount(subscriber: SyncedSubscriber) {
+        if (_isBusy.value) return
+        viewModelScope.launch(Dispatchers.IO) {
+            _isBusy.value = true
+            val result = adminSyncRepository?.adminUnlinkSubscriberDevice(subscriber)
+                ?: runCatching {
+                    localStore.clearLocalSubscriberLink(subscriber.subscriberKey)
+                    Unit
+                }
+            _isBusy.value = false
+            result.fold(
+                onSuccess = {
+                    _feedback.tryEmit("Device link reset for ${subscriber.subscriberId}. Customer can re-login on any phone now.")
+                },
+                onFailure = { err ->
+                    _feedback.tryEmit(err.message ?: "Failed to reset customer link.")
                 }
             )
         }

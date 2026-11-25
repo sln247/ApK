@@ -1,20 +1,30 @@
 package com.example.customer.ui
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -22,32 +32,38 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AccountCircle
+import androidx.compose.material.icons.rounded.Clear
+import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.Login
 import androidx.compose.material.icons.rounded.Person
-import androidx.compose.material.icons.rounded.Router
 import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -61,347 +77,590 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.credentials.CredentialManager
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.R
+import com.example.customer.CustomerAuthHelper
 import com.example.customer.CustomerLocalBridgeStore
+import com.example.customer.CustomerPortalRepository
 import com.example.customer.CustomerPppoeAuthHelper
 import com.example.customer.CustomerSession
-import com.example.customer.MfsGateway
-import com.example.ui.theme.LightTextSecondary
-import com.example.ui.theme.PureWhite
-import com.example.ui.theme.RocketBlue
-import com.example.ui.theme.RocketCyan
-import com.example.ui.theme.RocketNavy
-import com.example.ui.theme.RocketNavyDeep
-import com.example.ui.theme.RocketNavyElevated
-import com.example.ui.theme.RocketNavySurface
-import com.example.ui.theme.StatusError
+import com.example.customer.authStateFlow
+import com.example.ui.components.ProvideSafeTextToolbar
+import com.example.ui.theme.StatusSuccess
+import com.google.firebase.Firebase
+import com.google.firebase.auth.auth
 import kotlinx.coroutines.launch
 
 @Composable
 fun CustomerAuthScreen(
     onPppoeLoginSuccess: (CustomerSession) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    viewModel: CustomerAuthViewModel = viewModel()
 ) {
     val context = LocalContext.current
     val focusManager = LocalFocusManager.current
     val scope = rememberCoroutineScope()
+    val credentialManager = remember(context) { CredentialManager.create(context) }
+    val store = remember(context) { CustomerLocalBridgeStore.getInstance(context) }
+    val repository = remember(context) { CustomerPortalRepository(context) }
+
     val ispConfig by remember(context) {
-        CustomerLocalBridgeStore.getInstance(context).observeIspPublicConfig()
+        store.observeIspPublicConfig()
     }.collectAsStateWithLifecycle(initialValue = null)
 
-    var pppoeUsername by remember { mutableStateOf("") }
-    var pppoePassword by remember { mutableStateOf("") }
-    var passwordVisible by remember { mutableStateOf(false) }
-    var isLoading by remember { mutableStateOf(false) }
-    var authError by remember { mutableStateOf<String?>(null) }
+    val currentCloudUser by remember {
+        Firebase.auth.authStateFlow()
+    }.collectAsStateWithLifecycle(initialValue = Firebase.auth.currentUser)
 
-    val submitLogin: () -> Unit = {
+    val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+
+    val submitLogin: () -> Unit = submit@{
         focusManager.clearFocus(force = true)
-        authError = null
-        isLoading = true
+        if (!viewModel.validateInputs()) return@submit
+
+        val trimmedUser = uiState.username.trim()
+        val trimmedPass = uiState.password.trim()
+        viewModel.markVerifyingCredentials()
+
         scope.launch {
-            val result = CustomerPppoeAuthHelper.loginWithPppoe(
+            val localOrCustomResult = CustomerPppoeAuthHelper.loginWithPppoe(
                 context = context,
-                pppoeUsername = pppoeUsername,
-                pppoePassword = pppoePassword
+                pppoeUsername = trimmedUser,
+                pppoePassword = trimmedPass
             )
-            isLoading = false
-            result.fold(
+
+            val resolvedResult = if (localOrCustomResult.isSuccess) {
+                localOrCustomResult
+            } else {
+                val cloudUser = Firebase.auth.currentUser
+                if (cloudUser != null) {
+                    val cloudLink = repository.linkSubscriberWithPppoeCredentials(
+                        userId = cloudUser.uid,
+                        pppoeUsername = trimmedUser,
+                        pppoePassword = trimmedPass,
+                        existingProfile = null
+                    )
+                    cloudLink.map { synced ->
+                        val session = CustomerSession(
+                            subscriberKey = synced.subscriberKey,
+                            subscriberId = synced.subscriberId,
+                            isCloudCustomTokenSession = true
+                        )
+                        store.setActiveSession(session)
+                        session
+                    }
+                } else {
+                    localOrCustomResult
+                }
+            }
+
+            resolvedResult.fold(
                 onSuccess = { session ->
+                    viewModel.markSuccess(session)
                     onPppoeLoginSuccess(session)
                 },
                 onFailure = { err ->
-                    authError = err.message ?: "PPPoE login failed."
+                    viewModel.markError(err.message ?: "Login failed. Check your credentials.")
                 }
             )
         }
     }
+
+    val onGoogleSignInClick: () -> Unit = {
+        focusManager.clearFocus(force = true)
+        viewModel.markConnectingCloud()
+        CustomerAuthHelper.onGoogleSignInClicked(
+            context = context,
+            credentialManager = credentialManager,
+            scope = scope,
+            onAuthSuccess = {
+                viewModel.markCloudConnected()
+            },
+            onAuthError = { msg ->
+                viewModel.markError(msg)
+            },
+            onAuthCancelled = {
+                viewModel.clearTransientState()
+            }
+        )
+    }
+
+    val onSwitchAccountClick: () -> Unit = {
+        focusManager.clearFocus(force = true)
+        viewModel.clearTransientState()
+        CustomerAuthHelper.signOut(credentialManager, scope)
+    }
+
+    CustomerAuthContent(
+        uiState = uiState,
+        connectedEmail = currentCloudUser?.email,
+        isCloudConnected = currentCloudUser != null,
+        ispName = ispConfig?.ispName,
+        supportNotice = ispConfig?.supportNotice,
+        onUsernameChange = viewModel::onUsernameChange,
+        onClearUsername = viewModel::clearUsername,
+        onPasswordChange = viewModel::onPasswordChange,
+        onTogglePasswordVisibility = viewModel::togglePasswordVisibility,
+        onSubmit = submitLogin,
+        onGoogleSignInClick = onGoogleSignInClick,
+        onSwitchAccountClick = onSwitchAccountClick,
+        modifier = modifier
+    )
+}
+
+@Composable
+fun CustomerAuthContent(
+    uiState: CustomerAuthUiState,
+    connectedEmail: String?,
+    isCloudConnected: Boolean,
+    ispName: String?,
+    supportNotice: String?,
+    onUsernameChange: (String) -> Unit,
+    onClearUsername: () -> Unit,
+    onPasswordChange: (String) -> Unit,
+    onTogglePasswordVisibility: () -> Unit,
+    onSubmit: () -> Unit,
+    onGoogleSignInClick: () -> Unit,
+    onSwitchAccountClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val colorScheme = MaterialTheme.colorScheme
+    val passwordFocusRequester = remember { FocusRequester() }
+    val busy = uiState.isBusy
+
+    val fieldColors = OutlinedTextFieldDefaults.colors(
+        focusedBorderColor = colorScheme.secondary,
+        unfocusedBorderColor = colorScheme.outline,
+        errorBorderColor = colorScheme.error,
+        focusedLabelColor = colorScheme.secondary,
+        unfocusedLabelColor = colorScheme.onSurfaceVariant,
+        focusedLeadingIconColor = colorScheme.secondary,
+        unfocusedLeadingIconColor = colorScheme.onSurfaceVariant,
+        focusedTextColor = colorScheme.onSurface,
+        unfocusedTextColor = colorScheme.onSurface,
+        cursorColor = colorScheme.secondary
+    )
 
     Box(
         modifier = modifier
             .fillMaxSize()
             .background(
                 Brush.verticalGradient(
-                    colors = listOf(RocketNavyDeep, RocketNavy)
+                    colors = listOf(
+                        colorScheme.background,
+                        colorScheme.surface
+                    )
                 )
             )
+            .windowInsetsPadding(WindowInsets.safeDrawing)
+            .imePadding()
             .verticalScroll(rememberScrollState())
-            .padding(24.dp)
+            .padding(horizontal = 20.dp, vertical = 24.dp)
             .testTag("customer_auth_screen"),
         contentAlignment = Alignment.Center
     ) {
         Surface(
-            shape = RoundedCornerShape(24.dp),
-            color = RocketNavySurface,
-            tonalElevation = 6.dp,
+            shape = RoundedCornerShape(28.dp),
+            color = colorScheme.surface,
+            tonalElevation = 4.dp,
+            border = BorderStroke(1.dp, colorScheme.outline.copy(alpha = 0.85f)),
             modifier = Modifier
-                .widthIn(max = 460.dp)
+                .widthIn(max = 420.dp)
                 .fillMaxWidth()
-                .border(1.dp, RocketNavyElevated, RoundedCornerShape(24.dp))
         ) {
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                modifier = Modifier.padding(26.dp)
-            ) {
-                Image(
-                    painter = painterResource(id = R.drawable.img_rocket_logo),
-                    contentDescription = stringResource(R.string.cd_brand_logo),
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier
-                        .size(68.dp)
-                        .clip(RoundedCornerShape(18.dp))
-                )
-
-                Spacer(modifier = Modifier.height(14.dp))
-
-                Surface(
-                    color = RocketNavyElevated,
-                    shape = CircleShape
+            ProvideSafeTextToolbar {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    modifier = Modifier.padding(horizontal = 24.dp, vertical = 28.dp)
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.VerifiedUser,
-                            contentDescription = null,
-                            tint = RocketCyan,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = ispConfig?.ispName?.takeIf { it.isNotBlank() }
-                                ?: stringResource(R.string.customer_portal_badge),
-                            style = MaterialTheme.typography.labelMedium,
-                            color = RocketCyan
-                        )
+                    Image(
+                        painter = painterResource(id = R.drawable.img_rocket_logo),
+                        contentDescription = stringResource(R.string.cd_brand_logo),
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .size(56.dp)
+                            .clip(RoundedCornerShape(16.dp))
+                    )
+
+                    if (!ispName.isNullOrBlank()) {
+                        Spacer(modifier = Modifier.height(12.dp))
+                        Surface(
+                            color = colorScheme.primaryContainer,
+                            shape = CircleShape
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.VerifiedUser,
+                                    contentDescription = null,
+                                    tint = colorScheme.secondary,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = ispName,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = colorScheme.secondary
+                                )
+                            }
+                        }
                     }
-                }
 
-                Spacer(modifier = Modifier.height(14.dp))
+                    Spacer(modifier = Modifier.height(16.dp))
 
-                Text(
-                    text = stringResource(R.string.customer_auth_title),
-                    style = MaterialTheme.typography.headlineSmall,
-                    color = PureWhite,
-                    fontWeight = FontWeight.Bold,
-                    textAlign = TextAlign.Center
-                )
+                    Text(
+                        text = stringResource(R.string.customer_auth_title),
+                        style = MaterialTheme.typography.headlineSmall,
+                        color = colorScheme.onSurface,
+                        fontWeight = FontWeight.Bold,
+                        textAlign = TextAlign.Center
+                    )
 
-                Spacer(modifier = Modifier.height(8.dp))
+                    Spacer(modifier = Modifier.height(6.dp))
 
-                Text(
-                    text = stringResource(R.string.customer_auth_subtitle),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = LightTextSecondary,
-                    textAlign = TextAlign.Center
-                )
+                    Text(
+                        text = stringResource(R.string.customer_auth_subtitle),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center
+                    )
 
-                if (!ispConfig?.supportNotice.isNullOrBlank()) {
-                    Spacer(modifier = Modifier.height(12.dp))
-                    Surface(
-                        color = RocketBlue.copy(alpha = 0.16f),
-                        shape = RoundedCornerShape(12.dp),
+                    if (!supportNotice.isNullOrBlank()) {
+                        Spacer(modifier = Modifier.height(14.dp))
+                        Surface(
+                            color = colorScheme.primary.copy(alpha = 0.14f),
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, colorScheme.secondary.copy(alpha = 0.35f)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Info,
+                                    contentDescription = null,
+                                    tint = colorScheme.secondary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = supportNotice,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colorScheme.onSurface
+                                )
+                            }
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(24.dp))
+
+                    OutlinedTextField(
+                        value = uiState.username,
+                        onValueChange = onUsernameChange,
+                        label = { Text(stringResource(R.string.label_id_ip_pppoe_short)) },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Rounded.Person,
+                                contentDescription = null
+                            )
+                        },
+                        trailingIcon = if (uiState.username.isNotEmpty() && !busy) {
+                            {
+                                IconButton(
+                                    onClick = onClearUsername,
+                                    modifier = Modifier
+                                        .size(48.dp)
+                                        .testTag("customer_pppoe_username_clear")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Clear,
+                                        contentDescription = stringResource(R.string.cd_clear_username),
+                                        tint = colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        } else {
+                            null
+                        },
+                        isError = uiState.usernameError != null,
+                        supportingText = uiState.usernameError?.let {
+                            {
+                                Text(
+                                    text = stringResource(R.string.login_error_username_required),
+                                    modifier = Modifier.testTag("login_username_error")
+                                )
+                            }
+                        },
+                        enabled = !busy,
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Text,
+                            imeAction = ImeAction.Next
+                        ),
+                        keyboardActions = KeyboardActions(
+                            onNext = { passwordFocusRequester.requestFocus() }
+                        ),
+                        shape = RoundedCornerShape(14.dp),
+                        colors = fieldColors,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .border(1.dp, RocketCyan.copy(alpha = 0.4f), RoundedCornerShape(12.dp))
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
-                        ) {
+                            .testTag("customer_pppoe_username_input")
+                    )
+
+                    Spacer(modifier = Modifier.height(10.dp))
+
+                    OutlinedTextField(
+                        value = uiState.password,
+                        onValueChange = onPasswordChange,
+                        label = { Text(stringResource(R.string.customer_pppoe_password_label)) },
+                        leadingIcon = {
                             Icon(
-                                imageVector = Icons.Rounded.Info,
+                                imageVector = Icons.Rounded.Lock,
+                                contentDescription = null
+                            )
+                        },
+                        trailingIcon = {
+                            IconButton(
+                                onClick = onTogglePasswordVisibility,
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .testTag("customer_pppoe_password_toggle")
+                            ) {
+                                Icon(
+                                    imageVector = if (uiState.passwordVisible) {
+                                        Icons.Rounded.VisibilityOff
+                                    } else {
+                                        Icons.Rounded.Visibility
+                                    },
+                                    contentDescription = stringResource(
+                                        if (uiState.passwordVisible) {
+                                            R.string.cd_hide_password
+                                        } else {
+                                            R.string.cd_show_password
+                                        }
+                                    ),
+                                    tint = colorScheme.onSurfaceVariant
+                                )
+                            }
+                        },
+                        isError = uiState.passwordError != null,
+                        supportingText = uiState.passwordError?.let {
+                            {
+                                Text(
+                                    text = stringResource(R.string.login_error_password_required),
+                                    modifier = Modifier.testTag("login_password_error")
+                                )
+                            }
+                        },
+                        enabled = !busy,
+                        singleLine = true,
+                        visualTransformation = if (uiState.passwordVisible) {
+                            VisualTransformation.None
+                        } else {
+                            PasswordVisualTransformation()
+                        },
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Password,
+                            imeAction = ImeAction.Done
+                        ),
+                        keyboardActions = KeyboardActions(
+                            onDone = { if (!busy) onSubmit() }
+                        ),
+                        shape = RoundedCornerShape(14.dp),
+                        colors = fieldColors,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .focusRequester(passwordFocusRequester)
+                            .testTag("customer_pppoe_password_input")
+                    )
+
+                    AnimatedVisibility(
+                        visible = uiState.authError != null,
+                        enter = fadeIn() + expandVertically(),
+                        exit = fadeOut() + shrinkVertically()
+                    ) {
+                        Column {
+                            Spacer(modifier = Modifier.height(12.dp))
+                            Surface(
+                                color = colorScheme.errorContainer.copy(alpha = 0.55f),
+                                shape = RoundedCornerShape(12.dp),
+                                border = BorderStroke(1.dp, colorScheme.error.copy(alpha = 0.6f)),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("login_error_banner")
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.ErrorOutline,
+                                        contentDescription = null,
+                                        tint = colorScheme.error,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text(
+                                        text = uiState.authError.orEmpty(),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = colorScheme.onErrorContainer
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(20.dp))
+
+                    Button(
+                        onClick = onSubmit,
+                        enabled = !busy,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = colorScheme.primary,
+                            contentColor = colorScheme.onPrimary
+                        ),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(52.dp)
+                            .testTag("customer_pppoe_login_button")
+                    ) {
+                        if (busy) {
+                            CircularProgressIndicator(
+                                color = colorScheme.onPrimary,
+                                strokeWidth = 2.dp,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Text(
+                                text = if (uiState.submissionState is AuthSubmissionState.ConnectingCloud) {
+                                    stringResource(R.string.login_connecting_cloud)
+                                } else {
+                                    stringResource(R.string.login_verifying_credentials)
+                                },
+                                style = MaterialTheme.typography.labelLarge
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Rounded.Login,
                                 contentDescription = null,
-                                tint = RocketCyan,
-                                modifier = Modifier.size(16.dp)
+                                modifier = Modifier.size(20.dp)
                             )
                             Spacer(modifier = Modifier.width(8.dp))
                             Text(
-                                text = ispConfig?.supportNotice.orEmpty(),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = PureWhite
+                                text = stringResource(R.string.customer_signin_pppoe),
+                                style = MaterialTheme.typography.labelLarge
                             )
                         }
                     }
-                }
 
-                Spacer(modifier = Modifier.height(14.dp))
+                    Spacer(modifier = Modifier.height(18.dp))
 
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    MfsGateway.entries.forEach { gateway ->
-                        Surface(
-                            color = gateway.accentSurface,
-                            shape = CircleShape,
-                            modifier = Modifier.border(
-                                1.dp,
-                                gateway.brandColor.copy(alpha = 0.65f),
-                                CircleShape
-                            )
-                        ) {
-                            Text(
-                                text = gateway.displayName,
-                                style = MaterialTheme.typography.labelMedium,
-                                color = PureWhite,
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
-                            )
-                        }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        HorizontalDivider(
+                            color = colorScheme.outline,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Text(
+                            text = stringResource(R.string.login_or_divider),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 12.dp)
+                        )
+                        HorizontalDivider(
+                            color = colorScheme.outline,
+                            modifier = Modifier.weight(1f)
+                        )
                     }
-                }
 
-                Spacer(modifier = Modifier.height(18.dp))
+                    Spacer(modifier = Modifier.height(16.dp))
 
-                OutlinedTextField(
-                    value = pppoeUsername,
-                    onValueChange = {
-                        pppoeUsername = it
-                        authError = null
-                    },
-                    label = { Text(stringResource(R.string.label_id_ip_pppoe_short)) },
-                    leadingIcon = {
-                        Icon(
-                            imageVector = Icons.Rounded.Person,
-                            contentDescription = null,
-                            tint = RocketCyan
-                        )
-                    },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = RocketCyan,
-                        unfocusedBorderColor = RocketNavyElevated,
-                        focusedLabelColor = RocketCyan,
-                        unfocusedLabelColor = LightTextSecondary,
-                        focusedTextColor = PureWhite,
-                        unfocusedTextColor = PureWhite,
-                        cursorColor = RocketCyan
-                    ),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("customer_pppoe_username_input")
-                )
-
-                Spacer(modifier = Modifier.height(10.dp))
-
-                OutlinedTextField(
-                    value = pppoePassword,
-                    onValueChange = {
-                        pppoePassword = it
-                        authError = null
-                    },
-                    label = { Text(stringResource(R.string.customer_pppoe_password_label)) },
-                    leadingIcon = {
-                        Icon(
-                            imageVector = Icons.Rounded.Lock,
-                            contentDescription = null,
-                            tint = RocketCyan
-                        )
-                    },
-                    trailingIcon = {
-                        IconButton(
-                            onClick = { passwordVisible = !passwordVisible },
+                    if (!isCloudConnected) {
+                        OutlinedButton(
+                            onClick = onGoogleSignInClick,
+                            enabled = !busy,
+                            shape = RoundedCornerShape(14.dp),
+                            border = BorderStroke(1.dp, colorScheme.outline),
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                contentColor = colorScheme.onSurface
+                            ),
                             modifier = Modifier
-                                .size(48.dp)
-                                .testTag("customer_pppoe_password_toggle")
+                                .fillMaxWidth()
+                                .height(50.dp)
+                                .testTag("google_signin_button")
                         ) {
                             Icon(
-                                imageVector = if (passwordVisible) {
-                                    Icons.Rounded.VisibilityOff
-                                } else {
-                                    Icons.Rounded.Visibility
-                                },
-                                contentDescription = stringResource(
-                                    if (passwordVisible) R.string.cd_hide_password else R.string.cd_show_password
-                                ),
-                                tint = LightTextSecondary
+                                imageVector = Icons.Rounded.AccountCircle,
+                                contentDescription = null,
+                                tint = colorScheme.secondary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = stringResource(R.string.customer_signin_google),
+                                style = MaterialTheme.typography.labelLarge
                             )
                         }
-                    },
-                    singleLine = true,
-                    visualTransformation = if (passwordVisible) {
-                        VisualTransformation.None
                     } else {
-                        PasswordVisualTransformation()
-                    },
-                    keyboardOptions = KeyboardOptions(
-                        keyboardType = KeyboardType.Password,
-                        imeAction = ImeAction.Done
-                    ),
-                    keyboardActions = KeyboardActions(
-                        onDone = {
-                            if (!isLoading) submitLogin()
+                        Surface(
+                            color = colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("firebase_auth_status_row")
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.padding(start = 12.dp, end = 6.dp, top = 4.dp, bottom = 4.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.VerifiedUser,
+                                    contentDescription = null,
+                                    tint = StatusSuccess,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Text(
+                                    text = stringResource(
+                                        R.string.login_cloud_connected,
+                                        connectedEmail?.takeIf { it.isNotBlank() }
+                                            ?: stringResource(R.string.login_cloud_connected_fallback)
+                                    ),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                TextButton(
+                                    onClick = onSwitchAccountClick,
+                                    enabled = !busy,
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                                    modifier = Modifier
+                                        .widthIn(min = 64.dp)
+                                        .height(48.dp)
+                                        .testTag("google_switch_account_button")
+                                ) {
+                                    Text(
+                                        text = stringResource(R.string.login_switch_account),
+                                        color = colorScheme.secondary,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                }
+                            }
                         }
-                    ),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = RocketCyan,
-                        unfocusedBorderColor = RocketNavyElevated,
-                        focusedLabelColor = RocketCyan,
-                        unfocusedLabelColor = LightTextSecondary,
-                        focusedTextColor = PureWhite,
-                        unfocusedTextColor = PureWhite,
-                        cursorColor = RocketCyan
-                    ),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("customer_pppoe_password_input")
-                )
-
-                if (authError != null) {
-                    Spacer(modifier = Modifier.height(14.dp))
-                    Surface(
-                        color = StatusError.copy(alpha = 0.16f),
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .border(1.dp, StatusError.copy(alpha = 0.5f), RoundedCornerShape(12.dp))
-                    ) {
-                        Text(
-                            text = authError.orEmpty(),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = PureWhite,
-                            textAlign = TextAlign.Center,
-                            modifier = Modifier.padding(12.dp)
-                        )
-                    }
-                }
-
-                Spacer(modifier = Modifier.height(18.dp))
-
-                Button(
-                    onClick = submitLogin,
-                    enabled = !isLoading,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = RocketBlue,
-                        contentColor = PureWhite
-                    ),
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(52.dp)
-                        .testTag("customer_pppoe_login_button")
-                ) {
-                    if (isLoading) {
-                        CircularProgressIndicator(
-                            color = PureWhite,
-                            strokeWidth = 2.dp,
-                            modifier = Modifier.size(22.dp)
-                        )
-                    } else {
-                        Icon(
-                            imageVector = Icons.Rounded.Router,
-                            contentDescription = null,
-                            modifier = Modifier.size(20.dp)
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            text = stringResource(R.string.customer_signin_pppoe),
-                            style = MaterialTheme.typography.labelLarge
-                        )
                     }
                 }
             }

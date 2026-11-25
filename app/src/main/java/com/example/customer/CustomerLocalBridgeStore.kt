@@ -32,6 +32,8 @@ class CustomerLocalBridgeStore(private val storageFile: File) {
 
     fun observeIspPublicConfig(): Flow<IspPublicConfig?> = state.map { it.ispConfig }
 
+    fun getIspPublicConfigSnapshot(): IspPublicConfig? = state.value.ispConfig
+
     fun observeLocalSubscribers(): Flow<List<SyncedSubscriber>> = state.map { snap ->
         snap.subscribers.values.sortedByDescending { it.updatedAt ?: Timestamp(0, 0) }
     }
@@ -113,10 +115,44 @@ class CustomerLocalBridgeStore(private val storageFile: File) {
             updateAndPersist { cur ->
                 val merged = cur.subscribers.toMutableMap()
                 list.forEach { sub ->
-                    if (sub.subscriberKey.isNotBlank()) {
+                    if (sub.subscriberKey.isNotBlank() &&
+                        !MainPanelDomBridge.isJunkSubscriberIdentifier(sub.subscriberKey) &&
+                        !MainPanelDomBridge.isJunkSubscriberIdentifier(sub.subscriberId)
+                    ) {
                         val existing = merged[sub.subscriberKey]
                         val resolvedToken = sub.claimToken.ifBlank { existing?.claimToken.orEmpty() }
-                        merged[sub.subscriberKey] = sub.copy(claimToken = resolvedToken)
+                        val resolved = if (!sub.hasMonitoringSnapshot && existing?.hasMonitoringSnapshot == true) {
+                            sub.copy(
+                                claimToken = resolvedToken,
+                                rawPanelStatus = sub.rawPanelStatus.ifBlank { existing.rawPanelStatus },
+                                zoneArea = sub.zoneArea.ifBlank { existing.zoneArea },
+                                subZoneBox = sub.subZoneBox.ifBlank { existing.subZoneBox },
+                                connectionType = sub.connectionType.ifBlank { existing.connectionType },
+                                ipAddress = sub.ipAddress.ifBlank { existing.ipAddress },
+                                macAddress = sub.macAddress.ifBlank { existing.macAddress },
+                                activeOnline = existing.activeOnline,
+                                hasMonitoringSnapshot = true,
+                                liveIp = sub.liveIp.ifBlank { existing.liveIp },
+                                uptime = sub.uptime.ifBlank { existing.uptime },
+                                callerIdMac = sub.callerIdMac.ifBlank { existing.callerIdMac },
+                                rxRate = sub.rxRate.ifBlank { existing.rxRate },
+                                txRate = sub.txRate.ifBlank { existing.txRate },
+                                rxTotal = sub.rxTotal.ifBlank { existing.rxTotal },
+                                txTotal = sub.txTotal.ifBlank { existing.txTotal },
+                                nasInterface = sub.nasInterface.ifBlank { existing.nasInterface }
+                            )
+                        } else {
+                            sub.copy(
+                                claimToken = resolvedToken,
+                                rawPanelStatus = sub.rawPanelStatus.ifBlank { existing?.rawPanelStatus.orEmpty() },
+                                zoneArea = sub.zoneArea.ifBlank { existing?.zoneArea.orEmpty() },
+                                subZoneBox = sub.subZoneBox.ifBlank { existing?.subZoneBox.orEmpty() },
+                                connectionType = sub.connectionType.ifBlank { existing?.connectionType.orEmpty() },
+                                ipAddress = sub.ipAddress.ifBlank { existing?.ipAddress.orEmpty() },
+                                macAddress = sub.macAddress.ifBlank { existing?.macAddress.orEmpty() }
+                            )
+                        }
+                        merged[sub.subscriberKey] = resolved
                     }
                 }
                 cur.copy(subscribers = merged)
@@ -176,11 +212,27 @@ class CustomerLocalBridgeStore(private val storageFile: File) {
                 .toMutableMap()
             val updatedProfiles = cur.profiles.toMutableMap()
             var newCount = 0
+            var prunedCount = 0
 
-            snapshot.subscribers.forEach { row ->
-                if (MainPanelDomBridge.isJunkSubscriberIdentifier(row.subscriberId)) return@forEach
+            val validRows = snapshot.subscribers.filter { row ->
+                !MainPanelDomBridge.isJunkSubscriberIdentifier(row.subscriberId) &&
+                    MainPanelDomBridge.normalizeSubscriberKey(row.subscriberId).length >= 2
+            }
+
+            if (snapshot.isAuthoritativeClientList && validRows.isNotEmpty()) {
+                val authoritativeKeys = validRows
+                    .map { MainPanelDomBridge.normalizeSubscriberKey(it.subscriberId) }
+                    .toSet()
+                val staleKeys = updatedSubs.keys.filter { it !in authoritativeKeys }
+                prunedCount = staleKeys.size
+                staleKeys.forEach { staleKey ->
+                    updatedSubs.remove(staleKey)
+                    updatedProfiles.remove("pppoe_$staleKey")
+                }
+            }
+
+            validRows.forEach { row ->
                 val key = MainPanelDomBridge.normalizeSubscriberKey(row.subscriberId)
-                if (key.length < 2) return@forEach
                 val existing = updatedSubs[key]
                 if (existing == null) newCount++
 
@@ -204,6 +256,22 @@ class CustomerLocalBridgeStore(private val storageFile: File) {
                     claimToken = resolvedClaimToken,
                     linkedUserId = existing?.linkedUserId.orEmpty(),
                     syncedByAdminUid = existing?.syncedByAdminUid ?: "auto_panel_sync",
+                    rawPanelStatus = row.rawPanelStatus.ifBlank { existing?.rawPanelStatus.orEmpty() },
+                    zoneArea = row.zoneArea.ifBlank { existing?.zoneArea.orEmpty() },
+                    subZoneBox = row.subZoneBox.ifBlank { existing?.subZoneBox.orEmpty() },
+                    connectionType = row.connectionType.ifBlank { existing?.connectionType.orEmpty() },
+                    ipAddress = row.ipAddress.ifBlank { existing?.ipAddress.orEmpty() },
+                    macAddress = row.macAddress.ifBlank { existing?.macAddress.orEmpty() },
+                    activeOnline = existing?.activeOnline ?: false,
+                    hasMonitoringSnapshot = existing?.hasMonitoringSnapshot ?: false,
+                    liveIp = existing?.liveIp.orEmpty(),
+                    uptime = existing?.uptime.orEmpty(),
+                    callerIdMac = existing?.callerIdMac.orEmpty(),
+                    rxRate = existing?.rxRate.orEmpty(),
+                    txRate = existing?.txRate.orEmpty(),
+                    rxTotal = existing?.rxTotal.orEmpty(),
+                    txTotal = existing?.txTotal.orEmpty(),
+                    nasInterface = existing?.nasInterface.orEmpty(),
                     createdAt = existing?.createdAt ?: now,
                     updatedAt = now
                 )
@@ -220,6 +288,7 @@ class CustomerLocalBridgeStore(private val storageFile: File) {
                         packageName = mergedSub.packageName,
                         monthlyFeeBdt = mergedSub.monthlyFeeBdt,
                         dueAmountBdt = mergedSub.dueAmountBdt,
+                        billingCycle = mergedSub.billingCycle,
                         connectionStatus = mergedSub.connectionStatus,
                         bkashMerchantNumber = nextBkash.ifBlank { existingProfile.bkashMerchantNumber },
                         nagadMerchantNumber = nextNagad.ifBlank { existingProfile.nagadMerchantNumber },
@@ -229,7 +298,91 @@ class CustomerLocalBridgeStore(private val storageFile: File) {
                 }
             }
 
-            if (updatedConfig != null && snapshot.subscribers.isEmpty()) {
+            var activeMonitoringCount = 0
+            if (snapshot.hasActiveMonitoringSnapshot) {
+                val monitoringByKey = snapshot.activeMonitoringEntries
+                    .filter { entry ->
+                        !MainPanelDomBridge.isJunkSubscriberIdentifier(entry.subscriberId) &&
+                            MainPanelDomBridge.normalizeSubscriberKey(entry.subscriberId).length >= 2
+                    }
+                    .associateBy { MainPanelDomBridge.normalizeSubscriberKey(it.subscriberId) }
+                activeMonitoringCount = monitoringByKey.size
+
+                updatedSubs.keys.toList().forEach { subKey ->
+                    val sub = updatedSubs[subKey] ?: return@forEach
+                    val entry = monitoringByKey[subKey]
+                    if (entry != null) {
+                        updatedSubs[subKey] = sub.copy(
+                            customerName = sub.customerName.ifBlank { entry.customerName.ifBlank { sub.subscriberId } },
+                            packageName = if (sub.packageName.isBlank() || sub.packageName == "Rocket Fiber Broadband") {
+                                entry.packageName.ifBlank { sub.packageName }
+                            } else sub.packageName,
+                            ipAddress = sub.ipAddress.ifBlank { entry.liveIp },
+                            macAddress = sub.macAddress.ifBlank { entry.callerIdMac },
+                            activeOnline = true,
+                            hasMonitoringSnapshot = true,
+                            liveIp = entry.liveIp,
+                            uptime = entry.uptime,
+                            callerIdMac = entry.callerIdMac,
+                            rxRate = entry.rxRate,
+                            txRate = entry.txRate,
+                            rxTotal = entry.rxTotal,
+                            txTotal = entry.txTotal,
+                            nasInterface = entry.nasInterface,
+                            updatedAt = now
+                        )
+                    } else {
+                        updatedSubs[subKey] = sub.copy(
+                            activeOnline = false,
+                            hasMonitoringSnapshot = true,
+                            liveIp = "",
+                            uptime = "",
+                            callerIdMac = "",
+                            rxRate = "",
+                            txRate = "",
+                            rxTotal = "",
+                            txTotal = "",
+                            nasInterface = ""
+                        )
+                    }
+                }
+
+                if (updatedSubs.isEmpty() && !snapshot.isAuthoritativeClientList) {
+                    monitoringByKey.forEach { (subKey, entry) ->
+                        val claimToken = if (trimmedFallback.length in 4..64) {
+                            MainPanelDomBridge.computeClaimToken(subKey, trimmedFallback)
+                        } else ""
+                        newCount++
+                        updatedSubs[subKey] = SyncedSubscriber(
+                            subscriberKey = subKey,
+                            subscriberId = entry.subscriberId,
+                            customerName = entry.customerName.ifBlank { entry.subscriberId },
+                            packageName = entry.packageName.ifBlank { "Rocket Fiber Broadband" },
+                            billingCycle = "Monthly • Due 10th",
+                            connectionStatus = ConnectionStatus.ACTIVE.name,
+                            claimToken = claimToken,
+                            syncedByAdminUid = "auto_panel_sync",
+                            rawPanelStatus = "Active",
+                            ipAddress = entry.liveIp,
+                            macAddress = entry.callerIdMac,
+                            activeOnline = true,
+                            hasMonitoringSnapshot = true,
+                            liveIp = entry.liveIp,
+                            uptime = entry.uptime,
+                            callerIdMac = entry.callerIdMac,
+                            rxRate = entry.rxRate,
+                            txRate = entry.txRate,
+                            rxTotal = entry.rxTotal,
+                            txTotal = entry.txTotal,
+                            nasInterface = entry.nasInterface,
+                            createdAt = now,
+                            updatedAt = now
+                        )
+                    }
+                }
+            }
+
+            if (updatedConfig != null && validRows.isEmpty()) {
                 updatedProfiles.keys.toList().forEach { uid ->
                     val p = updatedProfiles[uid] ?: return@forEach
                     updatedProfiles[uid] = p.copy(
@@ -251,8 +404,10 @@ class CustomerLocalBridgeStore(private val storageFile: File) {
 
             val needingPassword = updatedSubs.values.count { it.claimToken.isBlank() }
             AutoSyncApplyResult(
-                totalSubscribersSynced = snapshot.subscribers.size,
+                totalSubscribersSynced = validRows.size,
                 newSubscribersAdded = newCount,
+                prunedSubscribersCount = prunedCount,
+                activeMonitoringCount = activeMonitoringCount,
                 walletsUpdated = walletsChanged,
                 subscribersNeedingPasswordCount = needingPassword
             )
@@ -328,6 +483,22 @@ class CustomerLocalBridgeStore(private val storageFile: File) {
                 claimToken = claimToken,
                 linkedUserId = existing?.linkedUserId.orEmpty(),
                 syncedByAdminUid = existing?.syncedByAdminUid ?: "admin_dashboard",
+                rawPanelStatus = if (connectionStatus == ConnectionStatus.SUSPENDED) "Inactive" else existing?.rawPanelStatus.orEmpty(),
+                zoneArea = existing?.zoneArea.orEmpty(),
+                subZoneBox = existing?.subZoneBox.orEmpty(),
+                connectionType = existing?.connectionType.orEmpty(),
+                ipAddress = existing?.ipAddress.orEmpty(),
+                macAddress = existing?.macAddress.orEmpty(),
+                activeOnline = existing?.activeOnline ?: false,
+                hasMonitoringSnapshot = existing?.hasMonitoringSnapshot ?: false,
+                liveIp = existing?.liveIp.orEmpty(),
+                uptime = existing?.uptime.orEmpty(),
+                callerIdMac = existing?.callerIdMac.orEmpty(),
+                rxRate = existing?.rxRate.orEmpty(),
+                txRate = existing?.txRate.orEmpty(),
+                rxTotal = existing?.rxTotal.orEmpty(),
+                txTotal = existing?.txTotal.orEmpty(),
+                nasInterface = existing?.nasInterface.orEmpty(),
                 createdAt = existing?.createdAt ?: now,
                 updatedAt = now
             )
@@ -375,6 +546,9 @@ class CustomerLocalBridgeStore(private val storageFile: File) {
                 dueAmountBdt = 0L,
                 billingCycle = refreshedCycle,
                 connectionStatus = ConnectionStatus.ACTIVE.name,
+                rawPanelStatus = if (existing.rawPanelStatus.contains("inactive", ignoreCase = true) ||
+                    existing.rawPanelStatus.contains("suspend", ignoreCase = true)
+                ) "Active" else existing.rawPanelStatus,
                 updatedAt = now
             )
             val userKey = "pppoe_$cleanKey"
@@ -411,6 +585,12 @@ class CustomerLocalBridgeStore(private val storageFile: File) {
             val existing = cur.subscribers[cleanKey] ?: return@withLock null
             val updatedSub = existing.copy(
                 connectionStatus = newStatus.name,
+                rawPanelStatus = when (newStatus) {
+                    ConnectionStatus.SUSPENDED -> "Inactive"
+                    ConnectionStatus.ACTIVE -> "Active"
+                    ConnectionStatus.DUE -> existing.rawPanelStatus.ifBlank { "Active" }
+                },
+                activeOnline = if (newStatus == ConnectionStatus.SUSPENDED) false else existing.activeOnline,
                 updatedAt = now
             )
             val userKey = "pppoe_$cleanKey"
@@ -428,6 +608,44 @@ class CustomerLocalBridgeStore(private val storageFile: File) {
                     subscribers = it.subscribers + (cleanKey to updatedSub),
                     profiles = updatedProfiles
                 )
+            }
+            updatedSub
+        }
+    }
+
+    suspend fun pruneSubscribersNotIn(authoritativeKeys: Set<String>): Int {
+        if (authoritativeKeys.isEmpty()) return 0
+        return mutex.withLock {
+            var pruned = 0
+            updateAndPersist { cur ->
+                val stale = cur.subscribers.keys.filter { it !in authoritativeKeys }
+                if (stale.isEmpty()) return@updateAndPersist cur
+                pruned = stale.size
+                val remainingSubs = cur.subscribers.toMutableMap().apply {
+                    stale.forEach { remove(it) }
+                }
+                val remainingProfiles = cur.profiles.toMutableMap().apply {
+                    stale.forEach { remove("pppoe_$it") }
+                }
+                cur.copy(subscribers = remainingSubs, profiles = remainingProfiles)
+            }
+            pruned
+        }
+    }
+
+    suspend fun clearLocalSubscriberLink(subscriberKey: String): SyncedSubscriber? {
+        val cleanKey = MainPanelDomBridge.normalizeSubscriberKey(subscriberKey)
+        if (cleanKey.length < 2) return null
+        return mutex.withLock {
+            val now = nowTimestamp()
+            val cur = state.value
+            val existing = cur.subscribers[cleanKey] ?: return@withLock null
+            val updatedSub = existing.copy(
+                linkedUserId = "",
+                updatedAt = now
+            )
+            updateAndPersist {
+                it.copy(subscribers = it.subscribers + (cleanKey to updatedSub))
             }
             updatedSub
         }
@@ -853,6 +1071,22 @@ class CustomerLocalBridgeStore(private val storageFile: File) {
                         claimToken = o.optString("claimToken"),
                         linkedUserId = o.optString("linkedUserId"),
                         syncedByAdminUid = o.optString("syncedByAdminUid"),
+                        rawPanelStatus = o.optString("rawPanelStatus"),
+                        zoneArea = o.optString("zoneArea"),
+                        subZoneBox = o.optString("subZoneBox"),
+                        connectionType = o.optString("connectionType"),
+                        ipAddress = o.optString("ipAddress"),
+                        macAddress = o.optString("macAddress"),
+                        activeOnline = o.optBoolean("activeOnline", false),
+                        hasMonitoringSnapshot = o.optBoolean("hasMonitoringSnapshot", false),
+                        liveIp = o.optString("liveIp"),
+                        uptime = o.optString("uptime"),
+                        callerIdMac = o.optString("callerIdMac"),
+                        rxRate = o.optString("rxRate"),
+                        txRate = o.optString("txRate"),
+                        rxTotal = o.optString("rxTotal"),
+                        txTotal = o.optString("txTotal"),
+                        nasInterface = o.optString("nasInterface"),
                         createdAt = millisToTimestamp(o.optLong("createdAtMillis", 0L)),
                         updatedAt = millisToTimestamp(o.optLong("updatedAtMillis", 0L))
                     )
@@ -981,6 +1215,22 @@ class CustomerLocalBridgeStore(private val storageFile: File) {
                         .put("claimToken", s.claimToken)
                         .put("linkedUserId", s.linkedUserId)
                         .put("syncedByAdminUid", s.syncedByAdminUid)
+                        .put("rawPanelStatus", s.rawPanelStatus)
+                        .put("zoneArea", s.zoneArea)
+                        .put("subZoneBox", s.subZoneBox)
+                        .put("connectionType", s.connectionType)
+                        .put("ipAddress", s.ipAddress)
+                        .put("macAddress", s.macAddress)
+                        .put("activeOnline", s.activeOnline)
+                        .put("hasMonitoringSnapshot", s.hasMonitoringSnapshot)
+                        .put("liveIp", s.liveIp)
+                        .put("uptime", s.uptime)
+                        .put("callerIdMac", s.callerIdMac)
+                        .put("rxRate", s.rxRate)
+                        .put("txRate", s.txRate)
+                        .put("rxTotal", s.rxTotal)
+                        .put("txTotal", s.txTotal)
+                        .put("nasInterface", s.nasInterface)
                         .put("createdAtMillis", timestampToMillis(s.createdAt))
                         .put("updatedAtMillis", timestampToMillis(s.updatedAt))
                 )

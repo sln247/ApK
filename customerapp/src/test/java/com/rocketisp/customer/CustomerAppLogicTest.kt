@@ -59,6 +59,14 @@ class CustomerAppLogicTest {
         assertEquals(64, token1.length)
         assertEquals(token1, token2)
         assertNotEquals(token1, wrongToken)
+
+        // Exact single-colon separator parity with MainPanelDomBridge & firestore.rules
+        val sl110Key = PppoeClaimUtils.normalizeSubscriberKey("SL@110")
+        assertEquals("sl_110", sl110Key)
+        val expectedDigest = java.security.MessageDigest.getInstance("SHA-256")
+            .digest("sl_110:1133".toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
+        assertEquals(expectedDigest, PppoeClaimUtils.computeClaimToken("SL@110", "1133"))
     }
 
     @Test
@@ -87,7 +95,7 @@ class CustomerAppLogicTest {
             monthlyFeeBdt = 800L,
             dueAmountBdt = 800L,
             connectionStatus = ConnectionStatus.DUE.name,
-            updatedAt = Timestamp(1000L, 0)
+            updatedAt = Timestamp(5000L, 0) // Newer local customer contact edit timestamp
         )
         val syncedAfterAdminVerify = SyncedSubscriber(
             subscriberKey = "rafiqul_net",

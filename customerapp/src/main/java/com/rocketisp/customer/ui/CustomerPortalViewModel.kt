@@ -391,18 +391,15 @@ class CustomerPortalViewModel(
                 )
             }
 
-            val adminUpdateIsNewer =
-                (synced.updatedAt?.seconds ?: 0L) >= (base.updatedAt?.seconds ?: 0L)
-
             return base.copy(
                 customerName = synced.customerName.ifBlank { base.customerName },
                 subscriberId = synced.subscriberId.ifBlank { base.subscriberId },
                 phoneNumber = synced.phoneNumber.ifBlank { base.phoneNumber },
                 packageName = synced.packageName.ifBlank { base.packageName },
                 monthlyFeeBdt = synced.monthlyFeeBdt,
-                dueAmountBdt = if (adminUpdateIsNewer) synced.dueAmountBdt else base.dueAmountBdt,
+                dueAmountBdt = synced.dueAmountBdt,
                 billingCycle = synced.billingCycle.ifBlank { base.billingCycle },
-                connectionStatus = if (adminUpdateIsNewer) synced.connectionStatus else base.connectionStatus,
+                connectionStatus = synced.connectionStatus.ifBlank { base.connectionStatus },
                 bkashMerchantNumber = bkash,
                 nagadMerchantNumber = nagad,
                 rocketMerchantNumber = rocket

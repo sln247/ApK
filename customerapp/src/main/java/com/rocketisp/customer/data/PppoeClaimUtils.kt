@@ -18,7 +18,7 @@ object PppoeClaimUtils {
         val key = normalizeSubscriberKey(subscriberIdOrKey)
         val pass = pppoePassword.trim()
         val digest = MessageDigest.getInstance("SHA-256")
-            .digest("$key::$pass".toByteArray(Charsets.UTF_8))
+            .digest("$key:$pass".toByteArray(Charsets.UTF_8))
         return digest.joinToString("") { "%02x".format(it) }
     }
 }

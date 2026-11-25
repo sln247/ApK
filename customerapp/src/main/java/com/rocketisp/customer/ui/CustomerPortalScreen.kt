@@ -359,6 +359,7 @@ fun CustomerPortalScreen(
         SubmitPaymentDialog(
             initialGateway = selectedGateway,
             profile = currentProfile,
+            fallbackSubscriberId = userDisplayName,
             ispConfig = ispConfig,
             isBusy = isBusy,
             onCopyMerchantNumber = { label, number ->
@@ -405,6 +406,7 @@ fun CustomerPortalScreen(
     if (showComplaintDialog) {
         SubmitComplaintDialog(
             profile = currentProfile,
+            fallbackSubscriberId = userDisplayName,
             isBusy = isBusy,
             initialCategory = complaintPrefillCategory,
             initialSubject = complaintPrefillSubject,

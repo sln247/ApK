@@ -77,12 +77,14 @@ import com.example.customer.MainPanelDomBridge
 import com.example.customer.ui.CustomerAuthScreen
 import com.example.customer.ui.CustomerPortalScreen
 import com.example.network.AndroidConnectivityObserver
+import com.example.ui.CloudPanelSyncStatus
 import com.example.ui.MainUiState
 import com.example.ui.MainViewModel
 import com.example.ui.WebCommand
 import com.example.ui.components.ErrorScreen
 import com.example.ui.components.ExitConfirmationDialog
 import com.example.ui.components.JsBridgeDialog
+import com.example.ui.components.MainStatusDashboard
 import com.example.ui.components.OfflineScreen
 import com.example.ui.components.PopupWebViewDialog
 import com.example.ui.components.ProvideSafeTextToolbar
@@ -460,6 +462,33 @@ private fun RocketIspApp(
                             },
                             onRefresh = viewModel::triggerRefresh,
                             onHome = viewModel::loadHome
+                        )
+
+                        MainStatusDashboard(
+                            isOnline = uiState.isOnline,
+                            networkTransportLabel = uiState.networkTransportLabel,
+                            cloudSyncStatus = uiState.cloudSyncStatus,
+                            autoSyncedCount = uiState.autoSyncedCount,
+                            pendingTxnCount = uiState.pendingTxnCount,
+                            lastSyncedAtMillis = uiState.lastSyncedAtMillis,
+                            isWebLoading = uiState.isLoading,
+                            onCheckNetwork = viewModel::retryConnection,
+                            onCloudStatusClick = {
+                                when {
+                                    !uiState.isOnline -> viewModel.retryConnection()
+                                    uiState.cloudSyncStatus == CloudPanelSyncStatus.ADMIN_AUTH_REQUIRED ||
+                                        uiState.pendingTxnCount > 0 ||
+                                        uiState.autoSyncedCount == 0 -> {
+                                        adminSyncInitialTab = if (uiState.pendingTxnCount > 0) {
+                                            AdminSyncTab.INBOX
+                                        } else {
+                                            AdminSyncTab.SYNC
+                                        }
+                                        showAdminSyncDialog = true
+                                    }
+                                    else -> viewModel.syncLocalCapturedToCloudNow()
+                                }
+                            }
                         )
                     }
 

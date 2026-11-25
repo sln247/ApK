@@ -2,12 +2,16 @@ package com.rocketisp.customer.data
 
 import android.app.Activity
 import android.content.Context
+import android.content.ContextWrapper
 import android.util.Log
 import androidx.credentials.ClearCredentialStateRequest
 import androidx.credentials.CredentialManager
 import androidx.credentials.CustomCredential
 import androidx.credentials.GetCredentialRequest
 import androidx.credentials.exceptions.GetCredentialCancellationException
+import androidx.credentials.exceptions.GetCredentialException
+import androidx.credentials.exceptions.GetCredentialUnsupportedException
+import androidx.credentials.exceptions.NoCredentialException
 import com.google.android.libraries.identity.googleid.GetGoogleIdOption
 import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
@@ -85,7 +89,7 @@ object CustomerAuthHelper {
             )
         }
 
-        val activity = context as? Activity
+        val activity = context.findActivity()
             ?: return Result.failure(IllegalStateException("Unable to launch Google Sign-In from current context."))
 
         val signInOption = GetSignInWithGoogleOption.Builder(serverClientId = clientId).build()
@@ -114,10 +118,25 @@ object CustomerAuthHelper {
         } catch (e: GetCredentialCancellationException) {
             Log.w(TAG, "Google Sign-In flow cancelled or dismissed: ${e.message}", e)
             Result.failure(IllegalStateException("Google Sign-In was cancelled. Please select a Google account to connect with Cloud."))
+        } catch (e: NoCredentialException) {
+            Log.w(TAG, "No Google credential available: ${e.message}", e)
+            Result.failure(IllegalStateException("No Google account found on this phone. Add a Google account in Android Settings first."))
+        } catch (e: GetCredentialUnsupportedException) {
+            Log.w(TAG, "Credential Manager unsupported: ${e.message}", e)
+            Result.failure(IllegalStateException("Google Play Services Credential Manager is unavailable on this device."))
+        } catch (e: GetCredentialException) {
+            Log.e(TAG, "Google Credential error", e)
+            Result.failure(IllegalStateException(e.errorMessage?.toString() ?: "Google sign-in failed. Please try again."))
         } catch (e: Exception) {
             Log.e(TAG, "Google Sign-In failed", e)
             Result.failure(IllegalStateException(e.localizedMessage ?: "Cloud sign-in failed."))
         }
+    }
+
+    private tailrec fun Context.findActivity(): Activity? = when (this) {
+        is Activity -> this
+        is ContextWrapper -> baseContext.findActivity()
+        else -> null
     }
 
     fun onGoogleSignInClicked(

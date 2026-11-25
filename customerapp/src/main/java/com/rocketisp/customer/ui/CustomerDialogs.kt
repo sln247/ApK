@@ -306,6 +306,7 @@ fun ContactProfileDialog(
 fun SubmitPaymentDialog(
     initialGateway: MfsGateway,
     profile: BillingProfile?,
+    fallbackSubscriberId: String = "",
     ispConfig: IspPublicConfig? = null,
     isBusy: Boolean,
     onCopyMerchantNumber: (gatewayName: String, number: String) -> Unit,
@@ -325,7 +326,9 @@ fun SubmitPaymentDialog(
         SimpleDateFormat("MMMM yyyy", Locale.US).format(Date())
     }
     var gateway by remember(initialGateway) { mutableStateOf(initialGateway) }
-    var subscriberId by remember(profile) { mutableStateOf(profile?.subscriberId.orEmpty()) }
+    var subscriberId by remember(profile, fallbackSubscriberId) {
+        mutableStateOf(profile?.subscriberId?.takeIf { it.isNotBlank() } ?: fallbackSubscriberId)
+    }
     var amountText by remember(profile) {
         val suggested = when {
             (profile?.dueAmountBdt ?: 0L) > 0L -> profile!!.dueAmountBdt
@@ -755,6 +758,7 @@ fun PaymentReceiptDialog(
 @Composable
 fun SubmitComplaintDialog(
     profile: BillingProfile?,
+    fallbackSubscriberId: String = "",
     isBusy: Boolean,
     initialCategory: ComplaintCategory = ComplaintCategory.CONNECTION_DOWN,
     initialSubject: String = "",
@@ -769,7 +773,9 @@ fun SubmitComplaintDialog(
     ) -> Unit,
     onDismiss: () -> Unit
 ) {
-    var subscriberId by remember(profile) { mutableStateOf(profile?.subscriberId.orEmpty()) }
+    var subscriberId by remember(profile, fallbackSubscriberId) {
+        mutableStateOf(profile?.subscriberId?.takeIf { it.isNotBlank() } ?: fallbackSubscriberId)
+    }
     var phoneNumber by remember(profile) { mutableStateOf(profile?.phoneNumber.orEmpty()) }
     var category by remember(initialCategory) { mutableStateOf(initialCategory) }
     var priority by remember { mutableStateOf(ComplaintPriority.NORMAL) }

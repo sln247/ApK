@@ -236,7 +236,7 @@ class CustomerPortalRepository(
             val claimedUid = claimSnap.getString("linkedUserId").orEmpty()
             if (claimedUid.isNotBlank() && claimedUid != uid) {
                 throw IllegalStateException(
-                    "This PPPoE account is already linked to another customer session."
+                    "This PPPoE account is already linked to another customer session. Ask your ISP Admin to tap 'Reset Link' first."
                 )
             }
 
@@ -258,6 +258,12 @@ class CustomerPortalRepository(
                 DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
             ) ?: throw IllegalStateException("Synced subscriber record could not be found.")
 
+            if (synced.linkedUserId.isNotBlank() && synced.linkedUserId != uid) {
+                throw IllegalStateException(
+                    "This PPPoE subscriber record is already linked to another customer session. Ask your ISP Admin to tap 'Reset Link' first."
+                )
+            }
+
             if (synced.linkedUserId.isBlank()) {
                 subRef.update(
                     mapOf(
@@ -277,27 +283,44 @@ class CustomerPortalRepository(
             val profileRef = db.collection("users").document(uid)
                 .collection("billing_profile").document(PROFILE_DOC_ID)
             docPath = profileRef.path
+            val profileSnap = profileRef.get().await()
 
-            val bkash = ispConfig?.bkashMerchantNumber?.takeIf { it.isNotBlank() }
-                ?: existingProfile?.bkashMerchantNumber.orEmpty()
-            val nagad = ispConfig?.nagadMerchantNumber?.takeIf { it.isNotBlank() }
-                ?: existingProfile?.nagadMerchantNumber.orEmpty()
-            val rocket = ispConfig?.rocketMerchantNumber?.takeIf { it.isNotBlank() }
-                ?: existingProfile?.rocketMerchantNumber.orEmpty()
+            val bkash = (ispConfig?.bkashMerchantNumber?.takeIf { it.isNotBlank() }
+                ?: profileSnap.getString("bkashMerchantNumber")?.takeIf { it.isNotBlank() }
+                ?: existingProfile?.bkashMerchantNumber.orEmpty()).trim().take(24)
+            val nagad = (ispConfig?.nagadMerchantNumber?.takeIf { it.isNotBlank() }
+                ?: profileSnap.getString("nagadMerchantNumber")?.takeIf { it.isNotBlank() }
+                ?: existingProfile?.nagadMerchantNumber.orEmpty()).trim().take(24)
+            val rocket = (ispConfig?.rocketMerchantNumber?.takeIf { it.isNotBlank() }
+                ?: profileSnap.getString("rocketMerchantNumber")?.takeIf { it.isNotBlank() }
+                ?: existingProfile?.rocketMerchantNumber.orEmpty()).trim().take(24)
 
-            if (existingProfile == null) {
+            val safeSubId = synced.subscriberId.trim().take(40).takeIf { it.length >= 2 }
+                ?: trimmedUser.take(40)
+            val safeLinkedKey = synced.subscriberKey.trim().take(40).ifBlank { subKey }
+            val safeName = synced.customerName.trim().take(80).takeIf { it.length >= 2 }
+                ?: safeSubId
+            val safePhone = synced.phoneNumber.trim().take(20)
+            val safePkg = synced.packageName.trim().take(60).takeIf { it.length >= 2 }
+                ?: "Rocket Fiber Broadband"
+            val safeCycle = synced.billingCycle.trim().take(40).ifBlank { "Monthly • Due 10th" }
+            val safeMonthly = synced.monthlyFeeBdt.coerceIn(0L, 1_000_000L)
+            val safeDue = synced.dueAmountBdt.coerceIn(0L, 1_000_000L)
+            val safeStatus = ConnectionStatus.fromRaw(synced.connectionStatus).name
+
+            if (!profileSnap.exists()) {
                 profileRef.set(
                     mapOf(
                         "userId" to uid,
-                        "customerName" to synced.customerName,
-                        "subscriberId" to synced.subscriberId,
-                        "linkedSubscriberKey" to synced.subscriberKey,
-                        "phoneNumber" to synced.phoneNumber,
-                        "packageName" to synced.packageName,
-                        "monthlyFeeBdt" to synced.monthlyFeeBdt,
-                        "dueAmountBdt" to synced.dueAmountBdt,
-                        "billingCycle" to synced.billingCycle,
-                        "connectionStatus" to synced.connectionStatus,
+                        "customerName" to safeName,
+                        "subscriberId" to safeSubId,
+                        "linkedSubscriberKey" to safeLinkedKey,
+                        "phoneNumber" to safePhone,
+                        "packageName" to safePkg,
+                        "monthlyFeeBdt" to safeMonthly,
+                        "dueAmountBdt" to safeDue,
+                        "billingCycle" to safeCycle,
+                        "connectionStatus" to safeStatus,
                         "bkashMerchantNumber" to bkash,
                         "nagadMerchantNumber" to nagad,
                         "rocketMerchantNumber" to rocket,
@@ -308,15 +331,15 @@ class CustomerPortalRepository(
             } else {
                 profileRef.update(
                     mapOf(
-                        "customerName" to synced.customerName,
-                        "subscriberId" to synced.subscriberId,
-                        "linkedSubscriberKey" to synced.subscriberKey,
-                        "phoneNumber" to synced.phoneNumber,
-                        "packageName" to synced.packageName,
-                        "monthlyFeeBdt" to synced.monthlyFeeBdt,
-                        "dueAmountBdt" to synced.dueAmountBdt,
-                        "billingCycle" to synced.billingCycle,
-                        "connectionStatus" to synced.connectionStatus,
+                        "customerName" to safeName,
+                        "subscriberId" to safeSubId,
+                        "linkedSubscriberKey" to safeLinkedKey,
+                        "phoneNumber" to safePhone,
+                        "packageName" to safePkg,
+                        "monthlyFeeBdt" to safeMonthly,
+                        "dueAmountBdt" to safeDue,
+                        "billingCycle" to safeCycle,
+                        "connectionStatus" to safeStatus,
                         "bkashMerchantNumber" to bkash,
                         "nagadMerchantNumber" to nagad,
                         "rocketMerchantNumber" to rocket,
@@ -325,12 +348,33 @@ class CustomerPortalRepository(
                 ).await()
             }
 
-            Result.success(synced)
+            Result.success(
+                synced.copy(
+                    subscriberKey = safeLinkedKey,
+                    subscriberId = safeSubId,
+                    customerName = safeName,
+                    phoneNumber = safePhone,
+                    packageName = safePkg,
+                    monthlyFeeBdt = safeMonthly,
+                    dueAmountBdt = safeDue,
+                    billingCycle = safeCycle,
+                    connectionStatus = safeStatus,
+                    linkedUserId = uid
+                )
+            )
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.WRITE, docPath)
-            Result.failure(e)
+            val friendly = when ((e as? FirebaseFirestoreException)?.code) {
+                FirebaseFirestoreException.Code.UNAVAILABLE,
+                FirebaseFirestoreException.Code.DEADLINE_EXCEEDED ->
+                    IllegalStateException("Network unavailable. Check your internet connection and try again.", e)
+                FirebaseFirestoreException.Code.PERMISSION_DENIED ->
+                    IllegalStateException("Account verification blocked by cloud security rules. Ask your ISP Admin to re-sync $trimmedUser or tap Reset Link.", e)
+                else -> e
+            }
+            Result.failure(friendly)
         }
     }
 

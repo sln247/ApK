@@ -2,12 +2,16 @@ package com.example.customer
 
 import android.app.Activity
 import android.content.Context
+import android.content.ContextWrapper
 import android.util.Log
 import androidx.credentials.ClearCredentialStateRequest
 import androidx.credentials.CredentialManager
 import androidx.credentials.CustomCredential
 import androidx.credentials.GetCredentialRequest
 import androidx.credentials.exceptions.GetCredentialCancellationException
+import androidx.credentials.exceptions.GetCredentialException
+import androidx.credentials.exceptions.GetCredentialUnsupportedException
+import androidx.credentials.exceptions.NoCredentialException
 import com.example.R
 import com.google.android.libraries.identity.googleid.GetGoogleIdOption
 import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
@@ -24,6 +28,12 @@ import kotlinx.coroutines.withContext
 
 object CustomerAuthHelper {
     private const val TAG = "Auth"
+
+    private tailrec fun Context.findActivity(): Activity? = when (this) {
+        is Activity -> this
+        is ContextWrapper -> baseContext.findActivity()
+        else -> null
+    }
 
     fun attemptAutoSignIn(
         context: Context,
@@ -53,7 +63,8 @@ object CustomerAuthHelper {
 
         scope.launch {
             try {
-                val cred = credentialManager.getCredential(context, request).credential
+                val targetContext = context.findActivity() ?: context
+                val cred = credentialManager.getCredential(targetContext, request).credential
                 if (cred is CustomCredential && cred.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
                     val token = GoogleIdTokenCredential.createFrom(cred.data).idToken
                     Firebase.auth.signInWithCredential(
@@ -84,7 +95,7 @@ object CustomerAuthHelper {
             return
         }
 
-        val activity = context as? Activity
+        val activity = context.findActivity()
         if (activity == null) {
             onAuthError("Unable to launch sign-in from current context.")
             return
@@ -105,11 +116,20 @@ object CustomerAuthHelper {
                     ).await()
                     onAuthSuccess()
                 } else {
-                    onAuthError("Unexpected credential type")
+                    onAuthError("Unexpected credential type returned by Google Sign-In.")
                 }
             } catch (e: GetCredentialCancellationException) {
                 Log.w(TAG, "Google Sign-In flow cancelled or dismissed: ${e.message}", e)
                 onAuthCancelled()
+            } catch (e: NoCredentialException) {
+                Log.w(TAG, "No Google accounts available on device", e)
+                onAuthError("No Google account found on this phone. Please add a Google account in Settings first.")
+            } catch (e: GetCredentialUnsupportedException) {
+                Log.e(TAG, "Credential Manager unsupported", e)
+                onAuthError("Google Play Services Credential Manager is unavailable or outdated on this phone.")
+            } catch (e: GetCredentialException) {
+                Log.e(TAG, "Google Sign-In credential error", e)
+                onAuthError(e.errorMessage?.toString()?.ifBlank { null } ?: e.localizedMessage ?: "Google Sign-In failed. Check internet & Google Play Services.")
             } catch (e: Exception) {
                 Log.e(TAG, "Google Sign-In failed", e)
                 onAuthError(e.localizedMessage ?: "Sign in failed")

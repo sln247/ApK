@@ -636,3 +636,252 @@ test("Verified Admin can verify or reject customer TxnIDs & clear due across bil
       })
   );
 });
+
+test("Verified Admin syncs extended Client List & Active Monitoring fields, while customer cannot tamper", async () => {
+  const adminDb = testEnv
+    .authenticatedContext(ADMIN_UID, {
+      email: ADMIN_EMAIL,
+      email_verified: true,
+    })
+    .firestore();
+  const subKey = "sl_110";
+  const token = sha256Hex(`${subKey}:1234`);
+
+  await assertSucceeds(
+    adminDb.collection("subscribers").doc(subKey).set(
+      buildValidSyncedSubscriber(ADMIN_UID, subKey, token, {
+        subscriberId: "SL@110",
+        rawPanelStatus: "Active",
+        zoneArea: "Mirpur-10",
+        subZoneBox: "Box-A4",
+        connectionType: "PPPoE",
+        ipAddress: "10.10.20.110",
+        macAddress: "AA:BB:CC:DD:EE:01",
+        activeOnline: true,
+        hasMonitoringSnapshot: true,
+        liveIp: "10.10.20.110",
+        uptime: "04:25:10",
+        callerIdMac: "AA:BB:CC:DD:EE:01",
+        rxRate: "24.5 Mbps",
+        txRate: "12.1 Mbps",
+        rxTotal: "3.2 GB",
+        txTotal: "1.1 GB",
+        nasInterface: "ether2-pppoe",
+      })
+    )
+  );
+
+  // Admin can prune stale subscribers
+  await assertSucceeds(adminDb.collection("subscribers").doc(subKey).delete());
+
+  // Customer cannot delete subscribers
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  await assertFails(aliceDb.collection("subscribers").doc(subKey).delete());
+});
+
+test("Linked customer and verified Admin can exchange real-time support_chats messages without cross-user leaks", async () => {
+  const adminDb = testEnv
+    .authenticatedContext(ADMIN_UID, {
+      email: ADMIN_EMAIL,
+      email_verified: true,
+    })
+    .firestore();
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+
+  const subKey = "sl_110";
+  const token = sha256Hex(`${subKey}:1234`);
+  await assertSucceeds(
+    adminDb.collection("subscribers").doc(subKey).set(
+      buildValidSyncedSubscriber(ADMIN_UID, subKey, token, {
+        subscriberId: "SL@110",
+        linkedUserId: ALICE_UID,
+      })
+    )
+  );
+
+  const now = new Date(Date.now() - 1000);
+  // Alice can observe non-existent thread cleanly and start a chat as CUSTOMER
+  await assertSucceeds(aliceDb.collection("support_chats").doc(subKey).get());
+  await assertSucceeds(
+    aliceDb.collection("support_chats").doc(subKey).set({
+      subscriberKey: subKey,
+      subscriberId: "SL@110",
+      customerName: "Alice",
+      linkedUserId: ALICE_UID,
+      lastMessage: "Amar net slow hocche",
+      lastSenderRole: "CUSTOMER",
+      unreadForAdmin: 1,
+      unreadForCustomer: 0,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertSucceeds(
+    aliceDb
+      .collection("support_chats")
+      .doc(subKey)
+      .collection("messages")
+      .doc("msg_1")
+      .set({
+        subscriberKey: subKey,
+        senderUid: ALICE_UID,
+        senderRole: "CUSTOMER",
+        senderName: "Alice",
+        text: "Amar net slow hocche",
+        createdAt: now,
+      })
+  );
+
+  // Customer cannot spoof ADMIN role
+  await assertFails(
+    aliceDb
+      .collection("support_chats")
+      .doc(subKey)
+      .collection("messages")
+      .doc("msg_spoof")
+      .set({
+        subscriberKey: subKey,
+        senderUid: ALICE_UID,
+        senderRole: "ADMIN",
+        senderName: "Fake Admin",
+        text: "Forged reply",
+        createdAt: now,
+      })
+  );
+
+  // Bob cannot list or read Alice's chat
+  await assertFails(bobDb.collection("support_chats").get());
+  await assertFails(bobDb.collection("support_chats").doc(subKey).get());
+  await assertFails(
+    bobDb.collection("support_chats").doc(subKey).collection("messages").get()
+  );
+
+  // Admin can list threads, read messages, and reply as ADMIN
+  await assertSucceeds(adminDb.collection("support_chats").get());
+  await assertSucceeds(
+    adminDb.collection("support_chats").doc(subKey).collection("messages").get()
+  );
+  const replyTime = new Date(Date.now() - 500);
+  await assertSucceeds(
+    adminDb
+      .collection("support_chats")
+      .doc(subKey)
+      .collection("messages")
+      .doc("msg_2")
+      .set({
+        subscriberKey: subKey,
+        senderUid: ADMIN_UID,
+        senderRole: "ADMIN",
+        senderName: "Rocket ISP Admin",
+        text: "Line check korchi apnar.",
+        createdAt: replyTime,
+      })
+  );
+  await assertSucceeds(
+    adminDb.collection("support_chats").doc(subKey).update({
+      lastMessage: "Line check korchi apnar.",
+      lastSenderRole: "ADMIN",
+      unreadForAdmin: 0,
+      unreadForCustomer: 1,
+      updatedAt: replyTime,
+    })
+  );
+
+  // Alice can mark customer unread = 0
+  await assertSucceeds(
+    aliceDb.collection("support_chats").doc(subKey).update({
+      unreadForCustomer: 0,
+      updatedAt: new Date(Date.now() - 200),
+    })
+  );
+});
+
+test("Screen sharing sessions allow Admin request and Customer live stream with strict ownership & frame size limit", async () => {
+  const adminDb = testEnv
+    .authenticatedContext(ADMIN_UID, {
+      email: ADMIN_EMAIL,
+      email_verified: true,
+    })
+    .firestore();
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+
+  const subKey = "sl_110";
+  const token = sha256Hex(`${subKey}:1234`);
+  await assertSucceeds(
+    adminDb.collection("subscribers").doc(subKey).set(
+      buildValidSyncedSubscriber(ADMIN_UID, subKey, token, {
+        subscriberId: "SL@110",
+        linkedUserId: ALICE_UID,
+      })
+    )
+  );
+
+  const now = new Date(Date.now() - 1000);
+  await assertSucceeds(aliceDb.collection("screen_share_sessions").doc(subKey).get());
+
+  // Admin requests screen share
+  await assertSucceeds(
+    adminDb.collection("screen_share_sessions").doc(subKey).set({
+      subscriberKey: subKey,
+      subscriberId: "SL@110",
+      customerName: "Alice",
+      linkedUserId: ALICE_UID,
+      status: "REQUESTED",
+      requestedByAdminUid: ADMIN_UID,
+      frameBase64: "",
+      frameSeq: 0,
+      frameWidth: 0,
+      frameHeight: 0,
+      deviceInfo: "",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Bob cannot read or hijack session
+  await assertFails(bobDb.collection("screen_share_sessions").get());
+  await assertFails(bobDb.collection("screen_share_sessions").doc(subKey).get());
+  await assertFails(
+    bobDb.collection("screen_share_sessions").doc(subKey).update({
+      linkedUserId: BOB_UID,
+      status: "SHARING",
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+
+  // Alice starts sharing frames
+  await assertSucceeds(
+    aliceDb.collection("screen_share_sessions").doc(subKey).update({
+      status: "SHARING",
+      frameBase64: "AQIDBA==",
+      frameSeq: 1,
+      frameWidth: 360,
+      frameHeight: 780,
+      deviceInfo: "Android 14",
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+
+  // Oversized frame rejected
+  await assertFails(
+    aliceDb.collection("screen_share_sessions").doc(subKey).update({
+      status: "SHARING",
+      frameBase64: "A".repeat(360000),
+      frameSeq: 2,
+      updatedAt: new Date(Date.now() - 300),
+    })
+  );
+
+  // Admin can view list and end session
+  await assertSucceeds(adminDb.collection("screen_share_sessions").get());
+  await assertSucceeds(
+    adminDb.collection("screen_share_sessions").doc(subKey).update({
+      status: "ENDED",
+      requestedByAdminUid: ADMIN_UID,
+      frameBase64: "",
+      updatedAt: new Date(Date.now() - 200),
+    })
+  );
+});
