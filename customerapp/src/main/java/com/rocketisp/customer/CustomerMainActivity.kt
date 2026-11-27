@@ -109,6 +109,7 @@ class CustomerMainActivity : ComponentActivity() {
                                         currentUserId = activeUser.uid,
                                         userDisplayName = session.subscriberId,
                                         userEmail = "PPPoE / ID: ${session.subscriberId}",
+                                        fallbackSubscriberKey = session.subscriberKey,
                                         credentialManager = credentialManager,
                                         onShowMessage = { message ->
                                             scope.launch {

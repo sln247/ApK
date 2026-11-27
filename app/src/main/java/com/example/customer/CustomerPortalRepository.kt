@@ -12,25 +12,32 @@ import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FirebaseFirestoreException
 import com.google.firebase.firestore.snapshots
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.firstOrNull
+import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.retryWhen
 import kotlinx.coroutines.tasks.await
 
 class CustomerPortalRepository(
     private val db: FirebaseFirestore,
     private val auth: FirebaseAuth = Firebase.auth,
-    private val localStore: CustomerLocalBridgeStore? = null
+    private val localStore: CustomerLocalBridgeStore? = null,
+    private val appContext: Context? = null
 ) {
     constructor(context: Context) : this(
-        db = FirebaseFirestore.getInstance(
-            context.applicationContext.getString(R.string.firestore_database_id)
-        ),
-        localStore = CustomerLocalBridgeStore.getInstance(context)
+        db = FirestoreCacheManager.getFirestore(context),
+        localStore = CustomerLocalBridgeStore.getInstance(context),
+        appContext = context.applicationContext
     )
+
+    private fun currentDb(): FirebaseFirestore =
+        appContext?.let { FirestoreCacheManager.getFirestore(it) } ?: db
 
     private fun isLocalSession(userId: String): Boolean =
         localStore != null && userId.startsWith("pppoe_")
@@ -40,125 +47,126 @@ class CustomerPortalRepository(
             ?: throw IllegalStateException("Please log in with your PPPoE Username and Password.")
     }
 
+    @OptIn(ExperimentalCoroutinesApi::class)
     fun observeBillingProfile(userId: String): Flow<BillingProfile?> {
         if (isLocalSession(userId)) {
             return localStore!!.observeBillingProfile(userId)
         }
-        return flow {
-            val docRef = db.collection("users").document(userId)
-                .collection("billing_profile").document(PROFILE_DOC_ID)
-            emitAll(
-                docRef.snapshots()
-                    .map { snapshot ->
-                        if (!snapshot.exists()) null
-                        else snapshot.toObject(
-                            BillingProfile::class.java,
-                            DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
-                        )
-                    }
-                    .catch { error ->
-                        val firestoreError = generateSequence(error) { it.cause }
-                            .filterIsInstance<FirebaseFirestoreException>()
-                            .firstOrNull()
-                        if (firestoreError == null && error is CancellationException) throw error
-                        val exceptionToLog = firestoreError ?: (error as? Exception)
-                        if (exceptionToLog != null && auth.currentUser?.uid == userId) {
-                            handleFirestoreError(exceptionToLog, OperationType.GET, docRef.path)
+        return FirestoreCacheManager.cacheEpoch.flatMapLatest {
+            flow {
+                val docRef = currentDb().collection("users").document(userId)
+                    .collection("billing_profile").document(PROFILE_DOC_ID)
+                emitAll(
+                    docRef.snapshots()
+                        .map { snapshot ->
+                            if (!snapshot.exists()) null else snapshot.toSafeBillingProfile()
                         }
-                        throw error
-                    }
-            )
+                        .retryTransientFirestore()
+                        .catch { error ->
+                            val firestoreError = generateSequence(error) { it.cause }
+                                .filterIsInstance<FirebaseFirestoreException>()
+                                .firstOrNull()
+                            if (firestoreError == null && error is CancellationException) throw error
+                            val exceptionToLog = firestoreError ?: (error as? Exception)
+                            if (exceptionToLog != null && auth.currentUser?.uid == userId) {
+                                handleFirestoreError(exceptionToLog, OperationType.GET, docRef.path)
+                            }
+                            throw error
+                        }
+                )
+            }
         }
     }
 
+    @OptIn(ExperimentalCoroutinesApi::class)
     fun observePayments(userId: String): Flow<List<MfsPayment>> {
         if (isLocalSession(userId)) {
             return localStore!!.observePayments(userId)
         }
-        return flow {
-            val colRef = db.collection("users").document(userId).collection("payments")
-            emitAll(
-                colRef.snapshots()
-                    .map { snapshot ->
-                        snapshot.toObjects(
-                            MfsPayment::class.java,
-                            DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
-                        ).sortedByDescending { it.createdAt ?: Timestamp(0, 0) }
-                    }
-                    .catch { error ->
-                        val firestoreError = generateSequence(error) { it.cause }
-                            .filterIsInstance<FirebaseFirestoreException>()
-                            .firstOrNull()
-                        if (firestoreError == null && error is CancellationException) throw error
-                        val exceptionToLog = firestoreError ?: (error as? Exception)
-                        if (exceptionToLog != null && auth.currentUser?.uid == userId) {
-                            handleFirestoreError(exceptionToLog, OperationType.LIST, colRef.path)
+        return FirestoreCacheManager.cacheEpoch.flatMapLatest {
+            flow {
+                val colRef = currentDb().collection("users").document(userId).collection("payments")
+                emitAll(
+                    colRef.snapshots()
+                        .map { snapshot ->
+                            snapshot.documents.mapNotNull { it.toSafeMfsPayment() }
+                                .sortedByDescending { it.createdAt ?: Timestamp(0, 0) }
                         }
-                        throw error
-                    }
-            )
+                        .retryTransientFirestore()
+                        .catch { error ->
+                            val firestoreError = generateSequence(error) { it.cause }
+                                .filterIsInstance<FirebaseFirestoreException>()
+                                .firstOrNull()
+                            if (firestoreError == null && error is CancellationException) throw error
+                            val exceptionToLog = firestoreError ?: (error as? Exception)
+                            if (exceptionToLog != null && auth.currentUser?.uid == userId) {
+                                handleFirestoreError(exceptionToLog, OperationType.LIST, colRef.path)
+                            }
+                            throw error
+                        }
+                )
+            }
         }
     }
 
+    @OptIn(ExperimentalCoroutinesApi::class)
     fun observeComplaints(userId: String): Flow<List<CustomerComplaint>> {
         if (isLocalSession(userId)) {
             return localStore!!.observeComplaints(userId)
         }
-        return flow {
-            val colRef = db.collection("users").document(userId).collection("complaints")
-            emitAll(
-                colRef.snapshots()
-                    .map { snapshot ->
-                        snapshot.toObjects(
-                            CustomerComplaint::class.java,
-                            DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
-                        ).sortedByDescending { it.createdAt ?: Timestamp(0, 0) }
-                    }
-                    .catch { error ->
-                        val firestoreError = generateSequence(error) { it.cause }
-                            .filterIsInstance<FirebaseFirestoreException>()
-                            .firstOrNull()
-                        if (firestoreError == null && error is CancellationException) throw error
-                        val exceptionToLog = firestoreError ?: (error as? Exception)
-                        if (exceptionToLog != null && auth.currentUser?.uid == userId) {
-                            handleFirestoreError(exceptionToLog, OperationType.LIST, colRef.path)
+        return FirestoreCacheManager.cacheEpoch.flatMapLatest {
+            flow {
+                val colRef = currentDb().collection("users").document(userId).collection("complaints")
+                emitAll(
+                    colRef.snapshots()
+                        .map { snapshot ->
+                            snapshot.documents.mapNotNull { it.toSafeCustomerComplaint() }
+                                .sortedByDescending { it.createdAt ?: Timestamp(0, 0) }
                         }
-                        throw error
-                    }
-            )
+                        .retryTransientFirestore()
+                        .catch { error ->
+                            val firestoreError = generateSequence(error) { it.cause }
+                                .filterIsInstance<FirebaseFirestoreException>()
+                                .firstOrNull()
+                            if (firestoreError == null && error is CancellationException) throw error
+                            val exceptionToLog = firestoreError ?: (error as? Exception)
+                            if (exceptionToLog != null && auth.currentUser?.uid == userId) {
+                                handleFirestoreError(exceptionToLog, OperationType.LIST, colRef.path)
+                            }
+                            throw error
+                        }
+                )
+            }
         }
     }
 
+    @OptIn(ExperimentalCoroutinesApi::class)
     fun observeIspPublicConfig(useLocalOnly: Boolean = false): Flow<IspPublicConfig?> {
         if (useLocalOnly && localStore != null) {
             return localStore.observeIspPublicConfig()
         }
-        return flow {
-            val docRef = db.collection("isp_config").document(AdminSyncRepository.PUBLIC_CONFIG_DOC_ID)
-            emitAll(
-                docRef.snapshots()
-                    .map { snapshot ->
-                        if (!snapshot.exists()) null
-                        else snapshot.toObject(
-                            IspPublicConfig::class.java,
-                            DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
-                        )
-                    }
-                    .catch { error ->
-                        val firestoreError = generateSequence(error) { it.cause }
-                            .filterIsInstance<FirebaseFirestoreException>()
-                            .firstOrNull()
-                        if (firestoreError == null && error is CancellationException) throw error
-                        val exceptionToLog = firestoreError ?: (error as? Exception)
-                        if (exceptionToLog != null && auth.currentUser != null) {
-                            handleFirestoreError(exceptionToLog, OperationType.GET, docRef.path)
+        return FirestoreCacheManager.cacheEpoch.flatMapLatest {
+            flow {
+                val docRef = currentDb().collection("isp_config").document(AdminSyncRepository.PUBLIC_CONFIG_DOC_ID)
+                emitAll(
+                    docRef.snapshots()
+                        .map { snapshot ->
+                            if (!snapshot.exists()) null else snapshot.toSafeIspPublicConfig()
                         }
-                        throw error
-                    }
-            )
+                        .retryTransientFirestore()
+                        .catch { error ->
+                            val firestoreError = generateSequence(error) { it.cause }
+                                .filterIsInstance<FirebaseFirestoreException>()
+                                .firstOrNull()
+                            if (firestoreError == null && error is CancellationException) throw error
+                            emit(null)
+                        }
+                )
+            }
         }
     }
 
+    @OptIn(ExperimentalCoroutinesApi::class)
     fun observeSyncedSubscriber(
         subscriberKey: String,
         useLocalOnly: Boolean = false
@@ -167,33 +175,32 @@ class CustomerPortalRepository(
         if (useLocalOnly && localStore != null) {
             return localStore.observeSyncedSubscriber(cleanKey)
         }
-        return flow {
-            if (cleanKey.length < 2) {
-                emit(null)
-                return@flow
-            }
-            val docRef = db.collection("subscribers").document(cleanKey)
-            emitAll(
-                docRef.snapshots()
-                    .map { snapshot ->
-                        if (!snapshot.exists()) null
-                        else snapshot.toObject(
-                            SyncedSubscriber::class.java,
-                            DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
-                        )
-                    }
-                    .catch { error ->
-                        val firestoreError = generateSequence(error) { it.cause }
-                            .filterIsInstance<FirebaseFirestoreException>()
-                            .firstOrNull()
-                        if (firestoreError == null && error is CancellationException) throw error
-                        val exceptionToLog = firestoreError ?: (error as? Exception)
-                        if (exceptionToLog != null && auth.currentUser != null) {
-                            handleFirestoreError(exceptionToLog, OperationType.GET, docRef.path)
+        return FirestoreCacheManager.cacheEpoch.flatMapLatest {
+            flow {
+                if (cleanKey.length < 2) {
+                    emit(null)
+                    return@flow
+                }
+                val docRef = currentDb().collection("subscribers").document(cleanKey)
+                emitAll(
+                    docRef.snapshots()
+                        .map { snapshot ->
+                            if (!snapshot.exists()) null else snapshot.toSafeSyncedSubscriber()
                         }
-                        throw error
-                    }
-            )
+                        .retryTransientFirestore()
+                        .catch { error ->
+                            val firestoreError = generateSequence(error) { it.cause }
+                                .filterIsInstance<FirebaseFirestoreException>()
+                                .firstOrNull()
+                            if (firestoreError == null && error is CancellationException) throw error
+                            val exceptionToLog = firestoreError ?: (error as? Exception)
+                            if (exceptionToLog != null && auth.currentUser != null) {
+                                handleFirestoreError(exceptionToLog, OperationType.GET, docRef.path)
+                            }
+                            emit(null)
+                        }
+                )
+            }
         }
     }
 
@@ -224,7 +231,7 @@ class CustomerPortalRepository(
             }
 
             val claimToken = MainPanelDomBridge.computeClaimToken(key, pppoePassword)
-            val claimRef = db.collection("subscriber_claims").document(claimToken)
+            val claimRef = currentDb().collection("subscriber_claims").document(claimToken)
             docPath = claimRef.path
             val claimSnap = claimRef.get().await()
             if (!claimSnap.exists()) {
@@ -250,7 +257,7 @@ class CustomerPortalRepository(
             }
 
             val subKey = claimSnap.getString("subscriberKey").orEmpty().ifBlank { key }
-            val subRef = db.collection("subscribers").document(subKey)
+            val subRef = currentDb().collection("subscribers").document(subKey)
             docPath = subRef.path
             val subSnap = subRef.get().await()
             val synced = subSnap.toObject(
@@ -274,13 +281,13 @@ class CustomerPortalRepository(
             }
 
             val ispConfig = runCatching {
-                db.collection("isp_config")
+                currentDb().collection("isp_config")
                     .document(AdminSyncRepository.PUBLIC_CONFIG_DOC_ID)
                     .get().await()
                     .toObject(IspPublicConfig::class.java)
             }.getOrNull()
 
-            val profileRef = db.collection("users").document(uid)
+            val profileRef = currentDb().collection("users").document(uid)
                 .collection("billing_profile").document(PROFILE_DOC_ID)
             docPath = profileRef.path
             val profileSnap = profileRef.get().await()
@@ -430,7 +437,7 @@ class CustomerPortalRepository(
             require(nagadMerchantNumber.trim().length <= 24) { "Nagad number is too long." }
             require(rocketMerchantNumber.trim().length <= 24) { "Rocket number is too long." }
 
-            val docRef = db.collection("users").document(uid)
+            val docRef = currentDb().collection("users").document(uid)
                 .collection("billing_profile").document(PROFILE_DOC_ID)
 
             val preservedLinkedKey = existingProfile?.linkedSubscriberKey.orEmpty()
@@ -532,7 +539,7 @@ class CustomerPortalRepository(
             require(trimmedMonth.length in 3..32) { "Billing month must be 3–32 characters." }
             require(trimmedNote.length <= 200) { "Note must be 200 characters or fewer." }
 
-            val paymentRef = db.collection("users").document(uid).collection("payments").document()
+            val paymentRef = currentDb().collection("users").document(uid).collection("payments").document()
             docPath = paymentRef.path
 
             val paymentPayload = mapOf(
@@ -570,7 +577,7 @@ class CustomerPortalRepository(
             check(uid == userId) { "Signed-in user mismatch." }
             require(paymentId.isNotBlank()) { "Payment ID must not be blank." }
 
-            db.collection("users").document(uid).collection("payments").document(paymentId)
+            currentDb().collection("users").document(uid).collection("payments").document(paymentId)
                 .delete().await()
             Result.success(Unit)
         } catch (e: CancellationException) {
@@ -616,7 +623,7 @@ class CustomerPortalRepository(
             require(trimmedSubject.length in 3..100) { "Complaint subject must be 3–100 characters." }
             require(trimmedDesc.length in 5..500) { "Description must be 5–500 characters." }
 
-            val compRef = db.collection("users").document(uid).collection("complaints").document()
+            val compRef = currentDb().collection("users").document(uid).collection("complaints").document()
             docPath = compRef.path
 
             val payload = mapOf(
@@ -651,7 +658,7 @@ class CustomerPortalRepository(
             check(uid == userId) { "Signed-in user mismatch." }
             require(complaintId.isNotBlank()) { "Complaint ID must not be blank." }
 
-            db.collection("users").document(uid).collection("complaints").document(complaintId)
+            currentDb().collection("users").document(uid).collection("complaints").document(complaintId)
                 .update(
                     mapOf(
                         "status" to ComplaintStatus.RESOLVED.name,
@@ -677,7 +684,7 @@ class CustomerPortalRepository(
             check(uid == userId) { "Signed-in user mismatch." }
             require(complaintId.isNotBlank()) { "Complaint ID must not be blank." }
 
-            db.collection("users").document(uid).collection("complaints").document(complaintId)
+            currentDb().collection("users").document(uid).collection("complaints").document(complaintId)
                 .delete().await()
             Result.success(Unit)
         } catch (e: CancellationException) {
@@ -688,8 +695,332 @@ class CustomerPortalRepository(
         }
     }
 
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun observeSupportChatThread(subscriberKey: String): Flow<SupportChatThread?> {
+        val cleanKey = MainPanelDomBridge.normalizeSubscriberKey(subscriberKey)
+        if (cleanKey.length < 2) return kotlinx.coroutines.flow.flowOf(null)
+        return FirestoreCacheManager.cacheEpoch.flatMapLatest {
+            flow {
+                if (auth.currentUser == null) {
+                    emit(null)
+                    return@flow
+                }
+                val docRef = currentDb().collection("support_chats").document(cleanKey)
+                emitAll(
+                    docRef.snapshots()
+                        .map { snapshot ->
+                            if (!snapshot.exists()) null else snapshot.toSafeSupportChatThread()
+                        }
+                        .retryTransientFirestore()
+                        .catch { error ->
+                            val firestoreError = generateSequence(error) { it.cause }
+                                .filterIsInstance<FirebaseFirestoreException>()
+                                .firstOrNull()
+                            if (firestoreError == null && error is CancellationException) throw error
+                            emit(null)
+                        }
+                )
+            }
+        }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun observeSupportChatMessages(subscriberKey: String): Flow<List<SupportChatMessage>> {
+        val cleanKey = MainPanelDomBridge.normalizeSubscriberKey(subscriberKey)
+        if (cleanKey.length < 2) return kotlinx.coroutines.flow.flowOf(emptyList())
+        return FirestoreCacheManager.cacheEpoch.flatMapLatest {
+            flow {
+                if (auth.currentUser == null) {
+                    emit(emptyList())
+                    return@flow
+                }
+                val colRef = currentDb().collection("support_chats").document(cleanKey).collection("messages")
+                emitAll(
+                    colRef.snapshots()
+                        .map { snapshot ->
+                            snapshot.documents.mapNotNull { it.toSafeSupportChatMessage() }
+                                .sortedBy { it.createdAt?.toDate()?.time ?: Long.MAX_VALUE }
+                        }
+                        .retryTransientFirestore()
+                        .catch { error ->
+                            val firestoreError = generateSequence(error) { it.cause }
+                                .filterIsInstance<FirebaseFirestoreException>()
+                                .firstOrNull()
+                            if (firestoreError == null && error is CancellationException) throw error
+                            emit(emptyList())
+                        }
+                )
+            }
+        }
+    }
+
+    suspend fun sendCustomerChatMessage(
+        subscriberKey: String,
+        subscriberId: String,
+        customerName: String,
+        text: String
+    ): Result<Unit> {
+        val cleanKey = MainPanelDomBridge.normalizeSubscriberKey(subscriberKey.ifBlank { subscriberId })
+        val path = "support_chats/$cleanKey"
+        return try {
+            val uid = auth.currentUser?.uid
+                ?: throw IllegalStateException("Please use Rocket Care app or sign in with Google to use Live Chat.")
+            val trimmedText = text.trim()
+            require(cleanKey.length in 2..40) { "Link your PPPoE account first to start Live Chat." }
+            require(trimmedText.length in 1..1000) { "Message must be 1–1000 characters." }
+
+            val threadRef = currentDb().collection("support_chats").document(cleanKey)
+            val threadSnap = threadRef.get().await()
+            val msgRef = threadRef.collection("messages").document()
+            val safeSubId = subscriberId.trim().take(40).ifBlank { cleanKey }
+            val safeName = customerName.trim().take(80).takeIf { it.length >= 2 } ?: safeSubId
+            val preview = trimmedText.take(300)
+
+            val batch = currentDb().batch()
+            if (!threadSnap.exists()) {
+                batch.set(
+                    threadRef,
+                    mapOf(
+                        "subscriberKey" to cleanKey,
+                        "subscriberId" to safeSubId,
+                        "customerName" to safeName,
+                        "linkedUserId" to uid,
+                        "lastMessage" to preview,
+                        "lastSenderRole" to "CUSTOMER",
+                        "unreadForAdmin" to 1L,
+                        "unreadForCustomer" to 0L,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+            } else {
+                batch.update(
+                    threadRef,
+                    mapOf(
+                        "subscriberId" to safeSubId,
+                        "customerName" to safeName,
+                        "linkedUserId" to uid,
+                        "lastMessage" to preview,
+                        "lastSenderRole" to "CUSTOMER",
+                        "unreadForAdmin" to FieldValue.increment(1L),
+                        "unreadForCustomer" to 0L,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+            }
+            batch.set(
+                msgRef,
+                mapOf(
+                    "subscriberKey" to cleanKey,
+                    "senderUid" to uid,
+                    "senderRole" to "CUSTOMER",
+                    "senderName" to safeName,
+                    "text" to trimmedText,
+                    "createdAt" to FieldValue.serverTimestamp()
+                )
+            )
+            batch.commit().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun markChatReadByCustomer(subscriberKey: String): Result<Unit> {
+        val cleanKey = MainPanelDomBridge.normalizeSubscriberKey(subscriberKey)
+        if (cleanKey.length < 2) return Result.success(Unit)
+        val path = "support_chats/$cleanKey"
+        return try {
+            if (auth.currentUser == null) return Result.success(Unit)
+            val threadRef = currentDb().collection("support_chats").document(cleanKey)
+            val snap = threadRef.get().await()
+            if (snap.exists() && (snap.getLong("unreadForCustomer") ?: 0L) > 0L) {
+                threadRef.update(
+                    mapOf(
+                        "unreadForCustomer" to 0L,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    private fun <T> Flow<T>.retryTransientFirestore(maxAttempts: Long = 4): Flow<T> =
+        retryWhen { cause, attempt ->
+            val firestoreError = generateSequence(cause) { it.cause }
+                .filterIsInstance<FirebaseFirestoreException>()
+                .firstOrNull()
+            val transient = firestoreError?.code in TRANSIENT_FIRESTORE_CODES
+            if (transient && attempt < maxAttempts) {
+                delay(500L * (attempt + 1))
+                true
+            } else {
+                false
+            }
+        }
+
+    private fun DocumentSnapshot.safeLong(field: String): Long =
+        (get(field) as? Number)?.toLong() ?: 0L
+
+    private fun DocumentSnapshot.safeStr(field: String, default: String = ""): String =
+        (get(field) as? String) ?: default
+
+    private fun DocumentSnapshot.safeBool(field: String, default: Boolean = false): Boolean =
+        (get(field) as? Boolean) ?: default
+
+    private fun DocumentSnapshot.safeTs(field: String): Timestamp? =
+        getTimestamp(field, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+
+    private fun DocumentSnapshot.toSafeBillingProfile(): BillingProfile {
+        return BillingProfile(
+            userId = safeStr("userId"),
+            customerName = safeStr("customerName"),
+            subscriberId = safeStr("subscriberId"),
+            linkedSubscriberKey = safeStr("linkedSubscriberKey"),
+            phoneNumber = safeStr("phoneNumber"),
+            packageName = safeStr("packageName"),
+            monthlyFeeBdt = safeLong("monthlyFeeBdt").coerceAtLeast(0L),
+            dueAmountBdt = safeLong("dueAmountBdt").coerceAtLeast(0L),
+            billingCycle = safeStr("billingCycle", "Monthly • Due 10th").ifBlank { "Monthly • Due 10th" },
+            connectionStatus = ConnectionStatus.fromRaw(safeStr("connectionStatus", ConnectionStatus.ACTIVE.name)).name,
+            bkashMerchantNumber = safeStr("bkashMerchantNumber"),
+            nagadMerchantNumber = safeStr("nagadMerchantNumber"),
+            rocketMerchantNumber = safeStr("rocketMerchantNumber"),
+            createdAt = safeTs("createdAt"),
+            updatedAt = safeTs("updatedAt")
+        )
+    }
+
+    private fun DocumentSnapshot.toSafeSyncedSubscriber(): SyncedSubscriber {
+        return SyncedSubscriber(
+            subscriberKey = safeStr("subscriberKey").ifBlank { id },
+            subscriberId = safeStr("subscriberId"),
+            customerName = safeStr("customerName"),
+            phoneNumber = safeStr("phoneNumber"),
+            packageName = safeStr("packageName"),
+            monthlyFeeBdt = safeLong("monthlyFeeBdt").coerceAtLeast(0L),
+            dueAmountBdt = safeLong("dueAmountBdt").coerceAtLeast(0L),
+            billingCycle = safeStr("billingCycle", "Monthly • Due 10th").ifBlank { "Monthly • Due 10th" },
+            connectionStatus = ConnectionStatus.fromRaw(safeStr("connectionStatus", ConnectionStatus.ACTIVE.name)).name,
+            claimToken = safeStr("claimToken"),
+            linkedUserId = safeStr("linkedUserId"),
+            syncedByAdminUid = safeStr("syncedByAdminUid"),
+            rawPanelStatus = safeStr("rawPanelStatus"),
+            zoneArea = safeStr("zoneArea"),
+            subZoneBox = safeStr("subZoneBox"),
+            connectionType = safeStr("connectionType"),
+            ipAddress = safeStr("ipAddress"),
+            macAddress = safeStr("macAddress"),
+            activeOnline = safeBool("activeOnline"),
+            hasMonitoringSnapshot = safeBool("hasMonitoringSnapshot"),
+            liveIp = safeStr("liveIp"),
+            uptime = safeStr("uptime"),
+            callerIdMac = safeStr("callerIdMac"),
+            rxRate = safeStr("rxRate"),
+            txRate = safeStr("txRate"),
+            rxTotal = safeStr("rxTotal"),
+            txTotal = safeStr("txTotal"),
+            nasInterface = safeStr("nasInterface"),
+            createdAt = safeTs("createdAt"),
+            updatedAt = safeTs("updatedAt")
+        )
+    }
+
+    private fun DocumentSnapshot.toSafeMfsPayment(): MfsPayment? {
+        if (!exists()) return null
+        return MfsPayment(
+            id = id,
+            userId = safeStr("userId"),
+            subscriberId = safeStr("subscriberId"),
+            gateway = safeStr("gateway", MfsGateway.BKASH.name),
+            amountBdt = safeLong("amountBdt").coerceAtLeast(0L),
+            transactionId = safeStr("transactionId"),
+            senderNumber = safeStr("senderNumber"),
+            billingMonth = safeStr("billingMonth"),
+            paymentType = safeStr("paymentType", PaymentCategory.MONTHLY_BILL.name),
+            status = safeStr("status", PaymentStatus.SUBMITTED.name),
+            note = safeStr("note"),
+            createdAt = safeTs("createdAt"),
+            updatedAt = safeTs("updatedAt")
+        )
+    }
+
+    private fun DocumentSnapshot.toSafeCustomerComplaint(): CustomerComplaint? {
+        if (!exists()) return null
+        return CustomerComplaint(
+            id = id,
+            userId = safeStr("userId"),
+            subscriberId = safeStr("subscriberId"),
+            phoneNumber = safeStr("phoneNumber"),
+            category = safeStr("category", ComplaintCategory.SLOW_SPEED.name),
+            priority = safeStr("priority", ComplaintPriority.NORMAL.name),
+            subject = safeStr("subject"),
+            description = safeStr("description"),
+            status = safeStr("status", ComplaintStatus.OPEN.name),
+            createdAt = safeTs("createdAt"),
+            updatedAt = safeTs("updatedAt")
+        )
+    }
+
+    private fun DocumentSnapshot.toSafeIspPublicConfig(): IspPublicConfig {
+        return IspPublicConfig(
+            ispName = safeStr("ispName", "Rocket Internet ISP").ifBlank { "Rocket Internet ISP" },
+            bkashMerchantNumber = safeStr("bkashMerchantNumber"),
+            nagadMerchantNumber = safeStr("nagadMerchantNumber"),
+            rocketMerchantNumber = safeStr("rocketMerchantNumber"),
+            supportNotice = safeStr("supportNotice"),
+            updatedByUid = safeStr("updatedByUid"),
+            createdAt = safeTs("createdAt"),
+            updatedAt = safeTs("updatedAt")
+        )
+    }
+
+    private fun DocumentSnapshot.toSafeSupportChatThread(): SupportChatThread {
+        return SupportChatThread(
+            id = id,
+            subscriberKey = safeStr("subscriberKey").ifBlank { id },
+            subscriberId = safeStr("subscriberId"),
+            customerName = safeStr("customerName"),
+            linkedUserId = safeStr("linkedUserId"),
+            lastMessage = safeStr("lastMessage"),
+            lastSenderRole = safeStr("lastSenderRole", "CUSTOMER"),
+            unreadForAdmin = safeLong("unreadForAdmin").coerceAtLeast(0L),
+            unreadForCustomer = safeLong("unreadForCustomer").coerceAtLeast(0L),
+            createdAt = safeTs("createdAt"),
+            updatedAt = safeTs("updatedAt")
+        )
+    }
+
+    private fun DocumentSnapshot.toSafeSupportChatMessage(): SupportChatMessage? {
+        if (!exists()) return null
+        return SupportChatMessage(
+            id = id,
+            subscriberKey = safeStr("subscriberKey"),
+            senderUid = safeStr("senderUid"),
+            senderRole = safeStr("senderRole", "CUSTOMER"),
+            senderName = safeStr("senderName"),
+            text = safeStr("text"),
+            createdAt = safeTs("createdAt")
+        )
+    }
+
     companion object {
         const val PROFILE_DOC_ID = "current"
+        private val TRANSIENT_FIRESTORE_CODES = setOf(
+            FirebaseFirestoreException.Code.UNAVAILABLE,
+            FirebaseFirestoreException.Code.ABORTED,
+            FirebaseFirestoreException.Code.DEADLINE_EXCEEDED,
+            FirebaseFirestoreException.Code.UNKNOWN
+        )
 
         fun normalizeTrxId(raw: String): String = raw.trim().uppercase()
 

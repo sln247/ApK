@@ -885,3 +885,101 @@ test("Screen sharing sessions allow Admin request and Customer live stream with 
     })
   );
 });
+
+test("pppoe_users collection enforces admin-only atomic clear + batch-write and strict schema", async () => {
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const adminDb = testEnv
+    .authenticatedContext(ADMIN_UID, {
+      email: ADMIN_EMAIL,
+      email_verified: true,
+    })
+    .firestore();
+
+  const now = new Date(Date.now() - 2000);
+  const makePppoeUser = (key, subId, name) => ({
+    subscriberKey: key,
+    subscriberId: subId,
+    customerName: name,
+    phoneNumber: "01711000110",
+    packageName: "50 Mbps",
+    monthlyFeeBdt: 1000,
+    dueAmountBdt: 0,
+    billingCycle: "Monthly • Due 10th",
+    connectionStatus: "ACTIVE",
+    rawPanelStatus: "Active",
+    zoneArea: "Zone A",
+    subZoneBox: "Box 1",
+    connectionType: "PPPoE",
+    ipAddress: "10.0.0.10",
+    macAddress: "AA:BB:CC:DD:EE:01",
+    syncedByAdminUid: ADMIN_UID,
+    syncBatchId: "batch_001",
+    createdAt: now,
+    updatedAt: now,
+  });
+
+  // Seed stale records as Admin
+  const seedBatch = adminDb.batch();
+  seedBatch.set(
+    adminDb.collection("pppoe_users").doc("stale_old_1"),
+    makePppoeUser("stale_old_1", "STALE@1", "Old User 1")
+  );
+  seedBatch.set(
+    adminDb.collection("pppoe_users").doc("sl_110"),
+    makePppoeUser("sl_110", "SL@110", "Old Name 110")
+  );
+  await assertSucceeds(seedBatch.commit());
+
+  // Unauthenticated and non-admin customer reads/writes must fail
+  await assertFails(unauthDb.collection("pppoe_users").get());
+  await assertFails(aliceDb.collection("pppoe_users").get());
+  await assertFails(aliceDb.collection("pppoe_users").doc("sl_110").get());
+  await assertFails(
+    aliceDb.collection("pppoe_users").doc("sl_111").set(makePppoeUser("sl_111", "SL@111", "Alice"))
+  );
+
+  // Admin executes atomic batch: deletes stale_old_1 and writes sl_110 + sl_111 preserving createdAt on sl_110
+  const updateTs = new Date(Date.now() - 500);
+  const atomicBatch = adminDb.batch();
+  atomicBatch.delete(adminDb.collection("pppoe_users").doc("stale_old_1"));
+  atomicBatch.set(
+    adminDb.collection("pppoe_users").doc("sl_110"),
+    {
+      ...makePppoeUser("sl_110", "SL@110", "Updated Name 110"),
+      syncBatchId: "batch_002",
+      updatedAt: updateTs,
+    }
+  );
+  atomicBatch.set(
+    adminDb.collection("pppoe_users").doc("sl_111"),
+    {
+      ...makePppoeUser("sl_111", "SL@111", "New User 111"),
+      syncBatchId: "batch_002",
+      createdAt: updateTs,
+      updatedAt: updateTs,
+    }
+  );
+  await assertSucceeds(atomicBatch.commit());
+
+  const snap = await assertSucceeds(adminDb.collection("pppoe_users").get());
+  const keys = snap.docs.map((d) => d.id).sort();
+  if (JSON.stringify(keys) !== JSON.stringify(["sl_110", "sl_111"])) {
+    throw new Error(`Expected exact keys [sl_110, sl_111], got ${JSON.stringify(keys)}`);
+  }
+
+  // Reject future updatedAt or unknown fields
+  await assertFails(
+    adminDb.collection("pppoe_users").doc("sl_112").set({
+      ...makePppoeUser("sl_112", "SL@112", "Future Ts"),
+      updatedAt: new Date(Date.now() + 60000),
+    })
+  );
+  await assertFails(
+    adminDb.collection("pppoe_users").doc("sl_112").set({
+      ...makePppoeUser("sl_112", "SL@112", "Extra Key"),
+      unexpectedField: true,
+    })
+  );
+});
+

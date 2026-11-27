@@ -1,6 +1,7 @@
 package com.rocketisp.customer
 
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
@@ -151,6 +152,7 @@ class CustomerLoginComposeTest {
 
         composeRule.onNodeWithTag("firebase_auth_status_row").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithTag("google_switch_account_button").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("google_switch_account_button").assertTextEquals("Switch")
         composeRule.onNodeWithTag("google_switch_account_button").performClick()
         assertTrue(switchClicked)
     }

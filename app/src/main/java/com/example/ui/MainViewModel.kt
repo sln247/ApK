@@ -6,14 +6,19 @@ import android.webkit.WebView
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.customer.AdminSyncRepository
+import com.example.customer.AutoSyncApplyResult
+import com.example.customer.AutoSyncSnapshot
 import com.example.customer.CustomerLocalBridgeStore
 import com.example.customer.MainPanelDomBridge
 import com.example.customer.PaymentStatus
+import com.example.customer.PppoeClientListSyncService
+import com.example.customer.PppoeEndpointSyncResult
 import com.example.customer.authStateFlow
 import com.example.network.ConnectivityObserver
 import com.example.webview.UrlPolicy
 import com.google.firebase.Firebase
 import com.google.firebase.auth.auth
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.delay
@@ -31,6 +36,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 
 enum class CloudPanelSyncStatus {
     IDLE,
@@ -113,7 +119,8 @@ data class MainUiState(
 class MainViewModel(
     private val connectivityObserver: ConnectivityObserver,
     private val localBridgeStoreProvider: (() -> CustomerLocalBridgeStore)? = null,
-    private val adminSyncRepositoryProvider: (() -> AdminSyncRepository)? = null
+    private val adminSyncRepositoryProvider: (() -> AdminSyncRepository)? = null,
+    private val clientListSyncServiceProvider: (() -> PppoeClientListSyncService)? = null
 ) : ViewModel() {
 
     private val localBridgeStore: CustomerLocalBridgeStore? by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
@@ -122,6 +129,16 @@ class MainViewModel(
 
     private val adminSyncRepository: AdminSyncRepository? by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
         adminSyncRepositoryProvider?.invoke()
+    }
+
+    private val clientListSyncService: PppoeClientListSyncService? by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        clientListSyncServiceProvider?.invoke()
+            ?: localBridgeStore?.let { store ->
+                PppoeClientListSyncService(
+                    localStore = store,
+                    adminSyncRepository = adminSyncRepository
+                )
+            }
     }
 
     private val _uiState = MutableStateFlow(
@@ -147,6 +164,8 @@ class MainViewModel(
     val autoSyncCompletedEvents: SharedFlow<Int> = _autoSyncCompletedEvents.asSharedFlow()
 
     private val autoSyncMutex = Mutex()
+    @Volatile
+    private var pendingFallbackDeferred: CompletableDeferred<AutoSyncSnapshot?>? = null
     private var wasOffline = !connectivityObserver.isOnline.value
     private var minSplashElapsed = false
     private var initialPageSettled = false
@@ -330,11 +349,94 @@ class MainViewModel(
         }
     }
 
+    fun beginWebViewFallbackWaiter(): CompletableDeferred<AutoSyncSnapshot?> {
+        pendingFallbackDeferred?.cancel()
+        return CompletableDeferred<AutoSyncSnapshot?>().also { pendingFallbackDeferred = it }
+    }
+
+    fun cancelWebViewFallbackWaiter() {
+        pendingFallbackDeferred?.let { deferred ->
+            if (deferred.isActive) deferred.complete(null)
+        }
+        pendingFallbackDeferred = null
+    }
+
+    suspend fun synchronizeClientListEndpoint(
+        webViewFallbackFetcher: (suspend () -> AutoSyncSnapshot?)? = null
+    ): PppoeEndpointSyncResult = withContext(Dispatchers.IO) {
+        val service = clientListSyncService
+            ?: return@withContext PppoeEndpointSyncResult(
+                success = false,
+                errorMessage = "Synchronization service unavailable."
+            )
+
+        _uiState.update {
+            it.copy(
+                cloudSyncStatus = CloudPanelSyncStatus.SYNCING,
+                cloudSyncError = null,
+                lastClientListUrl = UrlPolicy.CLIENT_LIST_URL
+            )
+        }
+
+        val syncResult = service.synchronizeFromEndpoint(
+            endpointUrl = UrlPolicy.CLIENT_LIST_URL,
+            fallbackPortalPassword = MainPanelDomBridge.defaultPppoePortalPassword(),
+            webViewFallbackFetcher = webViewFallbackFetcher
+        )
+
+        _uiState.update { state ->
+            when {
+                !state.isOnline -> state.copy(
+                    cloudSyncStatus = CloudPanelSyncStatus.OFFLINE
+                )
+                !syncResult.success -> state.copy(
+                    cloudSyncStatus = if (state.lastSyncedAtMillis != null) CloudPanelSyncStatus.SYNCED else CloudPanelSyncStatus.IDLE,
+                    cloudSyncError = syncResult.errorMessage
+                )
+                syncResult.needsAdminGoogleAuth -> state.copy(
+                    cloudSyncStatus = CloudPanelSyncStatus.ADMIN_AUTH_REQUIRED,
+                    cloudSyncError = null,
+                    isAdminCloudConnected = false
+                )
+                syncResult.errorMessage != null -> state.copy(
+                    cloudSyncStatus = CloudPanelSyncStatus.ERROR,
+                    cloudSyncError = syncResult.errorMessage
+                )
+                else -> state.copy(
+                    cloudSyncStatus = CloudPanelSyncStatus.SYNCED,
+                    cloudSyncError = null,
+                    isAdminCloudConnected = adminSyncRepository != null,
+                    lastSyncedAtMillis = System.currentTimeMillis()
+                )
+            }
+        }
+
+        if (syncResult.success) {
+            _autoSyncCompletedEvents.tryEmit(syncResult.syncedCount)
+        }
+        syncResult
+    }
+
     fun onMainPanelAutoSyncPayload(rawJson: String) {
+        val waiter = pendingFallbackDeferred
+        val snapshot = MainPanelDomBridge.parseAutoSyncSnapshotJson(rawJson)
+        if (waiter != null && waiter.isActive) {
+            if (rawJson.isBlank() ||
+                (snapshot != null && (
+                    snapshot.subscribers.isNotEmpty() ||
+                        snapshot.sourceUrl.contains("macresellerclient", ignoreCase = true)
+                    ))
+            ) {
+                pendingFallbackDeferred = null
+                waiter.complete(snapshot)
+                return
+            }
+        }
+
         if (localBridgeStoreProvider == null) return
         viewModelScope.launch(Dispatchers.IO) {
             val store = localBridgeStore ?: return@launch
-            val snapshot = MainPanelDomBridge.parseAutoSyncSnapshotJson(rawJson) ?: run {
+            if (snapshot == null) {
                 _autoSyncCompletedEvents.tryEmit(0)
                 return@launch
             }
@@ -358,16 +460,76 @@ class MainViewModel(
             }
 
             val defaultPassword = MainPanelDomBridge.defaultPppoePortalPassword()
+            val authoritativeRows = if (snapshot.isAuthoritativeClientList) {
+                snapshot.subscribers.filter { row ->
+                    !MainPanelDomBridge.isJunkSubscriberIdentifier(row.subscriberId) &&
+                        MainPanelDomBridge.normalizeSubscriberKey(row.subscriberId).length >= 2
+                }
+            } else {
+                emptyList()
+            }
+            val newAuthoritativeKeys = authoritativeRows
+                .map { MainPanelDomBridge.normalizeSubscriberKey(it.subscriberId) }
+                .toSet()
+            val cachedKeys = store.getLocalSubscribersSnapshot()
+                .map { it.subscriberKey }
+                .toSet()
+            val shouldWipeAndReplace = snapshot.isAuthoritativeClientList &&
+                authoritativeRows.isNotEmpty() &&
+                clientListSyncService != null &&
+                (!store.hasAuthoritativeSyncSnapshot() || cachedKeys != newAuthoritativeKeys)
+
             val (result, cloudOutcome) = autoSyncMutex.withLock {
-                val applied = store.applyAutoSyncSnapshot(
-                    snapshot = snapshot,
-                    fallbackPortalPassword = defaultPassword
-                )
-                val outcome = adminSyncRepository?.syncAutoCapturedSnapshotToCloud(
-                    snapshot = snapshot,
-                    fallbackPortalPassword = defaultPassword
-                )
-                applied to outcome
+                if (shouldWipeAndReplace) {
+                    val endpointResult = clientListSyncService!!.synchronizeWithRetrievedRecords(
+                        records = authoritativeRows,
+                        ispName = snapshot.ispName,
+                        bkashNumber = snapshot.bkashNumber,
+                        nagadNumber = snapshot.nagadNumber,
+                        rocketNumber = snapshot.rocketNumber,
+                        fallbackPortalPassword = defaultPassword,
+                        usedWebViewFallback = true
+                    )
+                    var monitoringOutcome: AdminSyncRepository.CloudAutoSyncOutcome? = null
+                    var monitoringCount = 0
+                    if (snapshot.hasActiveMonitoringSnapshot) {
+                        val monOnlySnapshot = snapshot.copy(
+                            subscribers = emptyList(),
+                            isAuthoritativeClientList = false
+                        )
+                        val monApplied = store.applyAutoSyncSnapshot(monOnlySnapshot, defaultPassword)
+                        monitoringCount = monApplied.activeMonitoringCount
+                        monitoringOutcome = adminSyncRepository?.syncAutoCapturedSnapshotToCloud(
+                            snapshot = monOnlySnapshot,
+                            fallbackPortalPassword = defaultPassword
+                        )
+                    }
+                    val combinedApply = AutoSyncApplyResult(
+                        totalSubscribersSynced = endpointResult.syncedCount,
+                        newSubscribersAdded = endpointResult.syncedCount,
+                        prunedSubscribersCount = (cachedKeys - newAuthoritativeKeys).size.coerceAtLeast(0),
+                        activeMonitoringCount = monitoringCount,
+                        walletsUpdated = snapshot.bkashNumber.isNotBlank() ||
+                            snapshot.nagadNumber.isNotBlank() ||
+                            snapshot.rocketNumber.isNotBlank()
+                    )
+                    val combinedCloud = monitoringOutcome ?: AdminSyncRepository.CloudAutoSyncOutcome(
+                        uploadedSubscribers = endpointResult.cloudUploadedCount,
+                        needsAdminAuth = endpointResult.needsAdminGoogleAuth,
+                        errorMessage = endpointResult.errorMessage
+                    )
+                    combinedApply to combinedCloud
+                } else {
+                    val applied = store.applyAutoSyncSnapshot(
+                        snapshot = snapshot,
+                        fallbackPortalPassword = defaultPassword
+                    )
+                    val outcome = adminSyncRepository?.syncAutoCapturedSnapshotToCloud(
+                        snapshot = snapshot,
+                        fallbackPortalPassword = defaultPassword
+                    )
+                    applied to outcome
+                }
             }
 
             _uiState.update { state ->
@@ -411,7 +573,7 @@ class MainViewModel(
                         append("${result.activeMonitoringCount} Active Monitoring")
                     }
                     if (result.prunedSubscribersCount > 0) {
-                        append(" (removed ${result.prunedSubscribersCount} extra)")
+                        append(" (cleared ${result.prunedSubscribersCount} stale)")
                     }
                     if (result.walletsUpdated) {
                         append(" & MFS wallets")

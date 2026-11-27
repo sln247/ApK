@@ -94,6 +94,7 @@
     <string name="cd_clear_search">Clear search</string>
     <string name="dashboard_filter_all">All (%1$d)</string>
     <string name="dashboard_filter_active">Active (%1$d)</string>
+    <string name="dashboard_filter_offline">Offline (%1$d)</string>
     <string name="dashboard_filter_due">Due (%1$d)</string>
     <string name="dashboard_filter_suspended">Suspended (%1$d)</string>
     <string name="dashboard_filter_expired">Expired (%1$d)</string>
@@ -102,7 +103,8 @@
     <string name="dashboard_default_password_subtitle">Shared default password used by synced PPPoE customers when logging into Customer Portal.</string>
     <string name="dashboard_default_password_label">Default Customer Password</string>
     <string name="dashboard_kpi_total">Total Users</string>
-    <string name="dashboard_kpi_active">Active</string>
+    <string name="dashboard_kpi_active">Active (Online)</string>
+    <string name="dashboard_kpi_offline">Offline</string>
     <string name="dashboard_kpi_suspended">Suspended</string>
     <string name="dashboard_kpi_expired">Expired</string>
     <string name="dashboard_kpi_due_users">Due Users</string>

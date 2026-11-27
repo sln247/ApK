@@ -1,6 +1,9 @@
 package com.example
 
+import com.example.admin.PppoeAccountFilter
 import com.example.admin.PppoeDashboardViewModel
+import com.example.customer.ActiveMonitoringEntry
+import com.example.customer.AutoSyncSnapshot
 import com.example.customer.BillingProfile
 import com.example.customer.ComplaintCategory
 import com.example.customer.ComplaintPriority
@@ -9,11 +12,17 @@ import com.example.customer.ConnectionStatus
 import com.example.customer.CustomerLocalBridgeStore
 import com.example.customer.CustomerPortalRepository
 import com.example.customer.CustomerPortalViewModel
+import com.example.customer.ExtractedMainPanelSubscriber
+import com.example.customer.HttpFetchOutcome
 import com.example.customer.IspPublicConfig
 import com.example.customer.MainPanelDomBridge
 import com.example.customer.MfsGateway
+import com.example.customer.AdminSyncRepository
+import com.example.customer.AtomicPppoeUsersWriter
 import com.example.customer.PaymentCategory
 import com.example.customer.PaymentStatus
+import com.example.customer.PppoeClientListSyncService
+import com.example.customer.PppoeUsersAtomicSyncService
 import com.example.customer.SyncedSubscriber
 import com.google.firebase.Timestamp
 import org.junit.Assert.assertFalse
@@ -881,5 +890,865 @@ class CustomerPortalLogicTest {
                 it.cloudSyncStatus == com.example.ui.CloudPanelSyncStatus.SYNCED
         }
         assertTrue(recoveredState.isOnline)
+    }
+
+    @Test
+    fun authoritativeClientListSync_prunesStaleClientsToExact51Count() = runTest {
+        val tempFile = File.createTempFile("authoritative_prune_", ".json")
+        tempFile.deleteOnExit()
+        val store = CustomerLocalBridgeStore(tempFile)
+
+        // Seed 100 stale subscribers locally (e.g. from older/extra pages)
+        val initialRows = (1..100).map { idx ->
+            ExtractedMainPanelSubscriber(
+                subscriberId = "old_$idx",
+                customerName = "Client $idx",
+                phoneNumber = "01711000001",
+                packageName = "30 Mbps",
+                monthlyFeeBdt = 800L,
+                dueAmountBdt = 0L,
+                connectionStatus = ConnectionStatus.ACTIVE,
+                pppoePassword = ""
+            )
+        }
+        store.applyAutoSyncSnapshot(
+            AutoSyncSnapshot(subscribers = initialRows, isAuthoritativeClientList = true),
+            fallbackPortalPassword = "1133"
+        )
+        assertEquals(100, store.getLocalSubscribersSnapshot().size)
+
+        // Non-authoritative page scan should NOT prune existing clients
+        store.applyAutoSyncSnapshot(
+            AutoSyncSnapshot(
+                subscribers = listOf(
+                    ExtractedMainPanelSubscriber(
+                        subscriberId = "old_1",
+                        customerName = "Client 1",
+                        phoneNumber = "01711000001",
+                        packageName = "30 Mbps",
+                        monthlyFeeBdt = 800L,
+                        dueAmountBdt = 0L,
+                        connectionStatus = ConnectionStatus.ACTIVE,
+                        pppoePassword = ""
+                    )
+                ),
+                isAuthoritativeClientList = false
+            )
+        )
+        assertEquals(100, store.getLocalSubscribersSnapshot().size)
+
+        // Authoritative Client List snapshot with exact 51 entries prunes 100 -> 51
+        val exact51 = (1..51).map { idx ->
+            ExtractedMainPanelSubscriber(
+                subscriberId = "sl_$idx",
+                customerName = "Authoritative $idx",
+                phoneNumber = "01711000001",
+                packageName = "50 Mbps",
+                monthlyFeeBdt = 1000L,
+                dueAmountBdt = 0L,
+                connectionStatus = ConnectionStatus.ACTIVE,
+                rawPanelStatus = if (idx == 51) "Inactive" else "Active",
+                zoneArea = "Zone A",
+                subZoneBox = "Box 2",
+                connectionType = "PPPoE",
+                ipAddress = "10.0.0.$idx",
+                macAddress = "AA:BB:CC:DD:EE:%02X".format(idx),
+                pppoePassword = ""
+            )
+        }
+        val result = store.applyAutoSyncSnapshot(
+            AutoSyncSnapshot(
+                subscribers = exact51,
+                isAuthoritativeClientList = true,
+                hasActiveMonitoringSnapshot = true,
+                activeMonitoringEntries = listOf(
+                    ActiveMonitoringEntry(
+                        subscriberId = "sl_1",
+                        customerName = "Authoritative 1",
+                        packageName = "50 Mbps",
+                        liveIp = "172.16.0.10",
+                        uptime = "04:12:00",
+                        callerIdMac = "AA:BB:CC:DD:EE:01",
+                        rxRate = "12M",
+                        txRate = "8M",
+                        rxTotal = "4.2 GB",
+                        txTotal = "1.1 GB",
+                        nasInterface = "ether1-pppoe"
+                    )
+                )
+            ),
+            fallbackPortalPassword = "1133"
+        )
+
+        val stored = store.getLocalSubscribersSnapshot()
+        assertEquals(51, stored.size)
+        assertEquals(100, result.prunedSubscribersCount)
+        assertEquals(1, result.activeMonitoringCount)
+        val online = stored.first { it.subscriberKey == "sl_1" }
+        assertTrue(online.activeOnline)
+        assertEquals("172.16.0.10", online.liveIp)
+        assertEquals("04:12:00", online.uptime)
+        assertFalse(stored.first { it.subscriberKey == "sl_2" }.activeOnline)
+    }
+
+    @Test
+    fun dashboardFilter_activeUsesMonitoringOnline_andSuspendMatchesRawInactive() {
+        val onlineSubscriber = SyncedSubscriber(
+            subscriberKey = "sl_online",
+            subscriberId = "SL@01",
+            customerName = "Online Client",
+            packageName = "50 Mbps",
+            connectionStatus = ConnectionStatus.DUE.name,
+            rawPanelStatus = "Active",
+            activeOnline = true,
+            hasMonitoringSnapshot = true
+        )
+        val offlineActiveBill = SyncedSubscriber(
+            subscriberKey = "sl_offline",
+            subscriberId = "SL@02",
+            customerName = "Offline Client",
+            packageName = "50 Mbps",
+            connectionStatus = ConnectionStatus.ACTIVE.name,
+            rawPanelStatus = "Active",
+            activeOnline = false,
+            hasMonitoringSnapshot = true
+        )
+        val inactiveSubscriber = SyncedSubscriber(
+            subscriberKey = "sl_inactive",
+            subscriberId = "SL@03",
+            customerName = "Inactive Client",
+            packageName = "30 Mbps",
+            connectionStatus = ConnectionStatus.DUE.name,
+            rawPanelStatus = "Inactive",
+            zoneArea = "North Zone",
+            subZoneBox = "TJ-09",
+            activeOnline = false,
+            hasMonitoringSnapshot = true
+        )
+
+        val list = listOf(onlineSubscriber, offlineActiveBill, inactiveSubscriber)
+        val activeFiltered = PppoeDashboardViewModel.filterSubscribers(
+            subscribers = list,
+            query = "",
+            filter = PppoeAccountFilter.ACTIVE
+        )
+        assertEquals(listOf("SL@01"), activeFiltered.map { it.subscriberId })
+
+        val suspendedFiltered = PppoeDashboardViewModel.filterSubscribers(
+            subscribers = list,
+            query = "",
+            filter = PppoeAccountFilter.SUSPENDED
+        )
+        assertEquals(listOf("SL@03"), suspendedFiltered.map { it.subscriberId })
+    }
+
+    @Test
+    fun synthesizeBillingProfile_buildsClearedDashboardFromSyncedSubscriber() {
+        val synced = SyncedSubscriber(
+            subscriberKey = "sl_110",
+            subscriberId = "SL@110",
+            customerName = "Client 110",
+            phoneNumber = "01711112222",
+            packageName = "50 Mbps",
+            monthlyFeeBdt = 1000L,
+            dueAmountBdt = 0L,
+            billingCycle = "Monthly • Paid",
+            connectionStatus = ConnectionStatus.ACTIVE.name
+        )
+        val config = IspPublicConfig(
+            bkashMerchantNumber = "01700000001",
+            nagadMerchantNumber = "01800000002",
+            rocketMerchantNumber = "01900000003"
+        )
+
+        val profile = CustomerPortalViewModel.synthesizeBillingProfile(
+            userId = "uid_customer_1",
+            synced = synced,
+            config = config
+        )
+
+        assertEquals("uid_customer_1", profile.userId)
+        assertEquals("SL@110", profile.subscriberId)
+        assertEquals("sl_110", profile.linkedSubscriberKey)
+        assertEquals(0L, profile.dueAmountBdt)
+        assertEquals(1000L, profile.monthlyFeeBdt)
+        assertEquals("50 Mbps", profile.packageName)
+        assertEquals(ConnectionStatus.ACTIVE.name, profile.connectionStatus)
+        assertEquals("01700000001", profile.bkashMerchantNumber)
+    }
+
+    @Test
+    fun buildAutoSyncSnapshotJs_recognizesMacResellerClientIndex_andExcludesDashboardScrape() {
+        val script = MainPanelDomBridge.buildAutoSyncSnapshotJs(
+            includeSameOriginDiscovery = true,
+            forceRefetchCurrentUrl = true,
+            preferredClientListUrl = "https://rocketinternet.ispdigital.cloud/MACResellerClient/Index"
+        )
+        assertTrue(script.contains("macresellerclient"))
+        assertTrue(script.contains("/MACResellerClient/Index"))
+        assertTrue(script.contains("isAuthoritativeClientListPath"))
+        // Must NOT contain generic non-Client-List table fallback scraping into subscribers
+        assertFalse(script.contains("else if (!currentIsNoise)"))
+    }
+
+    @Test
+    fun authoritativeClientListStore_blocksStaleCloudMirrorsAfter51Sync() = runTest {
+        val tempFile = File.createTempFile("auth_cloud_mirror_", ".json")
+        tempFile.deleteOnExit()
+        val store = CustomerLocalBridgeStore(tempFile)
+
+        val exact51 = (1..51).map { idx ->
+            ExtractedMainPanelSubscriber(
+                subscriberId = "sl_$idx",
+                customerName = "Client $idx",
+                phoneNumber = "01711000001",
+                packageName = "50 Mbps",
+                monthlyFeeBdt = 1000L,
+                dueAmountBdt = 0L,
+                connectionStatus = ConnectionStatus.ACTIVE,
+                pppoePassword = ""
+            )
+        }
+        store.applyAutoSyncSnapshot(
+            AutoSyncSnapshot(
+                subscribers = exact51,
+                isAuthoritativeClientList = true,
+                sourceUrl = "https://rocketinternet.ispdigital.cloud/MACResellerClient/Index"
+            ),
+            fallbackPortalPassword = "1133"
+        )
+        assertEquals(51, store.getLocalSubscribersSnapshot().size)
+        assertTrue(store.hasAuthoritativeSyncSnapshot())
+
+        // Simulate stale 100-doc cloud snapshot emission: extra 49 stale accounts must be blocked
+        val stale100Cloud = (1..100).map { idx ->
+            val id = if (idx <= 51) "sl_$idx" else "stale_extra_$idx"
+            SyncedSubscriber(
+                subscriberKey = id,
+                subscriberId = id,
+                customerName = "Cloud $idx",
+                packageName = "50 Mbps",
+                monthlyFeeBdt = 1000L,
+                dueAmountBdt = 0L,
+                connectionStatus = ConnectionStatus.ACTIVE.name
+            )
+        }
+        store.mirrorSyncedSubscribers(stale100Cloud)
+
+        val afterMirror = store.getLocalSubscribersSnapshot()
+        assertEquals(51, afterMirror.size)
+        assertFalse(afterMirror.any { it.subscriberKey.startsWith("stale_extra_") })
+
+        // Reloading from disk preserves authoritative key set as well
+        val reloaded = CustomerLocalBridgeStore(tempFile)
+        assertTrue(reloaded.hasAuthoritativeSyncSnapshot())
+        assertEquals(51, reloaded.getAuthoritativeKeysSnapshot().size)
+    }
+
+    @Test
+    fun clientListSyncService_parsesEndpointHtmlAndDetectsLoginForm() {
+        val loginHtml = """
+            <html><body>
+              <form action="/Account/Login" method="post">
+                <input type="text" name="UserName" />
+                <input type="password" name="Password" />
+              </form>
+            </body></html>
+        """.trimIndent()
+        val parsedLogin = PppoeClientListSyncService.parseClientListHtml(
+            loginHtml,
+            PppoeClientListSyncService.ENDPOINT_URL
+        )
+        assertTrue(parsedLogin.isLoginPage)
+        assertTrue(parsedLogin.subscribers.isEmpty())
+
+        val tableHtml = """
+            <html><body>
+              <table class="summary"><thead><tr><th>Summary</th><th>Value</th></tr></thead>
+                <tbody><tr><td>Total Rows</td><td>100</td></tr></tbody>
+              </table>
+              <table id="clientTable" class="table">
+                <thead>
+                  <tr>
+                    <th>SL</th><th>ID/IP</th><th>Client Name</th><th>Mobile</th>
+                    <th>Package</th><th>Bill</th><th>Due</th><th>Status</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td>1</td><td>SL@110 / 10.10.1.10</td><td>Md. Rahim</td><td>01711000110</td>
+                    <td>50 Mbps</td><td>1,000</td><td>500</td><td>Active</td>
+                  </tr>
+                  <tr>
+                    <td>2</td><td>SL@111<br/>10.10.1.11</td><td>Karim Mia</td><td>01811000111</td>
+                    <td>30 Mbps</td><td>800</td><td>0</td><td>Inactive</td>
+                  </tr>
+                  <tr>
+                    <td>Total</td><td>Total</td><td></td><td></td><td>1,800</td><td>500</td><td></td><td></td>
+                  </tr>
+                </tbody>
+              </table>
+              <ul class="pagination">
+                <li><a class="page-link" href="/MACResellerClient/Index?page=2">2</a></li>
+              </ul>
+            </body></html>
+        """.trimIndent()
+
+        val parsed = PppoeClientListSyncService.parseClientListHtml(
+            tableHtml,
+            PppoeClientListSyncService.ENDPOINT_URL
+        )
+        assertFalse(parsed.isLoginPage)
+        assertEquals(2, parsed.subscribers.size)
+        assertEquals("SL@110", parsed.subscribers[0].subscriberId)
+        assertEquals("10.10.1.10", parsed.subscribers[0].ipAddress)
+        assertEquals(1000L, parsed.subscribers[0].monthlyFeeBdt)
+        assertEquals(500L, parsed.subscribers[0].dueAmountBdt)
+        assertEquals(ConnectionStatus.DUE, parsed.subscribers[0].connectionStatus)
+        assertEquals("SL@111", parsed.subscribers[1].subscriberId)
+        assertEquals(ConnectionStatus.SUSPENDED, parsed.subscribers[1].connectionStatus)
+        assertEquals(
+            listOf("https://rocketinternet.ispdigital.cloud/MACResellerClient/Index?page=2"),
+            parsed.paginationUrls
+        )
+    }
+
+    @Test
+    fun clientListSyncService_clearsExistingCachesBeforeSavingOnly51RetrievedRecords() = runTest {
+        val tempFile = File.createTempFile("sync_service_51_", ".json")
+        tempFile.deleteOnExit()
+        val store = CustomerLocalBridgeStore(tempFile)
+
+        // Seed 100 cached stale records beforehand
+        val stale100 = (1..100).map { idx ->
+            ExtractedMainPanelSubscriber(
+                subscriberId = "cached_user_$idx",
+                customerName = "Cached Client $idx",
+                phoneNumber = "01711000001",
+                packageName = "30 Mbps",
+                monthlyFeeBdt = 800L,
+                dueAmountBdt = 0L,
+                connectionStatus = ConnectionStatus.ACTIVE,
+                pppoePassword = ""
+            )
+        }
+        store.applyAutoSyncSnapshot(
+            AutoSyncSnapshot(subscribers = stale100, isAuthoritativeClientList = true),
+            fallbackPortalPassword = "1133"
+        )
+        assertEquals(100, store.getLocalSubscribersSnapshot().size)
+
+        // Build 51 authoritative HTML rows across page 1 (30 rows) and page 2 (21 rows)
+        fun buildPageHtml(range: IntRange, nextPageLink: String?): String = buildString {
+            append("<html><body><table><thead><tr>")
+            append("<th>SL</th><th>ID/IP</th><th>Client Name</th><th>Mobile</th><th>Package</th><th>Bill</th><th>Due</th><th>Status</th>")
+            append("</tr></thead><tbody>")
+            for (i in range) {
+                append("<tr><td>$i</td><td>SL@$i / 10.20.0.$i</td><td>Client $i</td><td>01711000%03d</td>".format(i))
+                append("<td>50 Mbps</td><td>1000</td><td>${if (i % 5 == 0) 1000 else 0}</td>")
+                append("<td>${if (i == 51) "Inactive" else "Active"}</td></tr>")
+            }
+            append("</tbody></table>")
+            if (nextPageLink != null) {
+                append("<ul class=\"pagination\"><li><a class=\"page-link\" href=\"$nextPageLink\">2</a></li></ul>")
+            }
+            append("</body></html>")
+        }
+
+        val requestedUrls = mutableListOf<String>()
+        var localCountWhenFirestoreCacheCleared = -1
+        var cacheClearCalls = 0
+
+        val syncService = PppoeClientListSyncService(
+            localStore = store,
+            adminSyncRepository = null,
+            cacheClearer = {
+                cacheClearCalls++
+                // Local store cache MUST already be cleared before saving retrieved records
+                localCountWhenFirestoreCacheCleared = store.getLocalSubscribersSnapshot().size
+                Result.success(Unit)
+            },
+            cookieProvider = { ".AspNet.ApplicationCookie=session_token" },
+            htmlFetcher = { url, cookie ->
+                requestedUrls += url
+                assertTrue(!cookie.isNullOrBlank())
+                when (url) {
+                    "https://rocketinternet.ispdigital.cloud/MACResellerClient/Index" -> HttpFetchOutcome(
+                        finalUrl = url,
+                        statusCode = 200,
+                        body = buildPageHtml(1..30, "/MACResellerClient/Index?page=2")
+                    )
+                    "https://rocketinternet.ispdigital.cloud/MACResellerClient/Index?page=2" -> HttpFetchOutcome(
+                        finalUrl = url,
+                        statusCode = 200,
+                        body = buildPageHtml(31..51, null)
+                    )
+                    else -> HttpFetchOutcome(finalUrl = url, statusCode = 404)
+                }
+            }
+        )
+
+        val result = syncService.synchronizeFromEndpoint()
+        assertTrue(result.success)
+        assertTrue(result.clearedLocalCache)
+        assertTrue(result.clearedFirestoreCache)
+        assertEquals(1, cacheClearCalls)
+        assertEquals(0, localCountWhenFirestoreCacheCleared)
+        assertEquals(51, result.syncedCount)
+        assertEquals(
+            listOf(
+                "https://rocketinternet.ispdigital.cloud/MACResellerClient/Index",
+                "https://rocketinternet.ispdigital.cloud/MACResellerClient/Index?page=2"
+            ),
+            requestedUrls
+        )
+
+        // Verify store & Dashboard ViewModel contain ONLY the 51 retrieved records
+        val saved = store.getLocalSubscribersSnapshot()
+        assertEquals(51, saved.size)
+        assertFalse(saved.any { it.subscriberKey.startsWith("cached_user_") })
+
+        val dashboardViewModel = PppoeDashboardViewModel(localStore = store, adminSyncRepository = null)
+        val dashState = dashboardViewModel.uiState.first { it.totalCount == 51 }
+        assertEquals(51, dashState.totalCount)
+        assertEquals(1, dashState.suspendedCount)
+        assertTrue(store.authenticateWithPppoe("SL@25", "1133").isSuccess)
+    }
+
+    @Test
+    fun clientListSyncService_preservesCacheWhenEndpointRequiresLogin() = runTest {
+        val tempFile = File.createTempFile("sync_service_login_guard_", ".json")
+        tempFile.deleteOnExit()
+        val store = CustomerLocalBridgeStore(tempFile)
+        store.upsertLocalSubscriber(
+            subscriberId = "SL@10",
+            pppoePassword = "1133",
+            customerName = "Existing Client",
+            phoneNumber = "01711000010",
+            packageName = "50 Mbps",
+            monthlyFeeBdt = 1000L,
+            dueAmountBdt = 0L,
+            billingCycle = "Monthly • Due 10th",
+            connectionStatus = ConnectionStatus.ACTIVE
+        )
+
+        var cacheClearCalls = 0
+        val syncService = PppoeClientListSyncService(
+            localStore = store,
+            adminSyncRepository = null,
+            cacheClearer = {
+                cacheClearCalls++
+                Result.success(Unit)
+            },
+            cookieProvider = { null },
+            htmlFetcher = { _, _ ->
+                HttpFetchOutcome(
+                    finalUrl = "https://rocketinternet.ispdigital.cloud/Account/Login",
+                    statusCode = 302,
+                    redirectedToLogin = true
+                )
+            }
+        )
+
+        val result = syncService.synchronizeFromEndpoint()
+        assertFalse(result.success)
+        assertTrue(result.needsPanelLogin)
+        assertEquals(0, cacheClearCalls)
+        assertEquals(1, store.getLocalSubscribersSnapshot().size)
+    }
+
+    @Test
+    fun clientListSyncService_parsesBadgeAttributeInactive_defaultsMissingDueToZero_andRejectsDashboardFallback() = runTest {
+        val htmlWithIconStatusAndNoDueCol = """
+            <html><body>
+              <table>
+                <thead>
+                  <tr><th>SL</th><th>ID/IP</th><th>Name</th><th>Package</th><th>Bill</th><th>Status</th></tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td>1</td><td>SL@110</td><td>Md. Rahim</td><td>50 Mbps</td><td>1000</td>
+                    <td><span class="badge badge-danger" title="Inactive"><i class="fa fa-times"></i></span></td>
+                  </tr>
+                </tbody>
+              </table>
+            </body></html>
+        """.trimIndent()
+        val parsed = PppoeClientListSyncService.parseClientListHtml(
+            htmlWithIconStatusAndNoDueCol,
+            PppoeClientListSyncService.ENDPOINT_URL
+        )
+        assertEquals(1, parsed.subscribers.size)
+        val row = parsed.subscribers.first()
+        assertEquals("SL@110", row.subscriberId)
+        assertEquals(1000L, row.monthlyFeeBdt)
+        assertEquals(0L, row.dueAmountBdt)
+        assertEquals(ConnectionStatus.SUSPENDED, row.connectionStatus)
+        assertEquals("Inactive", row.rawPanelStatus)
+
+        // Ensure non-authoritative fallback snapshot is rejected instead of replacing exact cache
+        val tempFile = File.createTempFile("fallback_guard_", ".json")
+        tempFile.deleteOnExit()
+        val store = CustomerLocalBridgeStore(tempFile)
+        val exactRows = listOf(
+            ExtractedMainPanelSubscriber(
+                subscriberId = "SL@110",
+                customerName = "Rahim",
+                phoneNumber = "01711000110",
+                packageName = "50 Mbps",
+                monthlyFeeBdt = 1000L,
+                dueAmountBdt = 0L,
+                connectionStatus = ConnectionStatus.ACTIVE
+            )
+        )
+        store.saveAuthoritativeRetrievedSubscribers(exactRows)
+
+        // Applying a non-authoritative snapshot must NOT insert extra keys
+        store.applyAutoSyncSnapshot(
+            AutoSyncSnapshot(
+                subscribers = listOf(
+                    ExtractedMainPanelSubscriber(
+                        subscriberId = "EXTRA_NOISE_99",
+                        customerName = "Noise",
+                        phoneNumber = "",
+                        packageName = "30 Mbps",
+                        monthlyFeeBdt = 500L,
+                        dueAmountBdt = 0L,
+                        connectionStatus = ConnectionStatus.ACTIVE
+                    )
+                ),
+                isAuthoritativeClientList = false,
+                sourceUrl = "https://rocketinternet.ispdigital.cloud/MacResellerDashboard/Index"
+            )
+        )
+        assertEquals(listOf("sl_110"), store.getLocalSubscribersSnapshot().map { it.subscriberKey })
+
+        val syncService = PppoeClientListSyncService(
+            localStore = store,
+            adminSyncRepository = null,
+            htmlFetcher = { url, _ -> HttpFetchOutcome(finalUrl = url, statusCode = 200, body = "<html><body>Empty</body></html>") }
+        )
+        val res = syncService.synchronizeFromEndpoint(
+            webViewFallbackFetcher = {
+                AutoSyncSnapshot(
+                    subscribers = listOf(
+                        ExtractedMainPanelSubscriber(
+                            subscriberId = "WRONG_PAGE_1",
+                            customerName = "Wrong",
+                            phoneNumber = "",
+                            packageName = "10 Mbps",
+                            monthlyFeeBdt = 500L,
+                            dueAmountBdt = 0L,
+                            connectionStatus = ConnectionStatus.ACTIVE
+                        )
+                    ),
+                    isAuthoritativeClientList = false,
+                    sourceUrl = "https://rocketinternet.ispdigital.cloud/MacResellerDashboard/Index"
+                )
+            }
+        )
+        assertFalse(res.success)
+        assertEquals(listOf("sl_110"), store.getLocalSubscribersSnapshot().map { it.subscriberKey })
+    }
+
+    @Test
+    fun pppoeUsersAtomicSyncService_clearsStaleAndBatchWritesExact51InSingleAtomicBatch() = runTest {
+        val tempFile = File.createTempFile("atomic_pppoe_51_", ".json")
+        tempFile.deleteOnExit()
+        val store = CustomerLocalBridgeStore(tempFile)
+
+        // Pre-populate fake Firestore 'pppoe_users' collection with 100 stale docs
+        val pppoeUsersCollection = linkedMapOf<String, String>()
+        (1..100).forEach { idx -> pppoeUsersCollection["stale_user_$idx"] = "batch_old" }
+
+        fun buildPageHtml(range: IntRange, nextLink: String?): String = buildString {
+            append("<html><body><table><thead><tr>")
+            append("<th>SL</th><th>ID/IP</th><th>Client Name</th><th>Mobile</th><th>Package</th><th>Bill</th><th>Due</th><th>Status</th>")
+            append("</tr></thead><tbody>")
+            for (i in range) {
+                append("<tr><td>$i</td><td>SL@$i / 10.30.0.$i</td><td>Client $i</td><td>01722000%03d</td>".format(i))
+                append("<td>40 Mbps</td><td>900</td><td>0</td><td>Active</td></tr>")
+            }
+            append("</tbody></table>")
+            if (nextLink != null) {
+                append("<ul class=\"pagination\"><li><a class=\"page-link\" href=\"$nextLink\">2</a></li></ul>")
+            }
+            append("</body></html>")
+        }
+
+        val directoryService = PppoeClientListSyncService(
+            localStore = store,
+            adminSyncRepository = null,
+            cookieProvider = { ".AspNet.ApplicationCookie=session_ok" },
+            htmlFetcher = { url, _ ->
+                when (url) {
+                    "https://rocketinternet.ispdigital.cloud/MACResellerClient/Index" -> HttpFetchOutcome(
+                        finalUrl = url,
+                        statusCode = 200,
+                        body = buildPageHtml(1..30, "/MACResellerClient/Index?page=2")
+                    )
+                    "https://rocketinternet.ispdigital.cloud/MACResellerClient/Index?page=2" -> HttpFetchOutcome(
+                        finalUrl = url,
+                        statusCode = 200,
+                        body = buildPageHtml(31..51, null)
+                    )
+                    else -> HttpFetchOutcome(finalUrl = url, statusCode = 404)
+                }
+            }
+        )
+
+        val atomicService = PppoeUsersAtomicSyncService(
+            endpointFetcher = { url, fallback -> directoryService.fetchRecordsFromEndpoint(url, fallback) },
+            atomicWriter = object : AtomicPppoeUsersWriter {
+                override suspend fun clearAndBatchWrite(
+                    records: List<ExtractedMainPanelSubscriber>,
+                    syncBatchId: String
+                ): AdminSyncRepository.AtomicPppoeUsersBatchOutcome {
+                    val newKeys = records.associateBy { MainPanelDomBridge.normalizeSubscriberKey(it.subscriberId) }
+                    val staleKeys = pppoeUsersCollection.keys.filter { it !in newKeys }
+                    val opsCount = staleKeys.size + newKeys.size
+                    val singleBatch = opsCount <= AdminSyncRepository.FIRESTORE_MAX_BATCH_OPS
+                    // Apply atomically to in-memory collection
+                    staleKeys.forEach { pppoeUsersCollection.remove(it) }
+                    newKeys.keys.forEach { key -> pppoeUsersCollection[key] = syncBatchId }
+                    return AdminSyncRepository.AtomicPppoeUsersBatchOutcome(
+                        clearedCount = staleKeys.size,
+                        writtenCount = newKeys.size,
+                        totalOperations = opsCount,
+                        usedSingleAtomicBatch = singleBatch,
+                        syncBatchId = syncBatchId
+                    )
+                }
+            },
+            directoryMirror = { fetched, fallbackPass ->
+                directoryService.synchronizeWithRetrievedRecords(
+                    records = fetched.subscribers,
+                    fallbackPortalPassword = fallbackPass,
+                    syncPppoeUsersCollection = false
+                )
+            },
+            batchIdProvider = { "atomic_batch_51" }
+        )
+
+        val result = atomicService.syncPppoeUsersAtomically()
+        assertTrue(result.success)
+        assertEquals(51, result.fetchedCount)
+        assertEquals(100, result.clearedCount)
+        assertEquals(51, result.writtenCount)
+        assertEquals(151, result.totalBatchOperations)
+        assertTrue(result.usedSingleAtomicBatch)
+        assertEquals("atomic_batch_51", result.syncBatchId)
+        assertEquals(51, result.directorySyncedCount)
+        assertEquals(51, pppoeUsersCollection.size)
+        assertFalse(pppoeUsersCollection.keys.any { it.startsWith("stale_user_") })
+        assertTrue(pppoeUsersCollection.values.all { it == "atomic_batch_51" })
+        assertEquals(51, store.getLocalSubscribersSnapshot().size)
+    }
+
+    @Test
+    fun pppoeUsersAtomicSyncService_abortsWithoutClearingOnLoginOrFailure() = runTest {
+        val pppoeUsersCollection = linkedMapOf("sl_existing_1" to "prev_batch")
+        var writerCalls = 0
+        var mirrorCalls = 0
+
+        val loginRequiredService = PppoeUsersAtomicSyncService(
+            endpointFetcher = { _, _ ->
+                com.example.customer.EndpointFetchResult(
+                    subscribers = emptyList(),
+                    needsPanelLogin = true,
+                    errorMessage = "Main Panel login required"
+                )
+            },
+            atomicWriter = object : AtomicPppoeUsersWriter {
+                override suspend fun clearAndBatchWrite(
+                    records: List<ExtractedMainPanelSubscriber>,
+                    syncBatchId: String
+                ): AdminSyncRepository.AtomicPppoeUsersBatchOutcome {
+                    writerCalls++
+                    return AdminSyncRepository.AtomicPppoeUsersBatchOutcome()
+                }
+            },
+            directoryMirror = { _, _ ->
+                mirrorCalls++
+                com.example.customer.PppoeEndpointSyncResult(success = true)
+            }
+        )
+
+        val loginResult = loginRequiredService.syncPppoeUsersAtomically()
+        assertFalse(loginResult.success)
+        assertTrue(loginResult.needsPanelLogin)
+        assertEquals(0, writerCalls)
+        assertEquals(0, mirrorCalls)
+        assertEquals(mapOf("sl_existing_1" to "prev_batch"), pppoeUsersCollection)
+
+        // Batch failure must leave pppoe_users collection intact and skip directory mirror
+        val failingWriteService = PppoeUsersAtomicSyncService(
+            endpointFetcher = { _, _ ->
+                com.example.customer.EndpointFetchResult(
+                    subscribers = listOf(
+                        ExtractedMainPanelSubscriber(
+                            subscriberId = "SL@99",
+                            customerName = "New User",
+                            phoneNumber = "",
+                            packageName = "50 Mbps",
+                            monthlyFeeBdt = 1000L,
+                            dueAmountBdt = 0L,
+                            connectionStatus = ConnectionStatus.ACTIVE
+                        )
+                    )
+                )
+            },
+            atomicWriter = object : AtomicPppoeUsersWriter {
+                override suspend fun clearAndBatchWrite(
+                    records: List<ExtractedMainPanelSubscriber>,
+                    syncBatchId: String
+                ): AdminSyncRepository.AtomicPppoeUsersBatchOutcome {
+                    throw IllegalStateException("Firestore transaction aborted")
+                }
+            },
+            directoryMirror = { _, _ ->
+                mirrorCalls++
+                com.example.customer.PppoeEndpointSyncResult(success = true)
+            }
+        )
+
+        val failedWriteResult = failingWriteService.syncPppoeUsersAtomically()
+        assertFalse(failedWriteResult.success)
+        assertTrue(failedWriteResult.errorMessage?.contains("aborted") == true)
+        assertEquals(0, mirrorCalls)
+        assertEquals(mapOf("sl_existing_1" to "prev_batch"), pppoeUsersCollection)
+    }
+
+    @Test
+    fun pppoeUsersAtomicSyncService_chunksBatchesWhenOperationsExceed500Limit() = runTest {
+        val pppoeUsersCollection = linkedMapOf<String, String>()
+        (1..200).forEach { idx -> pppoeUsersCollection["old_$idx"] = "old_batch" }
+
+        val new350Rows = (1..350).map { idx ->
+            ExtractedMainPanelSubscriber(
+                subscriberId = "SL@$idx",
+                customerName = "Client $idx",
+                phoneNumber = "01711000001",
+                packageName = "50 Mbps",
+                monthlyFeeBdt = 1000L,
+                dueAmountBdt = 0L,
+                connectionStatus = ConnectionStatus.ACTIVE
+            )
+        }
+
+        val largeService = PppoeUsersAtomicSyncService(
+            endpointFetcher = { _, _ ->
+                com.example.customer.EndpointFetchResult(subscribers = new350Rows)
+            },
+            atomicWriter = object : AtomicPppoeUsersWriter {
+                override suspend fun clearAndBatchWrite(
+                    records: List<ExtractedMainPanelSubscriber>,
+                    syncBatchId: String
+                ): AdminSyncRepository.AtomicPppoeUsersBatchOutcome {
+                    val newKeys = records.map { MainPanelDomBridge.normalizeSubscriberKey(it.subscriberId) }
+                    val staleKeys = pppoeUsersCollection.keys.filter { it !in newKeys }
+                    val totalOps = staleKeys.size + newKeys.size
+                    val singleBatch = totalOps <= AdminSyncRepository.FIRESTORE_MAX_BATCH_OPS
+                    staleKeys.forEach { pppoeUsersCollection.remove(it) }
+                    newKeys.forEach { pppoeUsersCollection[it] = syncBatchId }
+                    return AdminSyncRepository.AtomicPppoeUsersBatchOutcome(
+                        clearedCount = staleKeys.size,
+                        writtenCount = newKeys.size,
+                        totalOperations = totalOps,
+                        usedSingleAtomicBatch = singleBatch,
+                        syncBatchId = syncBatchId
+                    )
+                }
+            },
+            batchIdProvider = { "large_sync_batch" }
+        )
+
+        val result = largeService.syncPppoeUsersAtomically()
+        assertTrue(result.success)
+        assertEquals(200, result.clearedCount)
+        assertEquals(350, result.writtenCount)
+        assertEquals(550, result.totalBatchOperations)
+        assertFalse(result.usedSingleAtomicBatch)
+        assertEquals(350, pppoeUsersCollection.size)
+        assertTrue(pppoeUsersCollection.keys.none { it.startsWith("old_") })
+    }
+
+    @Test
+    fun localBridgeStore_removeSingleSubscriber_andMirrorUpdatesInPlaceWithoutRedundantEmissions() = runTest {
+        val tempFile = File.createTempFile("remove_and_idempotent_", ".json")
+        tempFile.deleteOnExit()
+        val store = CustomerLocalBridgeStore(tempFile)
+
+        val subA = SyncedSubscriber(
+            subscriberKey = "sl_101",
+            subscriberId = "SL@101",
+            customerName = "Rafiq Islam",
+            phoneNumber = "01711000101",
+            packageName = "50 Mbps",
+            monthlyFeeBdt = 1000L,
+            dueAmountBdt = 1000L,
+            connectionStatus = ConnectionStatus.DUE.name,
+            claimToken = MainPanelDomBridge.computeClaimToken("sl_101", "1133"),
+            updatedAt = Timestamp(100, 0)
+        )
+        val subB = SyncedSubscriber(
+            subscriberKey = "sl_102",
+            subscriberId = "SL@102",
+            customerName = "Karim Mia",
+            phoneNumber = "01711000102",
+            packageName = "30 Mbps",
+            monthlyFeeBdt = 800L,
+            dueAmountBdt = 0L,
+            connectionStatus = ConnectionStatus.ACTIVE.name,
+            claimToken = MainPanelDomBridge.computeClaimToken("sl_102", "1133"),
+            updatedAt = Timestamp(100, 0)
+        )
+
+        store.mirrorSyncedSubscribers(listOf(subA, subB))
+        assertEquals(2, store.getLocalSubscribersSnapshot().size)
+        val savedModifiedBefore = tempFile.lastModified()
+
+        // Re-mirroring with only server timestamp bump must NOT trigger redundant disk writes or duplicates
+        Thread.sleep(10L)
+        store.mirrorSyncedSubscribers(
+            listOf(
+                subA.copy(updatedAt = Timestamp(500, 0)),
+                subB.copy(updatedAt = Timestamp(500, 0))
+            )
+        )
+        assertEquals(savedModifiedBefore, tempFile.lastModified())
+        assertEquals(2, store.getLocalSubscribersSnapshot().size)
+
+        // Updating a real field on matching ID/IP updates existing record in-place without adding duplicate
+        store.mirrorSyncedSubscribers(
+            listOf(
+                subA.copy(dueAmountBdt = 0L, connectionStatus = ConnectionStatus.ACTIVE.name),
+                subB
+            )
+        )
+        val afterUpdate = store.getLocalSubscribersSnapshot()
+        assertEquals(2, afterUpdate.size)
+        assertEquals(0L, afterUpdate.first { it.subscriberKey == "sl_101" }.dueAmountBdt)
+
+        // Single delete removes only sl_101 & keeps sl_102 intact
+        val removed = store.removeLocalSubscriber("sl_101")
+        assertTrue(removed)
+        val remaining = store.getLocalSubscribersSnapshot()
+        assertEquals(1, remaining.size)
+        assertEquals("sl_102", remaining.first().subscriberKey)
+        assertFalse(store.removeLocalSubscriber("sl_101"))
+    }
+
+    @Test
+    fun mainPanelDomBridge_respectsAppliedSearchFilter_andEnforcesClientListUrl() {
+        assertTrue(MainPanelDomBridge.EXTRACT_SUBSCRIBERS_JS.contains("search: 'applied', page: 'all'"))
+        assertFalse(MainPanelDomBridge.EXTRACT_SUBSCRIBERS_JS.contains("search: 'none'"))
+
+        val strictScript = MainPanelDomBridge.buildAutoSyncSnapshotJs(
+            includeSameOriginDiscovery = true,
+            forceRefetchCurrentUrl = true,
+            preferredClientListUrl = com.example.webview.UrlPolicy.CLIENT_LIST_URL
+        )
+        assertTrue(strictScript.contains("MACResellerClient/Index"))
     }
 }

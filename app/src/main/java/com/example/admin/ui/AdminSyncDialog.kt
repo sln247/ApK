@@ -28,16 +28,22 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Chat
 import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.rounded.AccountCircle
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Cancel
+import androidx.compose.material.icons.rounded.CastConnected
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CloudSync
 import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.LinkOff
 import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.ScreenShare
+import androidx.compose.material.icons.rounded.StopScreenShare
 import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -91,6 +97,9 @@ import com.example.customer.MainPanelDomBridge
 import com.example.customer.MfsGateway
 import com.example.customer.MfsPayment
 import com.example.customer.PaymentStatus
+import com.example.customer.PppoeEndpointSyncResult
+import com.example.customer.ScreenShareSession
+import com.example.customer.SupportChatThread
 import com.example.customer.SyncedSubscriber
 import com.example.customer.authStateFlow
 import com.example.ui.components.ProvideSafeTextToolbar
@@ -118,6 +127,7 @@ enum class AdminSyncTab(val label: String) {
 fun AdminSyncDialog(
     initialTab: AdminSyncTab = AdminSyncTab.SYNC,
     onCaptureFromMainPanel: ((String?) -> Unit) -> Unit,
+    onFreshResyncFromPanel: (suspend () -> PppoeEndpointSyncResult)? = null,
     onShowMessage: (String) -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -146,9 +156,23 @@ fun AdminSyncDialog(
     val subscribers by viewModel.syncedSubscribers.collectAsStateWithLifecycle()
     val payments by viewModel.customerPayments.collectAsStateWithLifecycle()
     val complaints by viewModel.customerComplaints.collectAsStateWithLifecycle()
+    val supportChatThreads by viewModel.supportChatThreads.collectAsStateWithLifecycle()
+    val screenShareSessions by viewModel.screenShareSessions.collectAsStateWithLifecycle()
+    val activeChatThread by viewModel.activeChatThread.collectAsStateWithLifecycle()
+    val isChatSending by viewModel.isChatSending.collectAsStateWithLifecycle()
+    val activeChatMessages by viewModel.activeChatMessages.collectAsStateWithLifecycle()
+    val activeScreenViewerKey by viewModel.activeScreenViewerKey.collectAsStateWithLifecycle()
+    val activeScreenViewerSession by viewModel.activeScreenViewerSession.collectAsStateWithLifecycle()
     val pendingPaymentsCount = remember(payments) {
         payments.count { PaymentStatus.fromRaw(it.status) == PaymentStatus.SUBMITTED }
     }
+    val totalUnreadChats = remember(supportChatThreads) {
+        supportChatThreads.sumOf { it.unreadForAdmin.coerceAtLeast(0) }
+    }
+    val activeSharingCount = remember(screenShareSessions) {
+        screenShareSessions.count { it.status == "SHARING" || it.status == "REQUESTED" }
+    }
+    val inboxBadgeCount = pendingPaymentsCount + totalUnreadChats + activeSharingCount
 
     LaunchedEffect(currentUser?.uid) {
         viewModel.refreshAdminStatus(currentUser)
@@ -312,14 +336,14 @@ fun AdminSyncDialog(
                                             fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
                                             maxLines = 1
                                         )
-                                        if (tab == AdminSyncTab.INBOX && pendingPaymentsCount > 0) {
+                                        if (tab == AdminSyncTab.INBOX && inboxBadgeCount > 0) {
                                             Spacer(modifier = Modifier.width(6.dp))
                                             Surface(
                                                 color = StatusWarning,
                                                 shape = CircleShape
                                             ) {
                                                 Text(
-                                                    text = pendingPaymentsCount.toString(),
+                                                    text = inboxBadgeCount.toString(),
                                                     style = MaterialTheme.typography.labelSmall,
                                                     color = RocketNavyDeep,
                                                     fontWeight = FontWeight.Bold,
@@ -338,6 +362,7 @@ fun AdminSyncDialog(
                                     isBusy = isBusy,
                                     extractedRows = extractedRows,
                                     subscribers = subscribers,
+                                    canFreshResync = onFreshResyncFromPanel != null,
                                     onCaptureFromMainPanel = {
                                         onCaptureFromMainPanel { json ->
                                             viewModel.onWebExtractionResult(json)
@@ -347,6 +372,12 @@ fun AdminSyncDialog(
                                     onSyncCaptured = viewModel::syncCapturedRows,
                                     onApplyBatchPassword = viewModel::applyPortalPasswordToUnclaimed,
                                     onSyncLocalToCloud = viewModel::syncLocalCapturedToCloud,
+                                    onDeleteSubscriber = viewModel::deleteSingleSubscriber,
+                                    onDeleteAllSubscribers = { freshResync ->
+                                        viewModel.clearAllSubscribersAndOptionalResync(
+                                            if (freshResync) onFreshResyncFromPanel else null
+                                        )
+                                    },
                                     onUnlinkCustomer = viewModel::unlinkCustomerGoogleAccount,
                                     onSaveSingle = viewModel::saveSingleSubscriber
                                 )
@@ -364,6 +395,8 @@ fun AdminSyncDialog(
                                 AdminInboxTab(
                                     payments = payments,
                                     complaints = complaints,
+                                    chatThreads = supportChatThreads,
+                                    screenSessions = screenShareSessions,
                                     isBusy = isBusy,
                                     onCopyTrxId = { trxId ->
                                         val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
@@ -372,7 +405,11 @@ fun AdminSyncDialog(
                                     },
                                     onVerifyPayment = viewModel::approveCustomerPayment,
                                     onRejectPayment = viewModel::rejectCustomerPayment,
-                                    onUpdateComplaint = viewModel::updateComplaintStatus
+                                    onUpdateComplaint = viewModel::updateComplaintStatus,
+                                    onOpenChatThread = viewModel::openSupportChat,
+                                    onOpenScreenViewer = viewModel::openScreenViewer,
+                                    onRequestScreenShare = viewModel::requestScreenShareFromThread,
+                                    onEndScreenShare = viewModel::endScreenShare
                                 )
                             }
                         }
@@ -381,6 +418,37 @@ fun AdminSyncDialog(
             }
         }
         }
+    }
+
+    activeChatThread?.let { thread ->
+        AdminSupportChatDialog(
+            customerName = thread.customerName,
+            subscriberId = thread.subscriberId,
+            messages = activeChatMessages,
+            isSending = isChatSending,
+            onSendMessage = viewModel::sendAdminChatReply,
+            onDismiss = viewModel::closeSupportChat
+        )
+    }
+
+    activeScreenViewerKey?.let { key ->
+        val threadMatch = supportChatThreads.firstOrNull { it.subscriberKey == key }
+        val subMatch = subscribers.firstOrNull { it.subscriberKey == key }
+        RemoteScreenViewerDialog(
+            session = activeScreenViewerSession,
+            fallbackTitle = subMatch?.customerName ?: threadMatch?.customerName ?: key,
+            fallbackSubId = subMatch?.subscriberId ?: threadMatch?.subscriberId ?: key,
+            onRequestShare = {
+                viewModel.requestScreenShareFromThread(
+                    subscriberKey = key,
+                    subscriberId = subMatch?.subscriberId ?: threadMatch?.subscriberId ?: key,
+                    customerName = subMatch?.customerName ?: threadMatch?.customerName ?: key,
+                    linkedUserId = subMatch?.linkedUserId ?: threadMatch?.linkedUserId.orEmpty()
+                )
+            },
+            onEndShare = { viewModel.endScreenShare(key) },
+            onDismiss = viewModel::closeScreenViewer
+        )
     }
 }
 
@@ -488,11 +556,14 @@ private fun AdminSyncMainPanelTab(
     isBusy: Boolean,
     extractedRows: List<ExtractedMainPanelSubscriber>,
     subscribers: List<SyncedSubscriber>,
+    canFreshResync: Boolean,
     onCaptureFromMainPanel: () -> Unit,
     onClearCaptured: () -> Unit,
     onSyncCaptured: (String) -> Unit,
     onApplyBatchPassword: (String) -> Unit,
     onSyncLocalToCloud: () -> Unit,
+    onDeleteSubscriber: (SyncedSubscriber) -> Unit,
+    onDeleteAllSubscribers: (freshResync: Boolean) -> Unit,
     onUnlinkCustomer: (SyncedSubscriber) -> Unit,
     onSaveSingle: (
         subscriberId: String,
@@ -510,6 +581,8 @@ private fun AdminSyncMainPanelTab(
     var defaultPass by remember { mutableStateOf(MainPanelDomBridge.defaultPppoePortalPassword()) }
     var batchUnclaimedPass by remember { mutableStateOf(MainPanelDomBridge.defaultPppoePortalPassword()) }
     var showAddForm by remember { mutableStateOf(false) }
+    var subscriberPendingDelete by remember { mutableStateOf<SyncedSubscriber?>(null) }
+    var showClearAllDialog by remember { mutableStateOf(false) }
 
     var subId by remember { mutableStateOf("") }
     var pass by remember { mutableStateOf("") }
@@ -740,9 +813,8 @@ private fun AdminSyncMainPanelTab(
         }
 
         item {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
+            Column(
+                verticalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Text(
@@ -751,20 +823,51 @@ private fun AdminSyncMainPanelTab(
                     color = RocketCyan,
                     fontWeight = FontWeight.Bold
                 )
-                if (subscribers.isNotEmpty()) {
-                    TextButton(
-                        onClick = onSyncLocalToCloud,
-                        enabled = !isBusy,
-                        modifier = Modifier.testTag("admin_sync_local_cloud_button")
+                if (subscribers.isNotEmpty() || canFreshResync) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.fillMaxWidth()
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.CloudSync,
-                            contentDescription = null,
-                            tint = RocketCyan,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text("Sync Captured to Cloud", color = RocketCyan)
+                        if (subscribers.isNotEmpty()) {
+                            OutlinedButton(
+                                onClick = onSyncLocalToCloud,
+                                enabled = !isBusy,
+                                colors = ButtonDefaults.outlinedButtonColors(contentColor = RocketCyan),
+                                modifier = Modifier
+                                    .height(48.dp)
+                                    .testTag("admin_sync_local_cloud_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.CloudSync,
+                                    contentDescription = null,
+                                    tint = RocketCyan,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Sync Cloud", maxLines = 1)
+                            }
+                        }
+                        OutlinedButton(
+                            onClick = { showClearAllDialog = true },
+                            enabled = !isBusy,
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = StatusError),
+                            modifier = Modifier
+                                .height(48.dp)
+                                .testTag("admin_clear_all_subscribers_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.DeleteSweep,
+                                contentDescription = null,
+                                tint = StatusError,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = if (canFreshResync) "Clear / Fresh Sync" else "Clear All",
+                                maxLines = 1
+                            )
+                        }
                     }
                 }
             }
@@ -788,23 +891,28 @@ private fun AdminSyncMainPanelTab(
                         status = ConnectionStatus.fromRaw(item.connectionStatus)
                         showAddForm = true
                     }
+                    .testTag("admin_synced_subscriber_${item.subscriberKey}")
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    modifier = Modifier.padding(12.dp)
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.padding(start = 12.dp, top = 12.dp, bottom = 12.dp, end = 6.dp)
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = "${item.customerName} (${item.subscriberId})",
                             style = MaterialTheme.typography.titleSmall,
                             color = PureWhite,
-                            fontWeight = FontWeight.SemiBold
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                         Text(
                             text = "${item.packageName} • Fee ৳${item.monthlyFeeBdt}",
                             style = MaterialTheme.typography.bodySmall,
-                            color = LightTextSecondary
+                            color = LightTextSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                         Text(
                             text = when {
@@ -853,9 +961,128 @@ private fun AdminSyncMainPanelTab(
                             }
                         }
                     }
+                    IconButton(
+                        onClick = { subscriberPendingDelete = item },
+                        enabled = !isBusy,
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("admin_delete_subscriber_${item.subscriberKey}")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.DeleteOutline,
+                            contentDescription = "Delete ${item.subscriberId}",
+                            tint = StatusError
+                        )
+                    }
                 }
             }
         }
+    }
+
+    subscriberPendingDelete?.let { target ->
+        AlertDialog(
+            onDismissRequest = { if (!isBusy) subscriberPendingDelete = null },
+            containerColor = RocketNavySurface,
+            titleContentColor = PureWhite,
+            textContentColor = PureWhite,
+            title = {
+                Text(
+                    text = "Delete ${target.subscriberId}?",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                Text(
+                    text = "Remove ${target.customerName} (${target.subscriberId}) from Cloud Sync & local cache? They will not appear in Synced Subscribers until synced again.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = LightTextSecondary
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onDeleteSubscriber(target)
+                        subscriberPendingDelete = null
+                    },
+                    enabled = !isBusy,
+                    colors = ButtonDefaults.buttonColors(containerColor = StatusError, contentColor = PureWhite),
+                    modifier = Modifier.testTag("admin_confirm_delete_single_button")
+                ) {
+                    Text("Delete")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { subscriberPendingDelete = null },
+                    enabled = !isBusy
+                ) {
+                    Text("Cancel", color = RocketCyan)
+                }
+            }
+        )
+    }
+
+    if (showClearAllDialog) {
+        AlertDialog(
+            onDismissRequest = { if (!isBusy) showClearAllDialog = false },
+            containerColor = RocketNavySurface,
+            titleContentColor = PureWhite,
+            textContentColor = PureWhite,
+            title = {
+                Text(
+                    text = "Clear & Fresh Re-Sync",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                Text(
+                    text = if (canFreshResync) {
+                        "Clear all ${subscribers.size} synced subscriber(s) from Cloud & local cache, or wipe old records and immediately re-sync fresh data from Main Panel Client List."
+                    } else {
+                        "Clear all ${subscribers.size} synced subscriber(s) from Cloud Sync & local cache?"
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = LightTextSecondary
+                )
+            },
+            confirmButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TextButton(
+                        onClick = {
+                            onDeleteAllSubscribers(false)
+                            showClearAllDialog = false
+                        },
+                        enabled = !isBusy,
+                        modifier = Modifier.testTag("admin_confirm_delete_all_only_button")
+                    ) {
+                        Text("Delete All", color = StatusError)
+                    }
+                    if (canFreshResync) {
+                        Button(
+                            onClick = {
+                                onDeleteAllSubscribers(true)
+                                showClearAllDialog = false
+                            },
+                            enabled = !isBusy,
+                            colors = ButtonDefaults.buttonColors(containerColor = RocketBlue, contentColor = PureWhite),
+                            modifier = Modifier.testTag("admin_confirm_wipe_resync_button")
+                        ) {
+                            Text("Wipe & Fresh Sync")
+                        }
+                    }
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { showClearAllDialog = false },
+                    enabled = !isBusy
+                ) {
+                    Text("Cancel", color = RocketCyan)
+                }
+            }
+        )
     }
 }
 
@@ -913,11 +1140,17 @@ private fun AdminWalletsTab(
 private fun AdminInboxTab(
     payments: List<MfsPayment>,
     complaints: List<CustomerComplaint>,
+    chatThreads: List<SupportChatThread>,
+    screenSessions: List<ScreenShareSession>,
     isBusy: Boolean,
     onCopyTrxId: (String) -> Unit,
     onVerifyPayment: (MfsPayment) -> Unit,
     onRejectPayment: (MfsPayment, String) -> Unit,
-    onUpdateComplaint: (CustomerComplaint, ComplaintStatus) -> Unit
+    onUpdateComplaint: (CustomerComplaint, ComplaintStatus) -> Unit,
+    onOpenChatThread: (SupportChatThread) -> Unit,
+    onOpenScreenViewer: (String) -> Unit,
+    onRequestScreenShare: (String, String, String, String) -> Unit,
+    onEndScreenShare: (String) -> Unit
 ) {
     val pendingPayments = remember(payments) {
         payments.filter { PaymentStatus.fromRaw(it.status) == PaymentStatus.SUBMITTED }
@@ -934,7 +1167,200 @@ private fun AdminInboxTab(
             .fillMaxSize()
             .padding(14.dp)
     ) {
+        if (screenSessions.isNotEmpty()) {
+            item {
+                Text(
+                    text = "Remote Screen Share Sessions (${screenSessions.size})",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = RocketCyan,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+            items(screenSessions, key = { "screen_${it.subscriberKey}" }) { session ->
+                val statusColor = when (session.status) {
+                    "SHARING" -> StatusSuccess
+                    "REQUESTED" -> StatusWarning
+                    else -> LightTextSecondary
+                }
+                Surface(
+                    color = RocketNavySurface,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(1.dp, statusColor.copy(alpha = 0.5f), RoundedCornerShape(14.dp))
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(12.dp)) {
+                        Row(
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "${session.customerName.ifBlank { session.subscriberId }} (${session.subscriberId})",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = PureWhite,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = "${session.deviceInfo.ifBlank { "Rocket Care" }} • Frame #${session.frameSeq}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = LightTextSecondary
+                                )
+                            }
+                            Text(
+                                text = session.status,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = statusColor,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                            Button(
+                                onClick = { onOpenScreenViewer(session.subscriberKey) },
+                                colors = ButtonDefaults.buttonColors(containerColor = RocketBlue, contentColor = PureWhite),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(44.dp)
+                                    .testTag("inbox_view_screen_${session.subscriberKey}")
+                            ) {
+                                Icon(
+                                    imageVector = if (session.status == "SHARING") Icons.Rounded.CastConnected else Icons.Rounded.ScreenShare,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(if (session.status == "SHARING") "View Live" else "Open Viewer")
+                            }
+                            if (session.status != "ENDED") {
+                                OutlinedButton(
+                                    onClick = { onEndScreenShare(session.subscriberKey) },
+                                    colors = ButtonDefaults.outlinedButtonColors(contentColor = StatusError),
+                                    modifier = Modifier
+                                        .weight(0.6f)
+                                        .height(44.dp)
+                                ) {
+                                    Icon(imageVector = Icons.Rounded.StopScreenShare, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text("End")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         item {
+            Text(
+                text = "Customer Live Chats (${chatThreads.size})",
+                style = MaterialTheme.typography.titleSmall,
+                color = RocketCyan,
+                fontWeight = FontWeight.Bold
+            )
+        }
+        if (chatThreads.isEmpty()) {
+            item {
+                Surface(
+                    color = RocketNavySurface,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = "No customer chat conversations yet. Messages sent from Rocket Care will appear here.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = LightTextSecondary,
+                        modifier = Modifier.padding(12.dp)
+                    )
+                }
+            }
+        } else {
+            items(chatThreads, key = { "chat_${it.subscriberKey}" }) { thread ->
+                Surface(
+                    color = RocketNavySurface,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(
+                            1.dp,
+                            if (thread.unreadForAdmin > 0) StatusWarning.copy(alpha = 0.6f) else RocketNavyElevated,
+                            RoundedCornerShape(14.dp)
+                        )
+                        .clickable { onOpenChatThread(thread) }
+                        .testTag("inbox_chat_thread_${thread.subscriberKey}")
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(12.dp)) {
+                        Row(
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = "${thread.customerName.ifBlank { thread.subscriberId }} (${thread.subscriberId})",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = PureWhite,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.weight(1f)
+                            )
+                            if (thread.unreadForAdmin > 0) {
+                                Surface(color = StatusWarning, shape = CircleShape) {
+                                    Text(
+                                        text = "${thread.unreadForAdmin} New",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = RocketNavyDeep,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                    )
+                                }
+                            }
+                        }
+                        if (thread.lastMessage.isNotBlank()) {
+                            Text(
+                                text = thread.lastMessage,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = LightTextSecondary,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                            Button(
+                                onClick = { onOpenChatThread(thread) },
+                                colors = ButtonDefaults.buttonColors(containerColor = RocketBlue, contentColor = PureWhite),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(44.dp)
+                            ) {
+                                Icon(imageVector = Icons.AutoMirrored.Rounded.Chat, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Reply")
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    onRequestScreenShare(
+                                        thread.subscriberKey,
+                                        thread.subscriberId,
+                                        thread.customerName,
+                                        thread.linkedUserId
+                                    )
+                                },
+                                colors = ButtonDefaults.outlinedButtonColors(contentColor = RocketCyan),
+                                modifier = Modifier
+                                    .weight(0.75f)
+                                    .height(44.dp)
+                            ) {
+                                Icon(imageVector = Icons.Rounded.ScreenShare, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("Screen")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        item {
+            Spacer(modifier = Modifier.height(4.dp))
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,

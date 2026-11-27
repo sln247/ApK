@@ -12,6 +12,8 @@ sealed interface UriAction {
 object UrlPolicy {
     const val BASE_URL = "https://rocketinternet.ispdigital.cloud"
     const val USER_PORTAL_LOGIN_URL = "https://rocketinternet.ispdigital.cloud/Account/Login"
+    const val CLIENT_LIST_URL = "https://rocketinternet.ispdigital.cloud/MACResellerClient/Index"
+    const val ACTIVE_MONITORING_URL = "https://rocketinternet.ispdigital.cloud/MACResellerMonitoring/Index"
     const val BILL_PAYMENT_URL = "https://rocketinternet.ispdigital.cloud/BillPayment/Index"
     private const val PRIMARY_HOST = "rocketinternet.ispdigital.cloud"
     private const val TRUSTED_PARENT_DOMAIN = "ispdigital.cloud"

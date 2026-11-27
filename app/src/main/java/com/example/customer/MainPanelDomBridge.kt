@@ -108,7 +108,8 @@ object MainPanelDomBridge {
         var isInvalidIdToken = function(val) {
           var v = clean(val).toLowerCase();
           if (!v || v.length < 2) return true;
-          return /^(sl|s\.l|s\/l|sl\.|serial|no|no\.|total|grand total|sub total|id\/ip|id \/ ip|pppoe|username|user id|n\/a|none|null|-|--)$/.test(v);
+          if (/^(sl|s\.l|s\/l|sl\.|serial|no|no\.|total|grand total|sub total|id\/ip|id \/ ip|pppoe|username|user id|n\/a|none|null|-|--)$/.test(v)) return true;
+          return /^(total\s|grand\s*total|showing\s+\d+|no\s+data\s+available|no\s+matching\s+records)/.test(v);
         };
         var extractIpFromText = function(txt) {
           var m = clean(txt).match(/\b(\d{1,3}(?:\.\d{1,3}){3})\b/);
@@ -161,21 +162,38 @@ object MainPanelDomBridge {
           var hTxt = hEl ? (hEl.innerText || hEl.textContent || '') : '';
           return clean(path + ' ' + (doc.title || '') + ' ' + hTxt).toLowerCase();
         };
+        var extractPathLower = function(urlStr) {
+          try { return new URL(urlStr, window.location.href).pathname.toLowerCase(); } catch (_) { return ''; }
+        };
         var isNoiseFinancialOrTicketUrl = function(textLower) {
-          return /invoice|billing|billpay|payment|ledger|voucher|expense|ticket|complain|audit|mikrotik.*log|salary|staff|employee|notice|sms/.test(textLower);
+          return /invoice|billing|billpay|payment|ledger|voucher|expense|ticket|complain|audit|mikrotik.*log|salary|staff|employee|notice|sms|recharge|collection|history|statement|summary|dashboard/.test(textLower);
         };
         var isActiveMonitoringSignal = function(textLower) {
           if (/inactive|disconn|offline/.test(textLower) && !/active.*monitor|online/.test(textLower)) return false;
           return /active\s*client|active[-_\/ ]?client|client[-_\/ ]?monitor|active[-_\/ ]?monitor|active[-_\/ ]?user|active[-_\/ ]?pppoe|online[-_\/ ]?client|online[-_\/ ]?user|live[-_\/ ]?client/.test(textLower);
         };
+        var isNonListClientAction = function(textLower) {
+          return /\/(?:inactive|suspended|disabled|expired|pending|create|add|edit|delete|remove|renew|recharge)\b|\b(?:create\s*client|add\s*client|new\s*client|expired\s*client|inactive\s*client|suspend(?:ed)?\s*client)\b/.test(textLower);
+        };
+        var isAuthoritativeClientListPath = function(pathLower) {
+          if (!pathLower) return false;
+          var cleanPath = pathLower.replace(/\/+$/, '');
+          return /\/(?:macresellerclient|resellerclient|clients?|customers?|subscribers?)(?:\/index|\/list|\/all)?$/.test(cleanPath);
+        };
         var isClientListSignal = function(textLower) {
           if (isNoiseFinancialOrTicketUrl(textLower) || isActiveMonitoringSignal(textLower)) return false;
-          return /client\s*list|client[-_\/ ]?list|all\s*client|customer[-_\/ ]?list|subscriber[-_\/ ]?list|\/clients?(?:\/index)?(?:\?|$)|\/client\/list/.test(textLower);
+          if (isNonListClientAction(textLower) && !/all\s*client|client\s*list/.test(textLower)) return false;
+          return /client\s*list|client[-_\/ ]?list|all\s*client|customer[-_\/ ]?list|subscriber[-_\/ ]?list|\/(?:macresellerclient|resellerclient|clients?|customers?|subscribers?)(?:\/index|\/list|\/all)?(?:\?|\s|$)|\/client\/list/.test(textLower);
+        };
+        var isLoginDocument = function(doc) {
+          if (!doc) return false;
+          return !!doc.querySelector('input[type="password"]');
         };
         var getAllTableRows = function(doc, table) {
           try {
             if (doc === document && typeof window.jQuery === 'function' && window.jQuery.fn && window.jQuery.fn.DataTable && window.jQuery.fn.DataTable.isDataTable(table)) {
-              var dtNodes = window.jQuery(table).DataTable().rows().nodes();
+              var dt = window.jQuery(table).DataTable();
+              var dtNodes = dt.rows({ search: 'applied', page: 'all' }).nodes();
               if (dtNodes && dtNodes.length) {
                 return Array.prototype.slice.call(dtNodes);
               }
@@ -183,7 +201,14 @@ object MainPanelDomBridge {
           } catch (_) {}
           var bodyRows = table.querySelectorAll('tbody tr');
           if (!bodyRows.length) bodyRows = table.querySelectorAll('tr');
-          return Array.prototype.slice.call(bodyRows);
+          var directRows = [];
+          for (var i = 0; i < bodyRows.length; i++) {
+            var tr = bodyRows[i];
+            if (tr.closest && tr.closest('table') !== table) continue;
+            if (tr.parentElement && tr.parentElement.tagName === 'TFOOT') continue;
+            directRows.push(tr);
+          }
+          return directRows;
         };
         var getPaginationUrls = function(doc, baseUrl) {
           var urls = [];
@@ -209,12 +234,18 @@ object MainPanelDomBridge {
           var results = [];
           var detailQueue = [];
           var tables = doc.querySelectorAll('table');
+          var candidates = [];
+          var anyStrongIdTable = false;
           for (var t = 0; t < tables.length; t++) {
             var table = tables[t];
+            if (table.parentElement && table.parentElement.closest && table.parentElement.closest('table')) continue;
+            if (table.closest && table.closest('.dataTables_scrollHead')) continue;
             var headerCells = table.querySelectorAll('thead th, tr:first-child th');
             var headers = [];
             for (var h = 0; h < headerCells.length; h++) {
-              headers.push(clean(headerCells[h].innerText || headerCells[h].textContent).toLowerCase());
+              var th = headerCells[h];
+              if (th.closest && th.closest('table') !== table) continue;
+              headers.push(clean(th.innerText || th.textContent).toLowerCase());
             }
             if (headers.length < 2) continue;
 
@@ -250,8 +281,43 @@ object MainPanelDomBridge {
               if (idxMac < 0 && (hCol.includes('mac') || hCol.includes('caller'))) idxMac = j;
             }
             if (idxId < 0 && idxName < 0) continue;
-
             var bodyRows = getAllTableRows(doc, table);
+            if (!bodyRows.length) continue;
+            if (bestIdScore >= 55 && headers.length >= 3) {
+              anyStrongIdTable = true;
+            }
+            candidates.push({
+              table: table,
+              headersLen: headers.length,
+              bestIdScore: bestIdScore,
+              idxId: idxId,
+              idxName: idxName,
+              idxPhone: idxPhone,
+              idxPkg: idxPkg,
+              idxFee: idxFee,
+              idxDue: idxDue,
+              idxStatus: idxStatus,
+              idxPass: idxPass,
+              idxExpiry: idxExpiry,
+              idxZone: idxZone,
+              idxBox: idxBox,
+              idxConnType: idxConnType,
+              idxIp: idxIp,
+              idxMac: idxMac,
+              bodyRows: bodyRows
+            });
+          }
+
+          for (var cIdx = 0; cIdx < candidates.length; cIdx++) {
+            var cand = candidates[cIdx];
+            if (anyStrongIdTable && (cand.idxId < 0 || cand.bestIdScore < 55 || cand.headersLen < 3)) {
+              continue;
+            }
+            var idxId = cand.idxId, idxName = cand.idxName, idxPhone = cand.idxPhone, idxPkg = cand.idxPkg;
+            var idxFee = cand.idxFee, idxDue = cand.idxDue, idxStatus = cand.idxStatus, idxPass = cand.idxPass;
+            var idxExpiry = cand.idxExpiry, idxZone = cand.idxZone, idxBox = cand.idxBox, idxConnType = cand.idxConnType;
+            var idxIp = cand.idxIp, idxMac = cand.idxMac;
+            var bodyRows = cand.bodyRows;
             for (var r = 0; r < bodyRows.length; r++) {
               var row = bodyRows[r];
               if (row.querySelectorAll('th').length > 0) continue;
@@ -269,10 +335,31 @@ object MainPanelDomBridge {
               var phone = idxPhone >= 0 && cells[idxPhone] ? clean(cells[idxPhone].innerText || cells[idxPhone].textContent) : '';
               var pkg = idxPkg >= 0 && cells[idxPkg] ? clean(cells[idxPkg].innerText || cells[idxPkg].textContent) : 'Rocket Fiber Broadband';
               var fee = idxFee >= 0 && cells[idxFee] ? parseNum(cells[idxFee].innerText || cells[idxFee].textContent) : 0;
-              var due = idxDue >= 0 && cells[idxDue] ? parseNum(cells[idxDue].innerText || cells[idxDue].textContent) : fee;
+              var due = idxDue >= 0 && cells[idxDue] ? parseNum(cells[idxDue].innerText || cells[idxDue].textContent) : 0;
               var expText = idxExpiry >= 0 && cells[idxExpiry] ? clean(cells[idxExpiry].innerText || cells[idxExpiry].textContent) : '';
               var billingCycle = (expText && expText.length >= 3 && !/^[-n\/a]+$/i.test(expText)) ? ('Exp: ' + expText.slice(0, 32)) : '';
-              var statusRawText = idxStatus >= 0 && cells[idxStatus] ? clean(cells[idxStatus].innerText || cells[idxStatus].textContent) : '';
+              var statusCell = idxStatus >= 0 ? cells[idxStatus] : null;
+              var statusRawText = statusCell ? clean(statusCell.innerText || statusCell.textContent) : '';
+              if (!statusRawText && statusCell) {
+                var badgeEl = statusCell.querySelector('[title],[data-original-title],[aria-label],[data-status]');
+                if (badgeEl) {
+                  statusRawText = clean(
+                    badgeEl.getAttribute('data-status') ||
+                    badgeEl.getAttribute('title') ||
+                    badgeEl.getAttribute('data-original-title') ||
+                    badgeEl.getAttribute('aria-label') ||
+                    ''
+                  );
+                }
+                if (!statusRawText) {
+                  var statusHtmlLower = (statusCell.innerHTML || '').toLowerCase();
+                  if (/inactive|suspend|disable|badge-danger|label-danger|text-danger|btn-danger|fa-times|fa-ban/.test(statusHtmlLower)) {
+                    statusRawText = 'Inactive';
+                  } else if (/badge-success|label-success|text-success|fa-check/.test(statusHtmlLower)) {
+                    statusRawText = 'Active';
+                  }
+                }
+              }
               var statusRaw = statusRawText.toUpperCase();
               var isExpiredRow = statusRaw.includes('EXPIRE');
               var isInactiveRow = statusRaw.includes('INACTIVE') || statusRaw.includes('DISABLE') || statusRaw.includes('SUSPEND') || statusRaw.includes('LOCK') || statusRaw === 'OFF';
@@ -472,14 +559,19 @@ object MainPanelDomBridge {
 
     fun buildAutoSyncSnapshotJs(
         includeSameOriginDiscovery: Boolean,
-        forceRefetchCurrentUrl: Boolean = false
+        forceRefetchCurrentUrl: Boolean = false,
+        preferredClientListUrl: String = "",
+        preferredMonitoringUrl: String = ""
     ): String {
         val discoverFlag = if (includeSameOriginDiscovery) "true" else "false"
         val refetchFlag = if (forceRefetchCurrentUrl) "true" else "false"
+        val quotedPreferredClientUrl = JSONObject.quote(preferredClientListUrl.trim())
+        val quotedPreferredMonitorUrl = JSONObject.quote(preferredMonitoringUrl.trim())
         return """
             (function() {
               try {
                 $SHARED_DOM_HELPERS_JS
+                if (isLoginDocument(document)) return 'login_page';
                 var clientListMap = {};
                 var monitoringMap = {};
                 var detailQueue = [];
@@ -522,10 +614,20 @@ object MainPanelDomBridge {
                 };
 
                 var wallets = extractWalletsFromDoc(document);
+                var currentPathLower = extractPathLower(window.location.href);
                 var currentSignal = getDocSignalText(document, window.location.href);
                 var currentIsMonitoring = isActiveMonitoringSignal(currentSignal);
-                var currentIsClientList = isClientListSignal(currentSignal);
-                var currentIsNoise = isNoiseFinancialOrTicketUrl(currentSignal);
+                var prefClientLower = ($quotedPreferredClientUrl || '').toLowerCase();
+                var strictMacResellerMode = prefClientLower.includes('macresellerclient');
+                var isStrictClientPath = function(pLower) {
+                  if (!pLower) return false;
+                  var cleanP = pLower.replace(/\/+$/, '');
+                  return !strictMacResellerMode || /\/macresellerclient(?:\/index|\/list|\/all)?$/.test(cleanP);
+                };
+                var currentIsClientList = !currentIsMonitoring && isStrictClientPath(currentPathLower) && (
+                  isAuthoritativeClientListPath(currentPathLower) ||
+                  isClientListSignal(currentSignal)
+                );
                 var isAuthoritativeClientList = false;
                 var hasActiveMonitoringSnapshot = false;
                 var clientListUrl = currentIsClientList ? window.location.href : '';
@@ -544,12 +646,6 @@ object MainPanelDomBridge {
                     isAuthoritativeClientList = true;
                     detailQueue = detailQueue.concat(clRes.detailQueue).slice(0, 12);
                   }
-                } else if (!currentIsNoise) {
-                  var genRes = extractSubscribersFromDoc(document, window.location.href);
-                  if (genRes.rows.length > 0) {
-                    addClientRows(genRes.rows);
-                    detailQueue = detailQueue.concat(genRes.detailQueue).slice(0, 12);
-                  }
                 }
 
                 var discoveredUrls = [];
@@ -560,11 +656,31 @@ object MainPanelDomBridge {
                   discoveredUrls.push(window.location.href);
                 }
 
-                if ($discoverFlag) {
-                  var links = document.querySelectorAll('a[href]');
+                if ($discoverFlag || $refetchFlag) {
                   var seen = {};
-                  var currentPath = window.location.pathname;
                   seen[window.location.href] = true;
+                  var pushCandidateIfValid = function(rawTarget, bucket, requireClientList) {
+                    if (!rawTarget) return;
+                    try {
+                      var resolved = new URL(rawTarget, window.location.href);
+                      if (resolved.origin !== window.location.origin) return;
+                      if (seen[resolved.href]) return;
+                      var pLower = resolved.pathname.toLowerCase();
+                      if (isActiveMonitoringSignal(pLower) && requireClientList) return;
+                      if (requireClientList && isNonListClientAction(pLower)) return;
+                      seen[resolved.href] = true;
+                      bucket.push(resolved.href);
+                    } catch (_) {}
+                  };
+
+                  var prefClient = $quotedPreferredClientUrl;
+                  if (prefClient) pushCandidateIfValid(prefClient, clientListCandidateUrls, true);
+                  pushCandidateIfValid('/MACResellerClient/Index', clientListCandidateUrls, true);
+
+                  var prefMon = $quotedPreferredMonitorUrl;
+                  if (prefMon) pushCandidateIfValid(prefMon, activeMonitorCandidateUrls, false);
+
+                  var links = document.querySelectorAll('a[href]');
                   for (var i = 0; i < links.length; i++) {
                     var rawHref = links[i].getAttribute('href') || '';
                     if (!rawHref || rawHref.startsWith('#') || rawHref.startsWith('javascript:')) continue;
@@ -573,14 +689,17 @@ object MainPanelDomBridge {
                       if (u.origin !== window.location.origin) continue;
                       if (seen[u.href]) continue;
                       var linkText = clean(links[i].innerText || links[i].textContent || '');
-                      var full = (u.pathname + ' ' + u.search + ' ' + linkText).toLowerCase();
-                      if (/logout|logoff|signout|delete|remove|print|pdf|export|download|add|create/.test(full)) continue;
-                      seen[u.href] = true;
+                      var uPath = u.pathname.toLowerCase();
+                      var full = (uPath + ' ' + u.search + ' ' + linkText).toLowerCase();
+                      if (/logout|logoff|signout|delete|remove|print|pdf|export|download|add|create|edit/.test(full)) continue;
                       if (isActiveMonitoringSignal(full)) {
+                        seen[u.href] = true;
                         activeMonitorCandidateUrls.push(u.href);
-                      } else if (isClientListSignal(full)) {
+                      } else if (isStrictClientPath(uPath) && (isAuthoritativeClientListPath(uPath) || isClientListSignal(full))) {
+                        seen[u.href] = true;
                         clientListCandidateUrls.push(u.href);
                       } else if (/billpayment|bkash|nagad|rocket|wallet|merchant|setting/.test(full)) {
+                        seen[u.href] = true;
                         walletCandidateUrls.push(u.href);
                       }
                     } catch (_) {}
@@ -593,7 +712,7 @@ object MainPanelDomBridge {
                 }
 
                 discoveredUrls = discoveredUrls.concat(
-                  clientListCandidateUrls.slice(0, 2),
+                  clientListCandidateUrls.slice(0, 3),
                   activeMonitorCandidateUrls.slice(0, 2),
                   walletCandidateUrls.slice(0, 2)
                 );
@@ -639,28 +758,32 @@ object MainPanelDomBridge {
                 var fetchDoc = async function(targetUrl) {
                   var resp = await fetch(targetUrl, fetchOpts);
                   if (!resp.ok) return null;
+                  var finalPath = extractPathLower(resp.url || targetUrl);
+                  if (/\/account\/login|\/login$/.test(finalPath)) return null;
                   var ctype = (resp.headers.get('content-type') || '').toLowerCase();
                   if (!ctype.includes('text/html')) return null;
                   var html = await resp.text();
-                  return new DOMParser().parseFromString(html, 'text/html');
+                  var parsed = new DOMParser().parseFromString(html, 'text/html');
+                  if (isLoginDocument(parsed)) return null;
+                  return { doc: parsed, url: resp.url || targetUrl, pathLower: finalPath };
                 };
 
                 var runAsync = async function() {
-                  // 1. If we started on Client List or Active Monitoring, crawl any server-side pagination links
+                  // 1. If we started on Client List or Active Monitoring, crawl any fresh refetch + pagination links
                   if ($refetchFlag && (currentIsClientList || currentIsMonitoring)) {
                     var curRefetched = await fetchDoc(window.location.href);
-                    if (curRefetched) {
+                    if (curRefetched && curRefetched.doc) {
                       if (currentIsClientList) {
-                        clientListMap = {};
-                        var cr = extractSubscribersFromDoc(curRefetched, window.location.href);
+                        var cr = extractSubscribersFromDoc(curRefetched.doc, curRefetched.url);
                         if (cr.rows.length > 0) {
+                          clientListMap = {};
                           addClientRows(cr.rows);
                           isAuthoritativeClientList = true;
                         }
                       } else if (currentIsMonitoring) {
-                        monitoringMap = {};
-                        var mr = extractActiveMonitoringFromDoc(curRefetched);
+                        var mr = extractActiveMonitoringFromDoc(curRefetched.doc);
                         if (mr.length > 0) {
+                          monitoringMap = {};
                           addMonitoringRows(mr);
                           hasActiveMonitoringSnapshot = true;
                         }
@@ -669,12 +792,12 @@ object MainPanelDomBridge {
                   }
                   for (var cp = 0; cp < currentPagination.length; cp++) {
                     try {
-                      var pDoc = await fetchDoc(currentPagination[cp]);
-                      if (!pDoc) continue;
+                      var pRes = await fetchDoc(currentPagination[cp]);
+                      if (!pRes || !pRes.doc) continue;
                       if (currentIsClientList) {
-                        addClientRows(extractSubscribersFromDoc(pDoc, currentPagination[cp]).rows);
+                        addClientRows(extractSubscribersFromDoc(pRes.doc, pRes.url).rows);
                       } else if (currentIsMonitoring) {
-                        addMonitoringRows(extractActiveMonitoringFromDoc(pDoc));
+                        addMonitoringRows(extractActiveMonitoringFromDoc(pRes.doc));
                       }
                     } catch (_) {}
                   }
@@ -683,19 +806,24 @@ object MainPanelDomBridge {
                   for (var ci = 0; ci < clientListCandidateUrls.length && !isAuthoritativeClientList; ci++) {
                     try {
                       var clUrl = clientListCandidateUrls[ci];
-                      var clDoc = await fetchDoc(clUrl);
-                      if (!clDoc) continue;
-                      var clExtract = extractSubscribersFromDoc(clDoc, clUrl);
+                      var clRes = await fetchDoc(clUrl);
+                      if (!clRes || !clRes.doc) continue;
+                      if (isActiveMonitoringSignal(clRes.pathLower) || isNonListClientAction(clRes.pathLower)) continue;
+                      if (!isStrictClientPath(clRes.pathLower)) continue;
+                      if (!isAuthoritativeClientListPath(clRes.pathLower) && !isClientListSignal(getDocSignalText(clRes.doc, clRes.url))) continue;
+                      var clExtract = extractSubscribersFromDoc(clRes.doc, clRes.url);
                       if (clExtract.rows.length > 0) {
                         clientListMap = {};
                         addClientRows(clExtract.rows);
                         isAuthoritativeClientList = true;
-                        clientListUrl = clUrl;
+                        clientListUrl = clRes.url;
                         detailQueue = detailQueue.concat(clExtract.detailQueue).slice(0, 12);
-                        var clPages = getPaginationUrls(clDoc, clUrl);
+                        var clPages = getPaginationUrls(clRes.doc, clRes.url);
                         for (var clp = 0; clp < clPages.length; clp++) {
-                          var clPageDoc = await fetchDoc(clPages[clp]);
-                          if (clPageDoc) addClientRows(extractSubscribersFromDoc(clPageDoc, clPages[clp]).rows);
+                          var clPageRes = await fetchDoc(clPages[clp]);
+                          if (clPageRes && clPageRes.doc) {
+                            addClientRows(extractSubscribersFromDoc(clPageRes.doc, clPageRes.url).rows);
+                          }
                         }
                       }
                     } catch (_) {}
@@ -705,17 +833,19 @@ object MainPanelDomBridge {
                   for (var ai = 0; ai < activeMonitorCandidateUrls.length && !hasActiveMonitoringSnapshot; ai++) {
                     try {
                       var amUrl = activeMonitorCandidateUrls[ai];
-                      var amDoc = await fetchDoc(amUrl);
-                      if (!amDoc) continue;
-                      var amRows = extractActiveMonitoringFromDoc(amDoc);
+                      var amRes = await fetchDoc(amUrl);
+                      if (!amRes || !amRes.doc) continue;
+                      var amRows = extractActiveMonitoringFromDoc(amRes.doc);
                       if (amRows.length > 0) {
                         addMonitoringRows(amRows);
                         hasActiveMonitoringSnapshot = true;
-                        activeMonitoringUrl = amUrl;
-                        var amPages = getPaginationUrls(amDoc, amUrl);
+                        activeMonitoringUrl = amRes.url;
+                        var amPages = getPaginationUrls(amRes.doc, amRes.url);
                         for (var amp = 0; amp < amPages.length; amp++) {
-                          var amPageDoc = await fetchDoc(amPages[amp]);
-                          if (amPageDoc) addMonitoringRows(extractActiveMonitoringFromDoc(amPageDoc));
+                          var amPageRes = await fetchDoc(amPages[amp]);
+                          if (amPageRes && amPageRes.doc) {
+                            addMonitoringRows(extractActiveMonitoringFromDoc(amPageRes.doc));
+                          }
                         }
                       }
                     } catch (_) {}
@@ -724,9 +854,9 @@ object MainPanelDomBridge {
                   // 4. Inspect Wallet / Merchant pages ONLY for ISP wallet numbers
                   for (var wi = 0; wi < walletCandidateUrls.length && wi < 3; wi++) {
                     try {
-                      var wDoc = await fetchDoc(walletCandidateUrls[wi]);
-                      if (!wDoc) continue;
-                      var w = extractWalletsFromDoc(wDoc);
+                      var wRes = await fetchDoc(walletCandidateUrls[wi]);
+                      if (!wRes || !wRes.doc) continue;
+                      var w = extractWalletsFromDoc(wRes.doc);
                       if (!wallets.bkash && w.bkash) wallets.bkash = w.bkash;
                       if (!wallets.nagad && w.nagad) wallets.nagad = w.nagad;
                       if (!wallets.rocket && w.rocket) wallets.rocket = w.rocket;
@@ -740,9 +870,9 @@ object MainPanelDomBridge {
                     var key = (item.subscriberId || '').trim().toLowerCase();
                     if (!key || !clientListMap[key] || clientListMap[key].pppoePassword) continue;
                     try {
-                      var dDoc = await fetchDoc(item.url);
-                      if (!dDoc) continue;
-                      var pEl = dDoc.querySelector(
+                      var dRes = await fetchDoc(item.url);
+                      if (!dRes || !dRes.doc) continue;
+                      var pEl = dRes.doc.querySelector(
                         'input[name*="pppoepass" i], input[name*="password" i], input[name*="secret" i], input[id*="password" i], input[id*="secret" i]'
                       );
                       var foundPass = validPass(pEl ? pEl.value : '');

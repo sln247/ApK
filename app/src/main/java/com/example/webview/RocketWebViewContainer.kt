@@ -462,13 +462,19 @@ private fun configureWebView(
                         }
                         view.postDelayed({
                             view.evaluateJavascript(
-                                MainPanelDomBridge.buildAutoSyncSnapshotJs(includeSameOriginDiscovery = discoverLinks),
+                                MainPanelDomBridge.buildAutoSyncSnapshotJs(
+                                    includeSameOriginDiscovery = discoverLinks,
+                                    preferredClientListUrl = if (discoverLinks) UrlPolicy.CLIENT_LIST_URL else ""
+                                ),
                                 null
                             )
                         }, 900L)
                         view.postDelayed({
                             view.evaluateJavascript(
-                                MainPanelDomBridge.buildAutoSyncSnapshotJs(includeSameOriginDiscovery = false),
+                                MainPanelDomBridge.buildAutoSyncSnapshotJs(
+                                    includeSameOriginDiscovery = false,
+                                    preferredClientListUrl = UrlPolicy.CLIENT_LIST_URL
+                                ),
                                 null
                             )
                         }, 2800L)

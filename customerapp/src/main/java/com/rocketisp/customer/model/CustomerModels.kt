@@ -212,6 +212,69 @@ data class SyncedSubscriber(
     val claimToken: String = "",
     val linkedUserId: String = "",
     val syncedByAdminUid: String = "",
+    val rawPanelStatus: String = "",
+    val zoneArea: String = "",
+    val subZoneBox: String = "",
+    val connectionType: String = "",
+    val ipAddress: String = "",
+    val macAddress: String = "",
+    val activeOnline: Boolean = false,
+    val hasMonitoringSnapshot: Boolean = false,
+    val liveIp: String = "",
+    val uptime: String = "",
+    val callerIdMac: String = "",
+    val rxRate: String = "",
+    val txRate: String = "",
+    val rxTotal: String = "",
+    val txTotal: String = "",
+    val nasInterface: String = "",
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class SupportChatThread(
+    @DocumentId val id: String = "",
+    val subscriberKey: String = "",
+    val subscriberId: String = "",
+    val customerName: String = "",
+    val linkedUserId: String = "",
+    val lastMessage: String = "",
+    val lastSenderRole: String = "CUSTOMER",
+    val unreadForAdmin: Long = 0L,
+    val unreadForCustomer: Long = 0L,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class SupportChatMessage(
+    @DocumentId val id: String = "",
+    val subscriberKey: String = "",
+    val senderUid: String = "",
+    val senderRole: String = "CUSTOMER",
+    val senderName: String = "",
+    val text: String = "",
+    @ServerTimestamp val createdAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class ScreenShareSession(
+    @DocumentId val id: String = "",
+    val subscriberKey: String = "",
+    val subscriberId: String = "",
+    val customerName: String = "",
+    val linkedUserId: String = "",
+    val status: String = "ENDED",
+    val requestedByAdminUid: String = "",
+    val frameBase64: String = "",
+    val frameSeq: Long = 0L,
+    val frameWidth: Int = 0,
+    val frameHeight: Int = 0,
+    val deviceInfo: String = "",
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 )

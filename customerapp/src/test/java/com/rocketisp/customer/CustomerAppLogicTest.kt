@@ -129,4 +129,136 @@ class CustomerAppLogicTest {
         assertEquals("01800000002", merged.nagadMerchantNumber)
         assertEquals("01900000003", merged.rocketMerchantNumber)
     }
+
+    @Test
+    fun synthesizeBillingProfile_restoresDueAndTariffWhenProfileDocUnavailable() {
+        val synced = SyncedSubscriber(
+            subscriberKey = "sl_110",
+            subscriberId = "SL@110",
+            customerName = "Client 110",
+            phoneNumber = "01711112222",
+            packageName = "Rocket 50 Mbps",
+            monthlyFeeBdt = 1000L,
+            dueAmountBdt = 0L,
+            billingCycle = "Monthly • Paid",
+            connectionStatus = ConnectionStatus.ACTIVE.name
+        )
+        val config = IspPublicConfig(
+            bkashMerchantNumber = "01700000001",
+            nagadMerchantNumber = "01800000002",
+            rocketMerchantNumber = "01900000003"
+        )
+
+        val synthesized = CustomerPortalViewModel.synthesizeBillingProfile(
+            userId = "uid_care_1",
+            synced = synced,
+            config = config
+        )
+
+        assertEquals("uid_care_1", synthesized.userId)
+        assertEquals("SL@110", synthesized.subscriberId)
+        assertEquals("sl_110", synthesized.linkedSubscriberKey)
+        assertEquals("Rocket 50 Mbps", synthesized.packageName)
+        assertEquals(1000L, synthesized.monthlyFeeBdt)
+        assertEquals(0L, synthesized.dueAmountBdt)
+        assertEquals(ConnectionStatus.ACTIVE.name, synthesized.connectionStatus)
+        assertEquals("01700000001", synthesized.bkashMerchantNumber)
+    }
+
+    @Test
+    fun chatAndScreenShareModels_preserveMonitoringAndSessionDefaults() {
+        val sub = SyncedSubscriber(
+            subscriberKey = "sl_110",
+            subscriberId = "SL@110",
+            rawPanelStatus = "Inactive",
+            activeOnline = false,
+            hasMonitoringSnapshot = true,
+            zoneArea = "Zone A",
+            subZoneBox = "Box 4"
+        )
+        assertEquals("Inactive", sub.rawPanelStatus)
+        assertEquals("Zone A", sub.zoneArea)
+
+        val chatThread = com.rocketisp.customer.model.SupportChatThread(
+            subscriberKey = "sl_110",
+            subscriberId = "SL@110",
+            lastSenderRole = "CUSTOMER",
+            unreadForAdmin = 1L
+        )
+        assertEquals(1L, chatThread.unreadForAdmin)
+        assertEquals(0L, chatThread.unreadForCustomer)
+
+        val msg = com.rocketisp.customer.model.SupportChatMessage(
+            senderRole = "CUSTOMER",
+            text = "Hello Admin"
+        )
+        assertEquals("Hello Admin", msg.text)
+
+        val share = com.rocketisp.customer.model.ScreenShareSession(
+            subscriberKey = "sl_110",
+            status = "SHARING"
+        )
+        assertEquals("SHARING", share.status)
+        assertEquals(0L, share.frameSeq)
+    }
+
+    @Test
+    fun customerSessionPrefs_cachesAndClearsBillingProfileSnapshot() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        CustomerSessionPrefs.clearSession(context)
+        val profile = BillingProfile(
+            userId = "uid_cache_1",
+            customerName = "SL@110 Client",
+            subscriberId = "SL@110",
+            linkedSubscriberKey = "sl_110",
+            packageName = "Rocket 50 Mbps",
+            monthlyFeeBdt = 1000L,
+            dueAmountBdt = 0L,
+            billingCycle = "Monthly • Paid",
+            connectionStatus = ConnectionStatus.ACTIVE.name,
+            bkashMerchantNumber = "01700000001"
+        )
+        CustomerSessionPrefs.saveCachedBillingProfile(context, "uid_cache_1", profile)
+        val loaded = CustomerSessionPrefs.loadCachedBillingProfile(context, "uid_cache_1")
+        assertEquals("SL@110", loaded?.subscriberId)
+        assertEquals(0L, loaded?.dueAmountBdt)
+        assertEquals("Rocket 50 Mbps", loaded?.packageName)
+        assertEquals("01700000001", loaded?.bkashMerchantNumber)
+
+        CustomerSessionPrefs.clearSession(context)
+        assertNull(CustomerSessionPrefs.loadCachedBillingProfile(context, "uid_cache_1"))
+    }
+
+    @Test
+    fun mergeSyncedBillingProfile_keepsNewerVerifiedClearedProfileOverOlderSyncedDue() {
+        val verifiedProfile = BillingProfile(
+            userId = "uid_123",
+            customerName = "Client 110",
+            subscriberId = "SL@110",
+            linkedSubscriberKey = "sl_110",
+            packageName = "Rocket 50 Mbps",
+            monthlyFeeBdt = 1000L,
+            dueAmountBdt = 0L,
+            billingCycle = "Monthly • Due 10th",
+            connectionStatus = ConnectionStatus.ACTIVE.name,
+            updatedAt = Timestamp(9000L, 0)
+        )
+        val olderSynced = SyncedSubscriber(
+            subscriberKey = "sl_110",
+            subscriberId = "SL@110",
+            customerName = "Client 110",
+            packageName = "Rocket 50 Mbps",
+            monthlyFeeBdt = 1000L,
+            dueAmountBdt = 1000L,
+            connectionStatus = ConnectionStatus.DUE.name,
+            updatedAt = Timestamp(4000L, 0)
+        )
+        val merged = CustomerPortalViewModel.mergeSyncedBillingProfile(
+            base = verifiedProfile,
+            synced = olderSynced,
+            config = null
+        )
+        assertEquals(0L, merged.dueAmountBdt)
+        assertEquals(ConnectionStatus.ACTIVE.name, merged.connectionStatus)
+    }
 }

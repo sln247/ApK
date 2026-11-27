@@ -1,10 +1,17 @@
 package com.rocketisp.customer.ui
 
+import android.Manifest
+import android.app.Activity
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.media.projection.MediaProjectionManager
+import android.os.Build
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -15,6 +22,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -27,15 +35,19 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Chat
 import androidx.compose.material.icons.automirrored.rounded.Logout
+import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.AccountBalanceWallet
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AddCard
 import androidx.compose.material.icons.rounded.Cancel
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Info
@@ -46,20 +58,27 @@ import androidx.compose.material.icons.rounded.ReceiptLong
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Router
 import androidx.compose.material.icons.rounded.Schedule
+import androidx.compose.material.icons.rounded.ScreenShare
 import androidx.compose.material.icons.rounded.Speed
+import androidx.compose.material.icons.rounded.StopScreenShare
 import androidx.compose.material.icons.rounded.SupportAgent
 import androidx.compose.material.icons.rounded.Verified
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -77,8 +96,12 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.core.content.ContextCompat
 import androidx.credentials.CredentialManager
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -90,6 +113,7 @@ import com.rocketisp.customer.data.CustomerNetworkDiagnostics
 import com.rocketisp.customer.data.CustomerPortalRepository
 import com.rocketisp.customer.data.CustomerSessionPrefs
 import com.rocketisp.customer.data.NetworkDiagnosticReport
+import com.rocketisp.customer.data.PppoeClaimUtils
 import com.rocketisp.customer.model.BillingProfile
 import com.rocketisp.customer.model.ComplaintCategory
 import com.rocketisp.customer.model.ComplaintPriority
@@ -101,6 +125,10 @@ import com.rocketisp.customer.model.MfsGateway
 import com.rocketisp.customer.model.MfsPayment
 import com.rocketisp.customer.model.PaymentCategory
 import com.rocketisp.customer.model.PaymentStatus
+import com.rocketisp.customer.model.ScreenShareSession
+import com.rocketisp.customer.model.SupportChatMessage
+import com.rocketisp.customer.service.ScreenShareService
+import com.rocketisp.customer.ui.components.ProvideSafeTextToolbar
 import com.rocketisp.customer.ui.theme.JetBrainsMonoFontFamily
 import com.rocketisp.customer.ui.theme.LightTextSecondary
 import com.rocketisp.customer.ui.theme.PureWhite
@@ -130,13 +158,14 @@ fun CustomerPortalScreen(
     userEmail: String,
     credentialManager: CredentialManager,
     onShowMessage: (String) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    fallbackSubscriberKey: String = ""
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
     val viewModel: CustomerPortalViewModel = viewModel(
-        key = currentUserId,
+        key = "${currentUserId}_$fallbackSubscriberKey",
         factory = viewModelFactory {
             initializer {
                 val app = checkNotNull(
@@ -144,7 +173,9 @@ fun CustomerPortalScreen(
                 )
                 CustomerPortalViewModel(
                     repository = CustomerPortalRepository(app),
-                    currentUserId = currentUserId
+                    currentUserId = currentUserId,
+                    fallbackSubscriberKey = fallbackSubscriberKey,
+                    appContext = app.applicationContext
                 )
             }
         }
@@ -154,6 +185,12 @@ fun CustomerPortalScreen(
     val ispConfig by viewModel.ispPublicConfig.collectAsStateWithLifecycle()
     val paymentsState by viewModel.paymentsState.collectAsStateWithLifecycle()
     val complaintsState by viewModel.complaintsState.collectAsStateWithLifecycle()
+    val effectiveSubKey by viewModel.effectiveSubscriberKey.collectAsStateWithLifecycle()
+    val supportChatThread by viewModel.supportChatThread.collectAsStateWithLifecycle()
+    val supportChatMessages by viewModel.supportChatMessages.collectAsStateWithLifecycle()
+    val isChatSending by viewModel.isChatSending.collectAsStateWithLifecycle()
+    val screenShareSession by viewModel.screenShareSession.collectAsStateWithLifecycle()
+    val isLocalScreenSharing by ScreenShareService.isSharing.collectAsStateWithLifecycle()
     val isBusy by viewModel.isBusy.collectAsStateWithLifecycle()
     val selectedGateway by viewModel.selectedGateway.collectAsStateWithLifecycle()
     val gatewayFilter by viewModel.gatewayFilter.collectAsStateWithLifecycle()
@@ -164,6 +201,8 @@ fun CustomerPortalScreen(
     var showLinkPppoeDialog by remember { mutableStateOf(false) }
     var showPaymentDialog by remember { mutableStateOf(false) }
     var showComplaintDialog by remember { mutableStateOf(false) }
+    var showLiveChatDialog by remember { mutableStateOf(false) }
+    var showScreenShareConsentDialog by remember { mutableStateOf(false) }
     var complaintPrefillCategory by remember { mutableStateOf(ComplaintCategory.CONNECTION_DOWN) }
     var complaintPrefillSubject by remember { mutableStateOf("") }
     var complaintPrefillDescription by remember { mutableStateOf("") }
@@ -172,6 +211,81 @@ fun CustomerPortalScreen(
 
     var diagnosticReport by remember { mutableStateOf<NetworkDiagnosticReport?>(null) }
     var isRunningDiagnostics by remember { mutableStateOf(false) }
+
+    val currentProfile = (profileState as? CustomerUiState.Success)?.data
+    val unreadChatCount = (supportChatThread?.unreadForCustomer ?: 0L).toInt().coerceAtLeast(0)
+    val isScreenSharingActive = isLocalScreenSharing || screenShareSession?.status == "SHARING"
+
+    val resolvedShareKey = effectiveSubKey.ifBlank {
+        PppoeClaimUtils.normalizeSubscriberKey(
+            currentProfile?.subscriberId?.takeIf { it.isNotBlank() } ?: userDisplayName
+        )
+    }
+    val resolvedShareId = currentProfile?.subscriberId?.takeIf { it.isNotBlank() }
+        ?: userDisplayName.ifBlank { resolvedShareKey }
+    val resolvedShareName = currentProfile?.customerName?.takeIf { it.isNotBlank() }
+        ?: resolvedShareId
+
+    val mediaProjectionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        val data = result.data
+        if (result.resultCode == Activity.RESULT_OK && data != null && resolvedShareKey.length >= 2) {
+            ScreenShareService.start(
+                context = context,
+                resultCode = result.resultCode,
+                resultData = data,
+                subscriberKey = resolvedShareKey,
+                subscriberId = resolvedShareId,
+                customerName = resolvedShareName
+            )
+            onShowMessage("Screen sharing started with Rocket ISP Admin")
+        } else {
+            onShowMessage("Screen sharing permission cancelled")
+        }
+    }
+
+    val requestMediaProjectionIntent: () -> Unit = {
+        val mgr = context.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as? MediaProjectionManager
+        if (mgr == null) {
+            onShowMessage("Screen capture is not supported on this device")
+        } else if (resolvedShareKey.length < 2) {
+            onShowMessage("Please link your ID/IP (PPPoE) account before sharing screen")
+        } else {
+            runCatching {
+                mediaProjectionLauncher.launch(mgr.createScreenCaptureIntent())
+            }.onFailure {
+                onShowMessage("Could not launch screen share prompt")
+            }
+        }
+    }
+
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { _ ->
+        requestMediaProjectionIntent()
+    }
+
+    val launchScreenShareCapture: () -> Unit = {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) != PackageManager.PERMISSION_GRANTED
+        ) {
+            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        } else {
+            requestMediaProjectionIntent()
+        }
+    }
+
+    val stopScreenShareCapture: () -> Unit = {
+        if (isLocalScreenSharing) {
+            ScreenShareService.stop(context)
+        }
+        viewModel.declineOrEndScreenShare()
+        onShowMessage("Stopped screen sharing")
+    }
 
     val runDiagnosticsCheck: () -> Unit = {
         if (!isRunningDiagnostics) {
@@ -201,7 +315,6 @@ fun CustomerPortalScreen(
         }
     }
 
-    val currentProfile = (profileState as? CustomerUiState.Success)?.data
     val allPayments = (paymentsState as? CustomerUiState.Success)?.data.orEmpty()
     val allComplaints = (complaintsState as? CustomerUiState.Success)?.data.orEmpty()
     val filteredPayments = remember(allPayments, gatewayFilter) {
@@ -222,7 +335,11 @@ fun CustomerPortalScreen(
             subtitle = currentProfile?.subscriberId?.takeIf { it.isNotBlank() }
                 ?.let { "ID/IP: $it" }
                 ?: userEmail,
+            onRefresh = viewModel::refreshBillingData,
             onSignOut = {
+                if (isLocalScreenSharing) {
+                    ScreenShareService.stop(context)
+                }
                 CustomerSessionPrefs.clearSession(context)
                 CustomerAuthHelper.signOut(
                     credentialManager = credentialManager,
@@ -246,9 +363,13 @@ fun CustomerPortalScreen(
                     ispConfig = ispConfig,
                     payments = allPayments,
                     complaints = allComplaints,
+                    unreadChatCount = unreadChatCount,
+                    screenShareSession = screenShareSession,
+                    isScreenSharing = isScreenSharingActive,
                     diagnosticReport = diagnosticReport,
                     isRunningDiagnostics = isRunningDiagnostics,
                     onRunDiagnostics = runDiagnosticsCheck,
+                    onRefreshBilling = viewModel::refreshBillingData,
                     onLinkPppoeAccount = { showLinkPppoeDialog = true },
                     onEditContact = {
                         if (currentProfile != null) showContactDialog = true
@@ -267,6 +388,13 @@ fun CustomerPortalScreen(
                         showComplaintDialog = true
                     },
                     onOpenComplaintsTab = { activeSection = CustomerCareSection.COMPLAINTS },
+                    onOpenLiveChat = {
+                        viewModel.markSupportChatRead()
+                        showLiveChatDialog = true
+                    },
+                    onAcceptScreenShare = launchScreenShareCapture,
+                    onOpenScreenShareConsent = { showScreenShareConsentDialog = true },
+                    onStopOrDeclineScreenShare = stopScreenShareCapture,
                     modifier = Modifier.weight(1f)
                 )
             }
@@ -280,8 +408,11 @@ fun CustomerPortalScreen(
                     filteredPayments = filteredPayments,
                     selectedGateway = selectedGateway,
                     gatewayFilter = gatewayFilter,
+                    screenShareSession = screenShareSession,
+                    isScreenSharing = isScreenSharingActive,
                     onSelectGateway = viewModel::selectGateway,
                     onSetGatewayFilter = viewModel::setGatewayFilter,
+                    onRefreshBilling = viewModel::refreshBillingData,
                     onCopyMerchant = { label, number ->
                         copyTextToClipboard(context, label, number)
                         onShowMessage("Copied $label number: $number")
@@ -293,6 +424,8 @@ fun CustomerPortalScreen(
                     },
                     onOpenPaymentForm = { showPaymentDialog = true },
                     onSelectReceipt = { selectedReceipt = it },
+                    onAcceptScreenShare = launchScreenShareCapture,
+                    onStopOrDeclineScreenShare = stopScreenShareCapture,
                     modifier = Modifier.weight(1f)
                 )
             }
@@ -302,12 +435,25 @@ fun CustomerPortalScreen(
                     profile = currentProfile,
                     complaintsState = complaintsState,
                     statusFilter = complaintFilter,
+                    unreadChatCount = unreadChatCount,
+                    isScreenSharing = isScreenSharingActive,
                     onSelectFilter = viewModel::setComplaintFilter,
                     onOpenNewComplaint = {
                         complaintPrefillCategory = ComplaintCategory.CONNECTION_DOWN
                         complaintPrefillSubject = ""
                         complaintPrefillDescription = ""
                         showComplaintDialog = true
+                    },
+                    onOpenLiveChat = {
+                        viewModel.markSupportChatRead()
+                        showLiveChatDialog = true
+                    },
+                    onToggleScreenShare = {
+                        if (isScreenSharingActive) {
+                            stopScreenShareCapture()
+                        } else {
+                            showScreenShareConsentDialog = true
+                        }
                     },
                     onSelectComplaint = { selectedComplaint = it },
                     modifier = Modifier.weight(1f)
@@ -443,12 +589,34 @@ fun CustomerPortalScreen(
             onDismiss = { selectedComplaint = null }
         )
     }
+
+    if (showLiveChatDialog) {
+        CustomerLiveChatDialog(
+            subscriberId = resolvedShareId,
+            messages = supportChatMessages,
+            isSending = isChatSending,
+            onSendMessage = viewModel::sendSupportChatMessage,
+            onDismiss = { showLiveChatDialog = false }
+        )
+    }
+
+    if (showScreenShareConsentDialog) {
+        ScreenShareConsentDialog(
+            subscriberId = resolvedShareId,
+            onConfirm = {
+                showScreenShareConsentDialog = false
+                launchScreenShareCapture()
+            },
+            onDismiss = { showScreenShareConsentDialog = false }
+        )
+    }
 }
 
 @Composable
 private fun CustomerPortalHeader(
     userDisplayName: String,
     subtitle: String,
+    onRefresh: () -> Unit,
     onSignOut: () -> Unit
 ) {
     Row(
@@ -475,6 +643,19 @@ private fun CustomerPortalHeader(
                 color = RocketCyan,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
+            )
+        }
+
+        IconButton(
+            onClick = onRefresh,
+            modifier = Modifier
+                .size(48.dp)
+                .testTag("customer_refresh_button")
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Refresh,
+                contentDescription = "Refresh Billing & Tariff",
+                tint = RocketCyan
             )
         }
 
@@ -589,15 +770,23 @@ private fun CustomerOverviewSection(
     ispConfig: IspPublicConfig?,
     payments: List<MfsPayment>,
     complaints: List<CustomerComplaint>,
+    unreadChatCount: Int,
+    screenShareSession: ScreenShareSession?,
+    isScreenSharing: Boolean,
     diagnosticReport: NetworkDiagnosticReport?,
     isRunningDiagnostics: Boolean,
     onRunDiagnostics: () -> Unit,
+    onRefreshBilling: () -> Unit,
     onLinkPppoeAccount: () -> Unit,
     onEditContact: () -> Unit,
     onPayDueBill: () -> Unit,
     onOpenBillTab: () -> Unit,
     onOpenComplaint: (ComplaintCategory, String, String) -> Unit,
     onOpenComplaintsTab: () -> Unit,
+    onOpenLiveChat: () -> Unit,
+    onAcceptScreenShare: () -> Unit,
+    onOpenScreenShareConsent: () -> Unit,
+    onStopOrDeclineScreenShare: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val openComplaintsCount = remember(complaints) {
@@ -619,6 +808,16 @@ private fun CustomerOverviewSection(
         verticalArrangement = Arrangement.spacedBy(16.dp),
         modifier = modifier.fillMaxSize()
     ) {
+        if (isScreenSharing || screenShareSession?.status == "REQUESTED" || screenShareSession?.status == "SHARING") {
+            item {
+                ScreenShareStatusBanner(
+                    session = screenShareSession,
+                    isScreenSharing = isScreenSharing,
+                    onAllowAndShare = onAcceptScreenShare,
+                    onStopOrDecline = onStopOrDeclineScreenShare
+                )
+            }
+        }
         if (!ispConfig?.supportNotice.isNullOrBlank()) {
             item {
                 Surface(
@@ -730,7 +929,10 @@ private fun CustomerOverviewSection(
                     }
                 }
 
-                is CustomerUiState.Error -> ErrorBannerCard(profileState.message)
+                is CustomerUiState.Error -> ErrorBannerCard(
+                    message = profileState.message,
+                    onRetry = onRefreshBilling
+                )
                 is CustomerUiState.Success -> {
                     val profile = profileState.data
                     if (profile == null) {
@@ -819,6 +1021,38 @@ private fun CustomerOverviewSection(
                         icon = Icons.Rounded.NetworkCheck,
                         onClick = onRunDiagnostics,
                         testTag = "overview_diagnostics_tile",
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    QuickServiceTile(
+                        title = "Live Chat",
+                        subtitle = if (unreadChatCount > 0) {
+                            "$unreadChatCount new message(s) from Admin"
+                        } else {
+                            "Chat online with ISP Admin"
+                        },
+                        icon = Icons.AutoMirrored.Rounded.Chat,
+                        onClick = onOpenLiveChat,
+                        testTag = "overview_live_chat_tile",
+                        modifier = Modifier.weight(1f)
+                    )
+                    QuickServiceTile(
+                        title = if (isScreenSharing) "Stop Share" else "Share Screen",
+                        subtitle = if (isScreenSharing) {
+                            "Live view active with Admin"
+                        } else {
+                            "Remote support with ISP Admin"
+                        },
+                        icon = if (isScreenSharing) Icons.Rounded.StopScreenShare else Icons.Rounded.ScreenShare,
+                        onClick = {
+                            if (isScreenSharing) onStopOrDeclineScreenShare()
+                            else onOpenScreenShareConsent()
+                        },
+                        testTag = "overview_screen_share_tile",
                         modifier = Modifier.weight(1f)
                     )
                 }
@@ -925,13 +1159,18 @@ private fun CustomerBillPaySection(
     filteredPayments: List<MfsPayment>,
     selectedGateway: MfsGateway,
     gatewayFilter: MfsGateway?,
+    screenShareSession: ScreenShareSession?,
+    isScreenSharing: Boolean,
     onSelectGateway: (MfsGateway) -> Unit,
     onSetGatewayFilter: (MfsGateway?) -> Unit,
+    onRefreshBilling: () -> Unit,
     onCopyMerchant: (String, String) -> Unit,
     onLinkPppoeAccount: () -> Unit,
     onEditContact: () -> Unit,
     onOpenPaymentForm: () -> Unit,
     onSelectReceipt: (MfsPayment) -> Unit,
+    onAcceptScreenShare: () -> Unit,
+    onStopOrDeclineScreenShare: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     LazyColumn(
@@ -939,6 +1178,17 @@ private fun CustomerBillPaySection(
         verticalArrangement = Arrangement.spacedBy(16.dp),
         modifier = modifier.fillMaxSize()
     ) {
+        if (isScreenSharing || screenShareSession?.status == "REQUESTED" || screenShareSession?.status == "SHARING") {
+            item {
+                ScreenShareStatusBanner(
+                    session = screenShareSession,
+                    isScreenSharing = isScreenSharing,
+                    onAllowAndShare = onAcceptScreenShare,
+                    onStopOrDecline = onStopOrDeclineScreenShare
+                )
+            }
+        }
+
         item {
             when (profileState) {
                 CustomerUiState.Loading -> {
@@ -952,7 +1202,10 @@ private fun CustomerBillPaySection(
                     }
                 }
 
-                is CustomerUiState.Error -> ErrorBannerCard(profileState.message)
+                is CustomerUiState.Error -> ErrorBannerCard(
+                    message = profileState.message,
+                    onRetry = onRefreshBilling
+                )
                 is CustomerUiState.Success -> {
                     val profile = profileState.data
                     if (profile == null) {
@@ -1119,8 +1372,12 @@ private fun CustomerComplaintsTab(
     profile: BillingProfile?,
     complaintsState: CustomerUiState<List<CustomerComplaint>>,
     statusFilter: ComplaintStatus?,
+    unreadChatCount: Int,
+    isScreenSharing: Boolean,
     onSelectFilter: (ComplaintStatus?) -> Unit,
     onOpenNewComplaint: () -> Unit,
+    onOpenLiveChat: () -> Unit,
+    onToggleScreenShare: () -> Unit,
     onSelectComplaint: (CustomerComplaint) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -1209,6 +1466,61 @@ private fun CustomerComplaintsTab(
                             text = stringResource(R.string.complaint_new_button),
                             style = MaterialTheme.typography.labelLarge
                         )
+                    }
+
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        OutlinedButton(
+                            onClick = onOpenLiveChat,
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = RocketCyan),
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("complaints_live_chat_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.Chat,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = if (unreadChatCount > 0) "Live Chat ($unreadChatCount)" else "Live Chat",
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+
+                        OutlinedButton(
+                            onClick = onToggleScreenShare,
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                contentColor = if (isScreenSharing) StatusWarning else RocketCyan
+                            ),
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("complaints_screen_share_button")
+                        ) {
+                            Icon(
+                                imageVector = if (isScreenSharing) {
+                                    Icons.Rounded.StopScreenShare
+                                } else {
+                                    Icons.Rounded.ScreenShare
+                                },
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = if (isScreenSharing) "Stop Share" else "Share Screen",
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                     }
                 }
             }
@@ -1491,7 +1803,10 @@ private fun ComplaintRow(
 }
 
 @Composable
-private fun ErrorBannerCard(message: String) {
+private fun ErrorBannerCard(
+    message: String,
+    onRetry: (() -> Unit)? = null
+) {
     Surface(
         color = StatusError.copy(alpha = 0.16f),
         shape = RoundedCornerShape(16.dp),
@@ -1499,12 +1814,28 @@ private fun ErrorBannerCard(message: String) {
             .fillMaxWidth()
             .border(1.dp, StatusError.copy(alpha = 0.5f), RoundedCornerShape(16.dp))
     ) {
-        Text(
-            text = message,
-            style = MaterialTheme.typography.bodyMedium,
-            color = PureWhite,
-            modifier = Modifier.padding(16.dp)
-        )
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+            modifier = Modifier.padding(14.dp)
+        ) {
+            Text(
+                text = message,
+                style = MaterialTheme.typography.bodyMedium,
+                color = PureWhite,
+                modifier = Modifier.weight(1f)
+            )
+            if (onRetry != null) {
+                Spacer(modifier = Modifier.width(10.dp))
+                OutlinedButton(
+                    onClick = onRetry,
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = RocketCyan),
+                    modifier = Modifier.height(44.dp)
+                ) {
+                    Text("Retry")
+                }
+            }
+        }
     }
 }
 
@@ -2357,4 +2688,366 @@ private fun sharePaymentReceipt(
 private fun copyTextToClipboard(context: Context, label: String, text: String) {
     val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
     clipboard.setPrimaryClip(ClipData.newPlainText(label, text))
+}
+
+@Composable
+private fun ScreenShareStatusBanner(
+    session: ScreenShareSession?,
+    isScreenSharing: Boolean,
+    onAllowAndShare: () -> Unit,
+    onStopOrDecline: () -> Unit
+) {
+    val isActive = isScreenSharing || session?.status == "SHARING"
+    val borderColor = if (isActive) StatusSuccess else RocketCyan
+    Surface(
+        color = if (isActive) StatusSuccess.copy(alpha = 0.14f) else RocketBlue.copy(alpha = 0.2f),
+        shape = RoundedCornerShape(16.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .border(1.dp, borderColor.copy(alpha = 0.65f), RoundedCornerShape(16.dp))
+            .testTag("screen_share_status_banner")
+    ) {
+        Column(
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+            modifier = Modifier.padding(14.dp)
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    imageVector = if (isActive) Icons.Rounded.StopScreenShare else Icons.Rounded.ScreenShare,
+                    contentDescription = null,
+                    tint = borderColor,
+                    modifier = Modifier.size(22.dp)
+                )
+                Spacer(modifier = Modifier.width(10.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = if (isActive) {
+                            "Remote Screen Share Active"
+                        } else {
+                            "Admin Requested Remote Screen Share"
+                        },
+                        style = MaterialTheme.typography.titleSmall,
+                        color = PureWhite,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = if (isActive) {
+                            "Live view is visible to Rocket ISP Admin. Tap Stop anytime."
+                        } else {
+                            "Allow ISP Support Admin to view your device screen for remote help."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = LightTextSecondary
+                    )
+                }
+            }
+
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                if (!isActive) {
+                    Button(
+                        onClick = onAllowAndShare,
+                        colors = ButtonDefaults.buttonColors(containerColor = RocketBlue, contentColor = PureWhite),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .testTag("accept_screen_share_button")
+                    ) {
+                        Text("Allow & Share", maxLines = 1)
+                    }
+                    OutlinedButton(
+                        onClick = onStopOrDecline,
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = StatusError),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .testTag("decline_screen_share_button")
+                    ) {
+                        Text("Decline", maxLines = 1)
+                    }
+                } else {
+                    Button(
+                        onClick = onStopOrDecline,
+                        colors = ButtonDefaults.buttonColors(containerColor = StatusError, contentColor = PureWhite),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("stop_screen_share_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.StopScreenShare,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Stop Screen Sharing")
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ScreenShareConsentDialog(
+    subscriberId: String,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = RocketNavySurface,
+        titleContentColor = PureWhite,
+        textContentColor = LightTextSecondary,
+        title = {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    imageVector = Icons.Rounded.ScreenShare,
+                    contentDescription = null,
+                    tint = RocketCyan,
+                    modifier = Modifier.size(22.dp)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = "Remote Screen Share",
+                    fontWeight = FontWeight.Bold
+                )
+            }
+        },
+        text = {
+            Text(
+                text = "Your screen view for ID/IP $subscriberId will be streamed live to Rocket ISP Manager Admin for troubleshooting. Android will ask for your screen capture permission, and you can stop sharing anytime from the banner or notification."
+            )
+        },
+        confirmButton = {
+            Button(
+                onClick = onConfirm,
+                colors = ButtonDefaults.buttonColors(containerColor = RocketBlue, contentColor = PureWhite),
+                modifier = Modifier
+                    .height(48.dp)
+                    .testTag("confirm_screen_share_consent_button")
+            ) {
+                Text("Allow & Share")
+            }
+        },
+        dismissButton = {
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier.height(48.dp)
+            ) {
+                Text("Cancel", color = LightTextSecondary)
+            }
+        }
+    )
+}
+
+@Composable
+private fun CustomerLiveChatDialog(
+    subscriberId: String,
+    messages: List<SupportChatMessage>,
+    isSending: Boolean,
+    onSendMessage: (String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var draft by remember { mutableStateOf("") }
+    val listState = rememberLazyListState()
+    val timeFormat = remember { SimpleDateFormat("hh:mm a", Locale.US) }
+
+    LaunchedEffect(messages.size) {
+        if (messages.isNotEmpty()) {
+            listState.animateScrollToItem(messages.lastIndex)
+        }
+    }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        ProvideSafeTextToolbar {
+            Surface(
+                color = RocketNavy,
+                shape = RoundedCornerShape(22.dp),
+                modifier = Modifier
+                    .fillMaxWidth(0.95f)
+                    .fillMaxHeight(0.84f)
+                    .border(1.dp, RocketCyan.copy(alpha = 0.5f), RoundedCornerShape(22.dp))
+                    .testTag("customer_live_chat_dialog")
+            ) {
+                Column(modifier = Modifier.fillMaxSize()) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(RocketNavyDeep)
+                            .padding(horizontal = 16.dp, vertical = 12.dp)
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "ISP Admin Live Chat",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = PureWhite,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = "Connected ID/IP: $subscriberId",
+                                fontFamily = JetBrainsMonoFontFamily,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = RocketCyan
+                            )
+                        }
+                        IconButton(
+                            onClick = onDismiss,
+                            modifier = Modifier
+                                .size(48.dp)
+                                .testTag("customer_chat_close_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = "Close Live Chat",
+                                tint = PureWhite
+                            )
+                        }
+                    }
+
+                    HorizontalDivider(color = RocketNavyElevated)
+
+                    if (messages.isEmpty()) {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxWidth()
+                                .padding(24.dp)
+                        ) {
+                            Text(
+                                text = "Send a message below to chat directly with your ISP Admin.",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = LightTextSecondary,
+                                textAlign = TextAlign.Center
+                            )
+                        }
+                    } else {
+                        LazyColumn(
+                            state = listState,
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 12.dp)
+                        ) {
+                            items(
+                                messages,
+                                key = { it.id.ifBlank { "${it.senderUid}_${it.text.hashCode()}_${it.createdAt?.seconds ?: 0L}" } }
+                            ) { msg ->
+                                val isCustomerMsg = msg.senderRole.equals("CUSTOMER", ignoreCase = true)
+                                Row(
+                                    horizontalArrangement = if (isCustomerMsg) Arrangement.End else Arrangement.Start,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Surface(
+                                        color = if (isCustomerMsg) RocketBlue else RocketNavySurface,
+                                        shape = RoundedCornerShape(16.dp),
+                                        modifier = Modifier
+                                            .fillMaxWidth(0.84f)
+                                            .border(
+                                                1.dp,
+                                                if (isCustomerMsg) RocketCyan.copy(alpha = 0.4f) else RocketNavyElevated,
+                                                RoundedCornerShape(16.dp)
+                                            )
+                                    ) {
+                                        Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp)) {
+                                            Text(
+                                                text = if (isCustomerMsg) "You" else "ISP Support Admin",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = if (isCustomerMsg) RocketCyan else StatusSuccess,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                            Spacer(modifier = Modifier.height(2.dp))
+                                            Text(
+                                                text = msg.text,
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                color = PureWhite
+                                            )
+                                            msg.createdAt?.toDate()?.let { date ->
+                                                Spacer(modifier = Modifier.height(3.dp))
+                                                Text(
+                                                    text = timeFormat.format(date),
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = LightTextSecondary
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    HorizontalDivider(color = RocketNavyElevated)
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(RocketNavyDeep)
+                            .padding(horizontal = 12.dp, vertical = 10.dp)
+                    ) {
+                        OutlinedTextField(
+                            value = draft,
+                            onValueChange = { if (it.length <= 1000) draft = it },
+                            placeholder = { Text("Message ISP Admin...", color = LightTextSecondary) },
+                            maxLines = 3,
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedContainerColor = RocketNavySurface,
+                                unfocusedContainerColor = RocketNavySurface,
+                                focusedBorderColor = RocketCyan,
+                                unfocusedBorderColor = RocketNavyElevated,
+                                focusedTextColor = PureWhite,
+                                unfocusedTextColor = PureWhite,
+                                cursorColor = RocketCyan
+                            ),
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("customer_chat_message_input")
+                        )
+                        Button(
+                            onClick = {
+                                val textToSend = draft.trim()
+                                if (textToSend.isNotEmpty()) {
+                                    onSendMessage(textToSend)
+                                    draft = ""
+                                }
+                            },
+                            enabled = !isSending && draft.isNotBlank(),
+                            colors = ButtonDefaults.buttonColors(containerColor = RocketBlue, contentColor = PureWhite),
+                            modifier = Modifier
+                                .height(52.dp)
+                                .testTag("customer_chat_send_button")
+                        ) {
+                            if (isSending) {
+                                CircularProgressIndicator(
+                                    color = PureWhite,
+                                    strokeWidth = 2.dp,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Rounded.Send,
+                                    contentDescription = "Send Chat"
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 }

@@ -40,13 +40,16 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Chat
 import androidx.compose.material.icons.rounded.AccountCircle
+import androidx.compose.material.icons.rounded.CastConnected
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CloudSync
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Key
+import androidx.compose.material.icons.rounded.Lan
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.LinkOff
 import androidx.compose.material.icons.rounded.PauseCircle
@@ -56,10 +59,12 @@ import androidx.compose.material.icons.rounded.PlayCircle
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Router
 import androidx.compose.material.icons.rounded.Schedule
+import androidx.compose.material.icons.rounded.ScreenShare
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.SearchOff
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Speed
+import androidx.compose.material.icons.rounded.SupportAgent
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.AlertDialog
@@ -123,6 +128,8 @@ import com.example.admin.PppoeDashboardViewModel
 import com.example.customer.AdminSyncRepository
 import com.example.customer.ConnectionStatus
 import com.example.customer.CustomerLocalBridgeStore
+import com.example.customer.ScreenShareSession
+import com.example.customer.SupportChatThread
 import com.example.customer.SyncedSubscriber
 import com.example.ui.components.ProvideSafeTextToolbar
 import com.example.ui.theme.JetBrainsMonoFontFamily
@@ -142,7 +149,12 @@ import com.example.ui.theme.StatusWarning
 @Composable
 fun PppoeDashboardScreen(
     pendingTxnCount: Int = 0,
+    unreadChatCount: Int = 0,
+    activeScreenShareCount: Int = 0,
+    lastClientListUrl: String = "",
+    lastActiveMonitoringUrl: String = "",
     onOpenCloudPanel: () -> Unit,
+    onOpenCloudPanelUrl: (String?) -> Unit = { onOpenCloudPanel() },
     onOpenAdminSync: () -> Unit,
     onOpenPaymentInbox: () -> Unit = onOpenAdminSync,
     onShowMessage: (String) -> Unit,
@@ -171,6 +183,13 @@ fun PppoeDashboardScreen(
     val isBusyState = viewModel.isBusy.collectAsStateWithLifecycle()
     val isBusy by isBusyState
     val isRefreshing by viewModel.isRefreshing.collectAsStateWithLifecycle()
+    val chatThreadsByKey by viewModel.chatThreadsByKey.collectAsStateWithLifecycle()
+    val screenSessionsByKey by viewModel.screenSessionsByKey.collectAsStateWithLifecycle()
+    val activeChatSubscriber by viewModel.activeChatSubscriber.collectAsStateWithLifecycle()
+    val isChatSending by viewModel.isChatSending.collectAsStateWithLifecycle()
+    val activeChatMessages by viewModel.activeChatMessages.collectAsStateWithLifecycle()
+    val activeScreenViewerKey by viewModel.activeScreenViewerKey.collectAsStateWithLifecycle()
+    val activeScreenViewerSession by viewModel.activeScreenViewerSession.collectAsStateWithLifecycle()
     val showDefaultPinGloballyState = rememberSaveable { mutableStateOf(true) }
     val perCardPinVisibility = remember { mutableStateMapOf<String, Boolean>() }
     var editingSubscriber by remember { mutableStateOf<SyncedSubscriber?>(null) }
@@ -195,7 +214,7 @@ fun PppoeDashboardScreen(
     ) {
         DashboardHeaderWithSearch(
             uiState = uiState,
-            pendingTxnCount = pendingTxnCount,
+            pendingTxnCount = pendingTxnCount + unreadChatCount + activeScreenShareCount,
             isRefreshing = isRefreshing,
             onSearchQueryChange = viewModel::onSearchQueryChanged,
             onClearSearch = {
@@ -211,7 +230,11 @@ fun PppoeDashboardScreen(
             },
             onOpenAdminSync = {
                 focusManager.clearFocus(force = true)
-                if (pendingTxnCount > 0) onOpenPaymentInbox() else onOpenAdminSync()
+                if (pendingTxnCount + unreadChatCount + activeScreenShareCount > 0) {
+                    onOpenPaymentInbox()
+                } else {
+                    onOpenAdminSync()
+                }
             },
             onSearchSubmitted = {
                 focusManager.clearFocus(force = true)
@@ -232,6 +255,12 @@ fun PppoeDashboardScreen(
                 uiStateState = uiStateState,
                 isBusyState = isBusyState,
                 pendingTxnCount = pendingTxnCount,
+                unreadChatCount = unreadChatCount,
+                activeScreenShareCount = activeScreenShareCount,
+                chatThreadsByKey = chatThreadsByKey,
+                screenSessionsByKey = screenSessionsByKey,
+                lastClientListUrl = lastClientListUrl,
+                lastActiveMonitoringUrl = lastActiveMonitoringUrl,
                 showDefaultPinGloballyState = showDefaultPinGloballyState,
                 perCardPinVisibility = perCardPinVisibility,
                 onClearAllFilters = {
@@ -239,6 +268,7 @@ fun PppoeDashboardScreen(
                     viewModel.clearAllFilters()
                 },
                 onOpenCloudPanel = onOpenCloudPanel,
+                onOpenCloudPanelUrl = onOpenCloudPanelUrl,
                 onOpenAdminSync = onOpenAdminSync,
                 onOpenPaymentInbox = onOpenPaymentInbox,
                 onMarkPaid = viewModel::markBillPaid,
@@ -248,6 +278,10 @@ fun PppoeDashboardScreen(
                     showCreateSubscriberDialog = true
                 },
                 onUnlinkCustomer = viewModel::unlinkCustomerGoogleAccount,
+                onOpenChat = viewModel::openChat,
+                onRequestScreenShare = viewModel::requestScreenShare,
+                onOpenScreenViewer = viewModel::openScreenViewer,
+                onSelectFilter = viewModel::selectAccountFilter,
                 onShowMessage = onShowMessage
             )
         }
@@ -279,6 +313,35 @@ fun PppoeDashboardScreen(
                 showCreateSubscriberDialog = false
                 editingSubscriber = null
             }
+        )
+    }
+
+    activeChatSubscriber?.let { target ->
+        AdminSupportChatDialog(
+            customerName = target.customerName,
+            subscriberId = target.subscriberId,
+            messages = activeChatMessages,
+            isSending = isChatSending,
+            onSendMessage = viewModel::sendAdminChatMessage,
+            onDismiss = viewModel::closeChat
+        )
+    }
+
+    activeScreenViewerKey?.let { key ->
+        val sub = uiState.allSubscribers.firstOrNull { it.subscriberKey == key }
+        RemoteScreenViewerDialog(
+            session = activeScreenViewerSession,
+            fallbackTitle = sub?.customerName ?: key,
+            fallbackSubId = sub?.subscriberId ?: key,
+            onRequestShare = {
+                if (sub != null) {
+                    viewModel.requestScreenShare(sub)
+                }
+            },
+            onEndShare = {
+                viewModel.endScreenShare(key)
+            },
+            onDismiss = viewModel::closeScreenViewer
         )
     }
 }
@@ -347,16 +410,27 @@ private fun DashboardUserListContent(
     uiStateState: State<PppoeDashboardUiState>,
     isBusyState: State<Boolean>,
     pendingTxnCount: Int,
+    unreadChatCount: Int,
+    activeScreenShareCount: Int,
+    chatThreadsByKey: Map<String, SupportChatThread>,
+    screenSessionsByKey: Map<String, ScreenShareSession>,
+    lastClientListUrl: String,
+    lastActiveMonitoringUrl: String,
     showDefaultPinGloballyState: androidx.compose.runtime.MutableState<Boolean>,
     perCardPinVisibility: SnapshotStateMap<String, Boolean>,
     onClearAllFilters: () -> Unit,
     onOpenCloudPanel: () -> Unit,
+    onOpenCloudPanelUrl: (String?) -> Unit,
     onOpenAdminSync: () -> Unit,
     onOpenPaymentInbox: () -> Unit,
     onMarkPaid: (SyncedSubscriber) -> Unit,
     onUpdateConnectionStatus: (SyncedSubscriber, ConnectionStatus) -> Unit,
     onEditSubscriber: (SyncedSubscriber) -> Unit,
     onUnlinkCustomer: (SyncedSubscriber) -> Unit,
+    onOpenChat: (SyncedSubscriber) -> Unit,
+    onRequestScreenShare: (SyncedSubscriber) -> Unit,
+    onOpenScreenViewer: (String) -> Unit,
+    onSelectFilter: (PppoeAccountFilter) -> Unit,
     onShowMessage: (String) -> Unit
 ) {
     val context = LocalContext.current
@@ -426,6 +500,67 @@ private fun DashboardUserListContent(
             }
         }
 
+        if (unreadChatCount > 0 || activeScreenShareCount > 0) {
+            item(key = "support_live_alert_banner") {
+                Surface(
+                    color = RocketCyan.copy(alpha = 0.14f),
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .border(1.dp, RocketCyan.copy(alpha = 0.6f), RoundedCornerShape(16.dp))
+                        .clickable(onClick = onOpenPaymentInbox)
+                        .testTag("dashboard_live_support_banner")
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(
+                                imageVector = if (activeScreenShareCount > 0) {
+                                    Icons.Rounded.CastConnected
+                                } else {
+                                    Icons.Rounded.SupportAgent
+                                },
+                                contentDescription = null,
+                                tint = RocketCyan,
+                                modifier = Modifier.size(22.dp)
+                            )
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Column {
+                                Text(
+                                    text = buildString {
+                                        if (unreadChatCount > 0) append("$unreadChatCount Unread Customer Chat")
+                                        if (unreadChatCount > 0 && activeScreenShareCount > 0) append(" • ")
+                                        if (activeScreenShareCount > 0) append("$activeScreenShareCount Screen Share Active")
+                                    },
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = PureWhite,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = "Tap to open Inbox for live chat or remote screen view",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = RocketCyan
+                                )
+                            }
+                        }
+                        Text(
+                            text = "Open ->",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = RocketCyan,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+            }
+        }
+
         item(key = "default_password_card") {
             DefaultCustomerPasswordBanner(
                 defaultPassword = uiState.defaultPortalPassword,
@@ -448,7 +583,79 @@ private fun DashboardUserListContent(
         }
 
         item(key = "kpi_strip") {
-            DashboardMetricsStrip(uiState = uiState)
+            DashboardMetricsStrip(
+                uiState = uiState,
+                onSelectFilter = onSelectFilter
+            )
+        }
+
+        if (uiState.selectedFilter == PppoeAccountFilter.ACTIVE || uiState.selectedFilter == PppoeAccountFilter.SUSPENDED) {
+            item(key = "section_panel_shortcut") {
+                val isActiveSection = uiState.selectedFilter == PppoeAccountFilter.ACTIVE
+                val sectionColor = if (isActiveSection) StatusSuccess else StatusError
+                val targetUrl = if (isActiveSection) {
+                    lastActiveMonitoringUrl.ifBlank { lastClientListUrl }.ifBlank { null }
+                } else {
+                    lastClientListUrl.ifBlank { null }
+                }
+                Surface(
+                    color = sectionColor.copy(alpha = 0.12f),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .border(1.dp, sectionColor.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
+                        .clickable { onOpenCloudPanelUrl(targetUrl) }
+                        .testTag("dashboard_section_panel_shortcut")
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(
+                                imageVector = if (isActiveSection) Icons.Rounded.Lan else Icons.Rounded.PauseCircle,
+                                contentDescription = null,
+                                tint = sectionColor,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Column {
+                                Text(
+                                    text = if (isActiveSection) {
+                                        "Active Client Monitoring (${uiState.activeCount} Online)"
+                                    } else {
+                                        "Inactive / Suspended Clients (${uiState.suspendedCount})"
+                                    },
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = PureWhite,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = if (isActiveSection) {
+                                        "Showing Live IP, Uptime, MAC, Speed & Panel controls • Tap to open Monitoring"
+                                    } else {
+                                        "Synced from Client List Inactive IDs • Tap to open Client List in Panel"
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = sectionColor
+                                )
+                            }
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Icon(
+                            imageVector = Icons.Rounded.Language,
+                            contentDescription = "Open Panel",
+                            tint = sectionColor,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                }
+            }
         }
 
         item(key = "results_header") {
@@ -516,8 +723,14 @@ private fun DashboardUserListContent(
                 val isCardPasswordVisible = perCardPinVisibility[subscriber.subscriberKey]
                     ?: showDefaultPinGlobally
 
+                val cardChatThread = chatThreadsByKey[subscriber.subscriberKey]
+                val cardScreenSession = screenSessionsByKey[subscriber.subscriberKey]
+
                 PppoeUserAccountCard(
                     subscriber = subscriber,
+                    selectedFilter = uiState.selectedFilter,
+                    unreadChatCount = (cardChatThread?.unreadForAdmin ?: 0L).toInt().coerceAtLeast(0),
+                    screenSession = cardScreenSession,
                     defaultPassword = uiState.defaultPortalPassword,
                     usesDefaultPassword = usesDefaultPass,
                     isPasswordVisible = isCardPasswordVisible,
@@ -537,6 +750,14 @@ private fun DashboardUserListContent(
                                 subscriber.subscriberId
                             )
                         )
+                    },
+                    onCopyLiveIp = { ip ->
+                        copyToClipboard(
+                            context = context,
+                            label = "Live IP Address",
+                            text = ip
+                        )
+                        onShowMessage("Copied Live IP: $ip")
                     },
                     onCopyCredentials = {
                         val textToCopy = if (usesDefaultPass) {
@@ -566,8 +787,8 @@ private fun DashboardUserListContent(
                     },
                     onMarkPaid = { onMarkPaid(subscriber) },
                     onToggleSuspend = {
-                        val current = ConnectionStatus.fromRaw(subscriber.connectionStatus)
-                        val next = if (current == ConnectionStatus.SUSPENDED) {
+                        val isCurrentlySuspended = PppoeDashboardViewModel.isSubscriberSuspended(subscriber)
+                        val next = if (isCurrentlySuspended) {
                             if (subscriber.dueAmountBdt > 0L) ConnectionStatus.DUE else ConnectionStatus.ACTIVE
                         } else {
                             ConnectionStatus.SUSPENDED
@@ -591,6 +812,24 @@ private fun DashboardUserListContent(
                     },
                     onUnlinkCustomer = {
                         onUnlinkCustomer(subscriber)
+                    },
+                    onOpenChat = {
+                        onOpenChat(subscriber)
+                    },
+                    onScreenShareAction = {
+                        if (cardScreenSession?.status == "SHARING" || cardScreenSession?.status == "REQUESTED") {
+                            onOpenScreenViewer(subscriber.subscriberKey)
+                        } else {
+                            onRequestScreenShare(subscriber)
+                        }
+                    },
+                    onOpenPanelPage = {
+                        val targetUrl = when (uiState.selectedFilter) {
+                            PppoeAccountFilter.ACTIVE -> lastActiveMonitoringUrl.ifBlank { lastClientListUrl }.ifBlank { null }
+                            PppoeAccountFilter.SUSPENDED -> lastClientListUrl.ifBlank { null }
+                            else -> lastClientListUrl.ifBlank { lastActiveMonitoringUrl }.ifBlank { null }
+                        }
+                        onOpenCloudPanelUrl(targetUrl)
                     }
                 )
             }
@@ -997,7 +1236,10 @@ private fun DefaultCustomerPasswordBanner(
 }
 
 @Composable
-private fun DashboardMetricsStrip(uiState: PppoeDashboardUiState) {
+private fun DashboardMetricsStrip(
+    uiState: PppoeDashboardUiState,
+    onSelectFilter: (PppoeAccountFilter) -> Unit
+) {
     Column(
         verticalArrangement = Arrangement.spacedBy(10.dp),
         modifier = Modifier.fillMaxWidth()
@@ -1010,18 +1252,27 @@ private fun DashboardMetricsStrip(uiState: PppoeDashboardUiState) {
                 label = stringResource(R.string.dashboard_kpi_total),
                 value = uiState.totalCount.toString(),
                 accentColor = RocketCyan,
+                selected = uiState.selectedFilter == PppoeAccountFilter.ALL,
+                onClick = { onSelectFilter(PppoeAccountFilter.ALL) },
+                testTag = "dashboard_kpi_total_tile",
                 modifier = Modifier.weight(1f)
             )
             DashboardKpiTile(
                 label = stringResource(R.string.dashboard_kpi_active),
                 value = uiState.activeCount.toString(),
                 accentColor = StatusSuccess,
+                selected = uiState.selectedFilter == PppoeAccountFilter.ACTIVE,
+                onClick = { onSelectFilter(PppoeAccountFilter.ACTIVE) },
+                testTag = "dashboard_kpi_active_tile",
                 modifier = Modifier.weight(1f)
             )
             DashboardKpiTile(
                 label = stringResource(R.string.dashboard_kpi_suspended),
                 value = uiState.suspendedCount.toString(),
                 accentColor = if (uiState.suspendedCount > 0) StatusError else StatusSuccess,
+                selected = uiState.selectedFilter == PppoeAccountFilter.SUSPENDED,
+                onClick = { onSelectFilter(PppoeAccountFilter.SUSPENDED) },
+                testTag = "dashboard_kpi_suspended_tile",
                 modifier = Modifier.weight(1f)
             )
         }
@@ -1033,18 +1284,27 @@ private fun DashboardMetricsStrip(uiState: PppoeDashboardUiState) {
                 label = stringResource(R.string.dashboard_kpi_expired),
                 value = uiState.expiredCount.toString(),
                 accentColor = if (uiState.expiredCount > 0) StatusWarning else StatusSuccess,
+                selected = uiState.selectedFilter == PppoeAccountFilter.EXPIRED,
+                onClick = { onSelectFilter(PppoeAccountFilter.EXPIRED) },
+                testTag = "dashboard_kpi_expired_tile",
                 modifier = Modifier.weight(1f)
             )
             DashboardKpiTile(
                 label = stringResource(R.string.dashboard_kpi_monthly_billing),
                 value = "৳${uiState.monthlyRecurringTotalBdt}",
                 accentColor = PureWhite,
+                selected = false,
+                onClick = null,
+                testTag = "dashboard_kpi_monthly_tile",
                 modifier = Modifier.weight(1f)
             )
             DashboardKpiTile(
                 label = stringResource(R.string.dashboard_kpi_total_due),
                 value = "৳${uiState.totalDueBdt}",
                 accentColor = if (uiState.totalDueBdt > 0L) StatusWarning else StatusSuccess,
+                selected = uiState.selectedFilter == PppoeAccountFilter.DUE,
+                onClick = { onSelectFilter(PppoeAccountFilter.DUE) },
+                testTag = "dashboard_kpi_due_tile",
                 modifier = Modifier.weight(1f)
             )
         }
@@ -1056,12 +1316,21 @@ private fun DashboardKpiTile(
     label: String,
     value: String,
     accentColor: Color,
+    selected: Boolean = false,
+    onClick: (() -> Unit)? = null,
+    testTag: String? = null,
     modifier: Modifier = Modifier
 ) {
+    val borderColor = if (selected) accentColor else RocketNavyElevated
+    val bgColor = if (selected) accentColor.copy(alpha = 0.14f) else RocketNavySurface
     Surface(
-        color = RocketNavySurface,
+        color = bgColor,
         shape = RoundedCornerShape(14.dp),
-        modifier = modifier.border(1.dp, RocketNavyElevated, RoundedCornerShape(14.dp))
+        modifier = modifier
+            .clip(RoundedCornerShape(14.dp))
+            .border(1.dp, borderColor, RoundedCornerShape(14.dp))
+            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
+            .then(if (testTag != null) Modifier.testTag(testTag) else Modifier)
     ) {
         Column(
             modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
@@ -1091,26 +1360,36 @@ private fun DashboardKpiTile(
 @Composable
 private fun PppoeUserAccountCard(
     subscriber: SyncedSubscriber,
+    selectedFilter: PppoeAccountFilter,
+    unreadChatCount: Int,
+    screenSession: ScreenShareSession?,
     defaultPassword: String,
     usesDefaultPassword: Boolean,
     isPasswordVisible: Boolean,
     isBusy: Boolean,
     onTogglePasswordVisibility: () -> Unit,
     onCopyUsername: () -> Unit,
+    onCopyLiveIp: (String) -> Unit,
     onCopyCredentials: () -> Unit,
     onMarkPaid: () -> Unit,
     onToggleSuspend: () -> Unit,
     onCallSubscriber: () -> Unit,
     onShareSubscriber: () -> Unit,
     onEditSubscriber: () -> Unit,
-    onUnlinkCustomer: () -> Unit
+    onUnlinkCustomer: () -> Unit,
+    onOpenChat: () -> Unit,
+    onScreenShareAction: () -> Unit,
+    onOpenPanelPage: () -> Unit
 ) {
     val status = ConnectionStatus.fromRaw(subscriber.connectionStatus)
+    val isSuspended = remember(subscriber.connectionStatus, subscriber.rawPanelStatus) {
+        PppoeDashboardViewModel.isSubscriberSuspended(subscriber)
+    }
     val isExpired = remember(subscriber.connectionStatus, subscriber.billingCycle) {
         PppoeDashboardViewModel.isSubscriberExpired(subscriber)
     }
     val statusColor = when {
-        status == ConnectionStatus.SUSPENDED -> StatusError
+        isSuspended -> StatusError
         isExpired || status == ConnectionStatus.DUE -> StatusWarning
         else -> StatusSuccess
     }
@@ -1312,6 +1591,235 @@ private fun PppoeUserAccountCard(
 
             HorizontalDivider(color = RocketNavyElevated)
 
+            val showMonitoringSection = selectedFilter == PppoeAccountFilter.ACTIVE ||
+                (subscriber.hasMonitoringSnapshot && subscriber.activeOnline)
+            if (showMonitoringSection) {
+                Surface(
+                    color = StatusSuccess.copy(alpha = 0.08f),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(1.dp, StatusSuccess.copy(alpha = 0.35f), RoundedCornerShape(12.dp))
+                        .testTag("dashboard_card_monitoring_${subscriber.subscriberKey}")
+                ) {
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.padding(10.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Lan,
+                                    contentDescription = null,
+                                    tint = StatusSuccess,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = "Active Client Monitoring",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = StatusSuccess,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                            Surface(
+                                color = if (subscriber.activeOnline) StatusSuccess.copy(alpha = 0.2f) else RocketNavyElevated,
+                                shape = CircleShape
+                            ) {
+                                Text(
+                                    text = if (subscriber.activeOnline) "ONLINE" else "OFFLINE",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (subscriber.activeOnline) StatusSuccess else LightTextSecondary,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                )
+                            }
+                        }
+
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            if (subscriber.liveIp.isNotBlank()) {
+                                Surface(
+                                    color = RocketNavyDeep,
+                                    shape = RoundedCornerShape(6.dp),
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .clickable { onCopyLiveIp(subscriber.liveIp) }
+                                ) {
+                                    Text(
+                                        text = "Live IP: ${subscriber.liveIp} (Copy)",
+                                        fontFamily = JetBrainsMonoFontFamily,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = RocketCyan,
+                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                                    )
+                                }
+                            }
+                            if (subscriber.uptime.isNotBlank()) {
+                                Text(
+                                    text = "Uptime: ${subscriber.uptime}",
+                                    fontFamily = JetBrainsMonoFontFamily,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = PureWhite
+                                )
+                            }
+                            if (subscriber.callerIdMac.isNotBlank()) {
+                                Text(
+                                    text = "MAC/Caller: ${subscriber.callerIdMac}",
+                                    fontFamily = JetBrainsMonoFontFamily,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = LightTextSecondary
+                                )
+                            }
+                            if (subscriber.rxRate.isNotBlank() || subscriber.txRate.isNotBlank()) {
+                                Text(
+                                    text = "Rate: ↓${subscriber.rxRate.ifBlank { "—" }} / ↑${subscriber.txRate.ifBlank { "—" }}",
+                                    fontFamily = JetBrainsMonoFontFamily,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = RocketCyan
+                                )
+                            }
+                            if (subscriber.rxTotal.isNotBlank() || subscriber.txTotal.isNotBlank()) {
+                                Text(
+                                    text = "Traffic: ↓${subscriber.rxTotal.ifBlank { "—" }} / ↑${subscriber.txTotal.ifBlank { "—" }}",
+                                    fontFamily = JetBrainsMonoFontFamily,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = LightTextSecondary
+                                )
+                            }
+                            if (subscriber.nasInterface.isNotBlank()) {
+                                Text(
+                                    text = "NAS/Iface: ${subscriber.nasInterface}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = LightTextSecondary
+                                )
+                            }
+                            if (subscriber.liveIp.isBlank() &&
+                                subscriber.uptime.isBlank() &&
+                                subscriber.callerIdMac.isBlank() &&
+                                subscriber.rxRate.isBlank() &&
+                                subscriber.txRate.isBlank()
+                            ) {
+                                Text(
+                                    text = "Connected session synced from Active Client Monitoring",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = LightTextSecondary
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            val hasClientListMeta = subscriber.rawPanelStatus.isNotBlank() ||
+                subscriber.zoneArea.isNotBlank() ||
+                subscriber.subZoneBox.isNotBlank() ||
+                subscriber.connectionType.isNotBlank() ||
+                subscriber.ipAddress.isNotBlank() ||
+                subscriber.macAddress.isNotBlank()
+            val showClientListSection = selectedFilter == PppoeAccountFilter.SUSPENDED || hasClientListMeta
+            if (showClientListSection) {
+                Surface(
+                    color = if (selectedFilter == PppoeAccountFilter.SUSPENDED) {
+                        StatusError.copy(alpha = 0.08f)
+                    } else {
+                        RocketNavyDeep
+                    },
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(
+                            1.dp,
+                            if (selectedFilter == PppoeAccountFilter.SUSPENDED) {
+                                StatusError.copy(alpha = 0.35f)
+                            } else {
+                                RocketNavyElevated
+                            },
+                            RoundedCornerShape(12.dp)
+                        )
+                        .testTag("dashboard_card_client_meta_${subscriber.subscriberKey}")
+                ) {
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(5.dp),
+                        modifier = Modifier.padding(10.dp)
+                    ) {
+                        Text(
+                            text = "Client List Details",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = if (selectedFilter == PppoeAccountFilter.SUSPENDED) StatusError else RocketCyan,
+                            fontWeight = FontWeight.Bold
+                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            if (subscriber.rawPanelStatus.isNotBlank()) {
+                                Text(
+                                    text = "Panel Status: ${subscriber.rawPanelStatus}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (isSuspended) StatusError else PureWhite,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                            if (subscriber.zoneArea.isNotBlank()) {
+                                Text(
+                                    text = "Zone: ${subscriber.zoneArea}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = LightTextSecondary
+                                )
+                            }
+                            if (subscriber.subZoneBox.isNotBlank()) {
+                                Text(
+                                    text = "Box/Sub-zone: ${subscriber.subZoneBox}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = LightTextSecondary
+                                )
+                            }
+                            if (subscriber.connectionType.isNotBlank()) {
+                                Text(
+                                    text = "Type: ${subscriber.connectionType}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = LightTextSecondary
+                                )
+                            }
+                            if (subscriber.ipAddress.isNotBlank()) {
+                                Surface(
+                                    color = RocketNavySurface,
+                                    shape = RoundedCornerShape(6.dp),
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .clickable { onCopyLiveIp(subscriber.ipAddress) }
+                                ) {
+                                    Text(
+                                        text = "IP: ${subscriber.ipAddress} (Copy)",
+                                        fontFamily = JetBrainsMonoFontFamily,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = RocketCyan,
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                    )
+                                }
+                            }
+                            if (subscriber.macAddress.isNotBlank()) {
+                                Text(
+                                    text = "MAC: ${subscriber.macAddress}",
+                                    fontFamily = JetBrainsMonoFontFamily,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = LightTextSecondary
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
             Surface(
                 color = RocketNavyDeep,
                 shape = RoundedCornerShape(12.dp),
@@ -1422,20 +1930,57 @@ private fun PppoeUserAccountCard(
                 }
 
                 DashboardCardActionChip(
-                    label = if (status == ConnectionStatus.SUSPENDED) {
+                    label = if (isSuspended) {
                         stringResource(R.string.dashboard_action_activate)
                     } else {
                         stringResource(R.string.dashboard_action_suspend)
                     },
-                    icon = if (status == ConnectionStatus.SUSPENDED) {
+                    icon = if (isSuspended) {
                         Icons.Rounded.PlayCircle
                     } else {
                         Icons.Rounded.PauseCircle
                     },
-                    accentColor = if (status == ConnectionStatus.SUSPENDED) StatusSuccess else StatusError,
+                    accentColor = if (isSuspended) StatusSuccess else StatusError,
                     enabled = !isBusy,
                     onClick = onToggleSuspend,
                     testTag = "dashboard_toggle_status_${subscriber.subscriberKey}"
+                )
+
+                DashboardCardActionChip(
+                    label = if (unreadChatCount > 0) "Live Chat ($unreadChatCount)" else "Live Chat",
+                    icon = Icons.AutoMirrored.Rounded.Chat,
+                    accentColor = if (unreadChatCount > 0) StatusWarning else RocketCyan,
+                    enabled = true,
+                    onClick = onOpenChat,
+                    testTag = "dashboard_chat_${subscriber.subscriberKey}"
+                )
+
+                val isSharing = screenSession?.status == "SHARING"
+                val isRequested = screenSession?.status == "REQUESTED"
+                DashboardCardActionChip(
+                    label = when {
+                        isSharing -> "View Live Screen"
+                        isRequested -> "Screen Requested"
+                        else -> "Screen Share"
+                    },
+                    icon = if (isSharing) Icons.Rounded.CastConnected else Icons.Rounded.ScreenShare,
+                    accentColor = when {
+                        isSharing -> StatusSuccess
+                        isRequested -> StatusWarning
+                        else -> RocketBlue
+                    },
+                    enabled = true,
+                    onClick = onScreenShareAction,
+                    testTag = "dashboard_screen_share_${subscriber.subscriberKey}"
+                )
+
+                DashboardCardActionChip(
+                    label = "Open Panel",
+                    icon = Icons.Rounded.Language,
+                    accentColor = RocketCyan,
+                    enabled = true,
+                    onClick = onOpenPanelPage,
+                    testTag = "dashboard_open_panel_${subscriber.subscriberKey}"
                 )
 
                 if (subscriber.phoneNumber.isNotBlank()) {

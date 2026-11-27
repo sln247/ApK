@@ -22,13 +22,18 @@ import com.rocketisp.customer.model.MfsGateway
 import com.rocketisp.customer.model.MfsPayment
 import com.rocketisp.customer.model.PaymentCategory
 import com.rocketisp.customer.model.PaymentStatus
+import com.rocketisp.customer.model.ScreenShareSession
+import com.rocketisp.customer.model.SupportChatMessage
+import com.rocketisp.customer.model.SupportChatThread
 import com.rocketisp.customer.model.SyncedSubscriber
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.retryWhen
 import kotlinx.coroutines.tasks.await
 
 class CustomerPortalRepository(
@@ -53,12 +58,9 @@ class CustomerPortalRepository(
             emitAll(
                 docRef.snapshots()
                     .map { snapshot ->
-                        if (!snapshot.exists()) null
-                        else snapshot.toObject(
-                            BillingProfile::class.java,
-                            DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
-                        )
+                        if (!snapshot.exists()) null else snapshot.toSafeBillingProfile()
                     }
+                    .retryTransientFirestore()
                     .catch { error ->
                         unwrapFlowError(error, OperationType.GET, docRef.path, userId)
                     }
@@ -72,11 +74,10 @@ class CustomerPortalRepository(
             emitAll(
                 colRef.snapshots()
                     .map { snapshot ->
-                        snapshot.toObjects(
-                            MfsPayment::class.java,
-                            DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
-                        ).sortedByDescending { it.createdAt ?: Timestamp(0, 0) }
+                        snapshot.documents.mapNotNull { it.toSafeMfsPayment() }
+                            .sortedByDescending { it.createdAt ?: Timestamp(0, 0) }
                     }
+                    .retryTransientFirestore()
                     .catch { error ->
                         unwrapFlowError(error, OperationType.LIST, colRef.path, userId)
                     }
@@ -90,11 +91,10 @@ class CustomerPortalRepository(
             emitAll(
                 colRef.snapshots()
                     .map { snapshot ->
-                        snapshot.toObjects(
-                            CustomerComplaint::class.java,
-                            DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
-                        ).sortedByDescending { it.createdAt ?: Timestamp(0, 0) }
+                        snapshot.documents.mapNotNull { it.toSafeCustomerComplaint() }
+                            .sortedByDescending { it.createdAt ?: Timestamp(0, 0) }
                     }
+                    .retryTransientFirestore()
                     .catch { error ->
                         unwrapFlowError(error, OperationType.LIST, colRef.path, userId)
                     }
@@ -108,14 +108,15 @@ class CustomerPortalRepository(
             emitAll(
                 docRef.snapshots()
                     .map { snapshot ->
-                        if (!snapshot.exists()) null
-                        else snapshot.toObject(
-                            IspPublicConfig::class.java,
-                            DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
-                        )
+                        if (!snapshot.exists()) null else snapshot.toSafeIspPublicConfig()
                     }
+                    .retryTransientFirestore()
                     .catch { error ->
-                        unwrapFlowError(error, OperationType.GET, docRef.path, null)
+                        val firestoreError = generateSequence(error) { it.cause }
+                            .filterIsInstance<FirebaseFirestoreException>()
+                            .firstOrNull()
+                        if (firestoreError == null && error is CancellationException) throw error
+                        emit(null)
                     }
             )
         }
@@ -132,14 +133,19 @@ class CustomerPortalRepository(
             emitAll(
                 docRef.snapshots()
                     .map { snapshot ->
-                        if (!snapshot.exists()) null
-                        else snapshot.toObject(
-                            SyncedSubscriber::class.java,
-                            DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
-                        )
+                        if (!snapshot.exists()) null else snapshot.toSafeSyncedSubscriber()
                     }
+                    .retryTransientFirestore()
                     .catch { error ->
-                        unwrapFlowError(error, OperationType.GET, docRef.path, null)
+                        val firestoreError = generateSequence(error) { it.cause }
+                            .filterIsInstance<FirebaseFirestoreException>()
+                            .firstOrNull()
+                        if (firestoreError == null && error is CancellationException) throw error
+                        val exceptionToLog = firestoreError ?: (error as? Exception)
+                        if (exceptionToLog != null && auth.currentUser != null) {
+                            handleFirestoreError(exceptionToLog, OperationType.GET, docRef.path)
+                        }
+                        emit(null)
                     }
             )
         }
@@ -194,10 +200,8 @@ class CustomerPortalRepository(
             val subRef = db.collection("subscribers").document(subKey)
             docPath = subRef.path
             val subSnap = subRef.get().await()
-            val synced = subSnap.toObject(
-                SyncedSubscriber::class.java,
-                DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
-            ) ?: throw IllegalStateException("Synced subscriber record could not be found.")
+            val synced = (if (subSnap.exists()) subSnap.toSafeSyncedSubscriber() else null)
+                ?: throw IllegalStateException("Synced subscriber record could not be found.")
 
             if (synced.linkedUserId.isNotBlank() && synced.linkedUserId != uid) {
                 throw IllegalStateException(
@@ -215,10 +219,10 @@ class CustomerPortalRepository(
             }
 
             val ispConfig = runCatching {
-                db.collection("isp_config")
+                val cfgSnap = db.collection("isp_config")
                     .document(PUBLIC_CONFIG_DOC_ID)
                     .get().await()
-                    .toObject(IspPublicConfig::class.java)
+                if (cfgSnap.exists()) cfgSnap.toSafeIspPublicConfig() else null
             }.getOrNull()
 
             val profileRef = db.collection("users").document(uid)
@@ -538,6 +542,335 @@ class CustomerPortalRepository(
         }
     }
 
+    fun observeSupportChatThread(subscriberKey: String): Flow<SupportChatThread?> {
+        val cleanKey = PppoeClaimUtils.normalizeSubscriberKey(subscriberKey)
+        if (cleanKey.length < 2) return kotlinx.coroutines.flow.flowOf(null)
+        return flow {
+            if (auth.currentUser == null) {
+                emit(null)
+                return@flow
+            }
+            val docRef = db.collection("support_chats").document(cleanKey)
+            emitAll(
+                docRef.snapshots()
+                    .map { snapshot ->
+                        if (!snapshot.exists()) null else snapshot.toSafeSupportChatThread()
+                    }
+                    .retryTransientFirestore()
+                    .catch { error ->
+                        val firestoreError = generateSequence(error) { it.cause }
+                            .filterIsInstance<FirebaseFirestoreException>()
+                            .firstOrNull()
+                        if (firestoreError == null && error is CancellationException) throw error
+                        emit(null)
+                    }
+            )
+        }
+    }
+
+    fun observeSupportChatMessages(subscriberKey: String): Flow<List<SupportChatMessage>> {
+        val cleanKey = PppoeClaimUtils.normalizeSubscriberKey(subscriberKey)
+        if (cleanKey.length < 2) return kotlinx.coroutines.flow.flowOf(emptyList())
+        return flow {
+            if (auth.currentUser == null) {
+                emit(emptyList())
+                return@flow
+            }
+            val colRef = db.collection("support_chats").document(cleanKey).collection("messages")
+            emitAll(
+                colRef.snapshots()
+                    .map { snapshot ->
+                        snapshot.documents.mapNotNull { it.toSafeSupportChatMessage() }
+                            .sortedBy { it.createdAt?.toDate()?.time ?: Long.MAX_VALUE }
+                    }
+                    .retryTransientFirestore()
+                    .catch { error ->
+                        val firestoreError = generateSequence(error) { it.cause }
+                            .filterIsInstance<FirebaseFirestoreException>()
+                            .firstOrNull()
+                        if (firestoreError == null && error is CancellationException) throw error
+                        emit(emptyList())
+                    }
+            )
+        }
+    }
+
+    suspend fun sendCustomerChatMessage(
+        subscriberKey: String,
+        subscriberId: String,
+        customerName: String,
+        text: String
+    ): Result<Unit> {
+        val cleanKey = PppoeClaimUtils.normalizeSubscriberKey(subscriberKey.ifBlank { subscriberId })
+        val path = "support_chats/$cleanKey"
+        return try {
+            val uid = requireUserId()
+            val trimmedText = text.trim()
+            require(cleanKey.length in 2..40) { "Connect your PPPoE account first to start Live Chat." }
+            require(trimmedText.length in 1..1000) { "Message must be 1–1000 characters." }
+
+            val threadRef = db.collection("support_chats").document(cleanKey)
+            val threadSnap = threadRef.get().await()
+            val msgRef = threadRef.collection("messages").document()
+            val safeSubId = subscriberId.trim().take(40).takeIf { it.length >= 2 } ?: cleanKey
+            val safeName = customerName.trim().take(80).takeIf { it.length >= 2 } ?: safeSubId
+            val preview = trimmedText.take(300)
+
+            val batch = db.batch()
+            if (!threadSnap.exists()) {
+                batch.set(
+                    threadRef,
+                    mapOf(
+                        "subscriberKey" to cleanKey,
+                        "subscriberId" to safeSubId,
+                        "customerName" to safeName,
+                        "linkedUserId" to uid,
+                        "lastMessage" to preview,
+                        "lastSenderRole" to "CUSTOMER",
+                        "unreadForAdmin" to 1L,
+                        "unreadForCustomer" to 0L,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+            } else {
+                batch.update(
+                    threadRef,
+                    mapOf(
+                        "subscriberId" to safeSubId,
+                        "customerName" to safeName,
+                        "linkedUserId" to uid,
+                        "lastMessage" to preview,
+                        "lastSenderRole" to "CUSTOMER",
+                        "unreadForAdmin" to FieldValue.increment(1L),
+                        "unreadForCustomer" to 0L,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+            }
+            batch.set(
+                msgRef,
+                mapOf(
+                    "subscriberKey" to cleanKey,
+                    "senderUid" to uid,
+                    "senderRole" to "CUSTOMER",
+                    "senderName" to safeName,
+                    "text" to trimmedText,
+                    "createdAt" to FieldValue.serverTimestamp()
+                )
+            )
+            batch.commit().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(mapFriendlyError(e))
+        }
+    }
+
+    suspend fun markChatReadByCustomer(subscriberKey: String): Result<Unit> {
+        val cleanKey = PppoeClaimUtils.normalizeSubscriberKey(subscriberKey)
+        if (cleanKey.length < 2) return Result.success(Unit)
+        val path = "support_chats/$cleanKey"
+        return try {
+            if (auth.currentUser == null) return Result.success(Unit)
+            val threadRef = db.collection("support_chats").document(cleanKey)
+            val snap = threadRef.get().await()
+            if (snap.exists() && (snap.getLong("unreadForCustomer") ?: 0L) > 0L) {
+                threadRef.update(
+                    mapOf(
+                        "unreadForCustomer" to 0L,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(mapFriendlyError(e))
+        }
+    }
+
+    fun observeScreenShareSession(subscriberKey: String): Flow<ScreenShareSession?> {
+        val cleanKey = PppoeClaimUtils.normalizeSubscriberKey(subscriberKey)
+        if (cleanKey.length < 2) return kotlinx.coroutines.flow.flowOf(null)
+        return flow {
+            if (auth.currentUser == null) {
+                emit(null)
+                return@flow
+            }
+            val docRef = db.collection("screen_share_sessions").document(cleanKey)
+            emitAll(
+                docRef.snapshots()
+                    .map { snapshot ->
+                        if (!snapshot.exists()) null else snapshot.toSafeScreenShareSession()
+                    }
+                    .retryTransientFirestore()
+                    .catch { error ->
+                        val firestoreError = generateSequence(error) { it.cause }
+                            .filterIsInstance<FirebaseFirestoreException>()
+                            .firstOrNull()
+                        if (firestoreError == null && error is CancellationException) throw error
+                        emit(null)
+                    }
+            )
+        }
+    }
+
+    suspend fun startCustomerScreenShare(
+        subscriberKey: String,
+        subscriberId: String,
+        customerName: String,
+        deviceInfo: String
+    ): Result<Unit> {
+        val cleanKey = PppoeClaimUtils.normalizeSubscriberKey(subscriberKey.ifBlank { subscriberId })
+        val path = "screen_share_sessions/$cleanKey"
+        return try {
+            val uid = requireUserId()
+            require(cleanKey.length in 2..40) { "Connect your PPPoE account first to share screen." }
+            val safeSubId = subscriberId.trim().take(40).takeIf { it.length >= 2 } ?: cleanKey
+            val safeName = customerName.trim().take(80).takeIf { it.length >= 2 } ?: safeSubId
+            val safeDevice = deviceInfo.trim().take(100)
+            val docRef = db.collection("screen_share_sessions").document(cleanKey)
+            val snap = docRef.get().await()
+
+            if (!snap.exists()) {
+                docRef.set(
+                    mapOf(
+                        "subscriberKey" to cleanKey,
+                        "subscriberId" to safeSubId,
+                        "customerName" to safeName,
+                        "linkedUserId" to uid,
+                        "status" to "SHARING",
+                        "requestedByAdminUid" to "",
+                        "frameBase64" to "",
+                        "frameSeq" to 0L,
+                        "frameWidth" to 0,
+                        "frameHeight" to 0,
+                        "deviceInfo" to safeDevice,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            } else {
+                docRef.update(
+                    mapOf(
+                        "subscriberId" to safeSubId,
+                        "customerName" to safeName,
+                        "linkedUserId" to uid,
+                        "status" to "SHARING",
+                        "frameBase64" to "",
+                        "frameSeq" to 0L,
+                        "frameWidth" to 0,
+                        "frameHeight" to 0,
+                        "deviceInfo" to safeDevice,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(mapFriendlyError(e))
+        }
+    }
+
+    suspend fun publishScreenShareFrame(
+        subscriberKey: String,
+        subscriberId: String,
+        customerName: String,
+        frameBase64: String,
+        frameSeq: Long,
+        frameWidth: Int,
+        frameHeight: Int,
+        deviceInfo: String
+    ): Result<Unit> {
+        val cleanKey = PppoeClaimUtils.normalizeSubscriberKey(subscriberKey.ifBlank { subscriberId })
+        val path = "screen_share_sessions/$cleanKey"
+        return try {
+            val uid = requireUserId()
+            require(cleanKey.length in 2..40) { "Invalid subscriber key." }
+            require(frameBase64.length <= 350_000) { "Frame payload too large." }
+            val safeSubId = subscriberId.trim().take(40).takeIf { it.length >= 2 } ?: cleanKey
+            val safeName = customerName.trim().take(80).takeIf { it.length >= 2 } ?: safeSubId
+            val safeWidth = frameWidth.coerceIn(0, 2000)
+            val safeHeight = frameHeight.coerceIn(0, 3000)
+            val safeSeq = frameSeq.coerceAtLeast(0L)
+            val safeDevice = deviceInfo.trim().take(100)
+
+            db.collection("screen_share_sessions").document(cleanKey)
+                .update(
+                    mapOf(
+                        "subscriberId" to safeSubId,
+                        "customerName" to safeName,
+                        "linkedUserId" to uid,
+                        "status" to "SHARING",
+                        "frameBase64" to frameBase64,
+                        "frameSeq" to safeSeq,
+                        "frameWidth" to safeWidth,
+                        "frameHeight" to safeHeight,
+                        "deviceInfo" to safeDevice,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(mapFriendlyError(e))
+        }
+    }
+
+    suspend fun endScreenShareSession(
+        subscriberKey: String,
+        subscriberId: String = "",
+        customerName: String = "",
+        deviceInfo: String = ""
+    ): Result<Unit> {
+        val cleanKey = PppoeClaimUtils.normalizeSubscriberKey(subscriberKey.ifBlank { subscriberId })
+        if (cleanKey.length < 2) return Result.success(Unit)
+        val path = "screen_share_sessions/$cleanKey"
+        return try {
+            val uid = auth.currentUser?.uid ?: return Result.success(Unit)
+            val docRef = db.collection("screen_share_sessions").document(cleanKey)
+            val snap = docRef.get().await()
+            if (snap.exists()) {
+                val safeSubId = subscriberId.trim().take(40).takeIf { it.length >= 2 }
+                    ?: snap.getString("subscriberId")?.takeIf { it.length >= 2 }
+                    ?: cleanKey
+                val safeName = customerName.trim().take(80).takeIf { it.length >= 2 }
+                    ?: snap.getString("customerName")?.takeIf { it.length >= 2 }
+                    ?: safeSubId
+                val safeDevice = deviceInfo.trim().take(100).ifBlank {
+                    snap.getString("deviceInfo").orEmpty().take(100)
+                }
+                docRef.update(
+                    mapOf(
+                        "subscriberId" to safeSubId,
+                        "customerName" to safeName,
+                        "linkedUserId" to uid,
+                        "status" to "ENDED",
+                        "frameBase64" to "",
+                        "deviceInfo" to safeDevice,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(mapFriendlyError(e))
+        }
+    }
+
     private fun mapFriendlyError(e: Exception): Exception {
         val code = (e as? FirebaseFirestoreException)?.code
         return when (code) {
@@ -572,9 +905,196 @@ class CustomerPortalRepository(
         throw error
     }
 
+    private fun <T> Flow<T>.retryTransientFirestore(maxAttempts: Long = 4): Flow<T> =
+        retryWhen { cause, attempt ->
+            val firestoreError = generateSequence(cause) { it.cause }
+                .filterIsInstance<FirebaseFirestoreException>()
+                .firstOrNull()
+            val transient = firestoreError?.code in TRANSIENT_FIRESTORE_CODES
+            if (transient && attempt < maxAttempts) {
+                delay(500L * (attempt + 1))
+                true
+            } else {
+                false
+            }
+        }
+
+    private fun DocumentSnapshot.safeLong(field: String): Long =
+        (get(field) as? Number)?.toLong() ?: 0L
+
+    private fun DocumentSnapshot.safeInt(field: String): Int =
+        (get(field) as? Number)?.toInt() ?: 0
+
+    private fun DocumentSnapshot.safeStr(field: String, default: String = ""): String =
+        (get(field) as? String) ?: default
+
+    private fun DocumentSnapshot.safeBool(field: String, default: Boolean = false): Boolean =
+        (get(field) as? Boolean) ?: default
+
+    private fun DocumentSnapshot.safeTs(field: String): Timestamp? =
+        getTimestamp(field, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+
+    private fun DocumentSnapshot.toSafeBillingProfile(): BillingProfile {
+        return BillingProfile(
+            userId = safeStr("userId"),
+            customerName = safeStr("customerName"),
+            subscriberId = safeStr("subscriberId"),
+            linkedSubscriberKey = safeStr("linkedSubscriberKey"),
+            phoneNumber = safeStr("phoneNumber"),
+            packageName = safeStr("packageName"),
+            monthlyFeeBdt = safeLong("monthlyFeeBdt").coerceAtLeast(0L),
+            dueAmountBdt = safeLong("dueAmountBdt").coerceAtLeast(0L),
+            billingCycle = safeStr("billingCycle", "Monthly • Due 10th").ifBlank { "Monthly • Due 10th" },
+            connectionStatus = ConnectionStatus.fromRaw(safeStr("connectionStatus", ConnectionStatus.ACTIVE.name)).name,
+            bkashMerchantNumber = safeStr("bkashMerchantNumber"),
+            nagadMerchantNumber = safeStr("nagadMerchantNumber"),
+            rocketMerchantNumber = safeStr("rocketMerchantNumber"),
+            createdAt = safeTs("createdAt"),
+            updatedAt = safeTs("updatedAt")
+        )
+    }
+
+    private fun DocumentSnapshot.toSafeSyncedSubscriber(): SyncedSubscriber {
+        return SyncedSubscriber(
+            subscriberKey = safeStr("subscriberKey").ifBlank { id },
+            subscriberId = safeStr("subscriberId"),
+            customerName = safeStr("customerName"),
+            phoneNumber = safeStr("phoneNumber"),
+            packageName = safeStr("packageName"),
+            monthlyFeeBdt = safeLong("monthlyFeeBdt").coerceAtLeast(0L),
+            dueAmountBdt = safeLong("dueAmountBdt").coerceAtLeast(0L),
+            billingCycle = safeStr("billingCycle", "Monthly • Due 10th").ifBlank { "Monthly • Due 10th" },
+            connectionStatus = ConnectionStatus.fromRaw(safeStr("connectionStatus", ConnectionStatus.ACTIVE.name)).name,
+            claimToken = safeStr("claimToken"),
+            linkedUserId = safeStr("linkedUserId"),
+            syncedByAdminUid = safeStr("syncedByAdminUid"),
+            rawPanelStatus = safeStr("rawPanelStatus"),
+            zoneArea = safeStr("zoneArea"),
+            subZoneBox = safeStr("subZoneBox"),
+            connectionType = safeStr("connectionType"),
+            ipAddress = safeStr("ipAddress"),
+            macAddress = safeStr("macAddress"),
+            activeOnline = safeBool("activeOnline"),
+            hasMonitoringSnapshot = safeBool("hasMonitoringSnapshot"),
+            liveIp = safeStr("liveIp"),
+            uptime = safeStr("uptime"),
+            callerIdMac = safeStr("callerIdMac"),
+            rxRate = safeStr("rxRate"),
+            txRate = safeStr("txRate"),
+            rxTotal = safeStr("rxTotal"),
+            txTotal = safeStr("txTotal"),
+            nasInterface = safeStr("nasInterface"),
+            createdAt = safeTs("createdAt"),
+            updatedAt = safeTs("updatedAt")
+        )
+    }
+
+    private fun DocumentSnapshot.toSafeMfsPayment(): MfsPayment? {
+        if (!exists()) return null
+        return MfsPayment(
+            id = id,
+            userId = safeStr("userId"),
+            subscriberId = safeStr("subscriberId"),
+            gateway = safeStr("gateway", MfsGateway.BKASH.name),
+            amountBdt = safeLong("amountBdt").coerceAtLeast(0L),
+            transactionId = safeStr("transactionId"),
+            senderNumber = safeStr("senderNumber"),
+            billingMonth = safeStr("billingMonth"),
+            paymentType = safeStr("paymentType", PaymentCategory.MONTHLY_BILL.name),
+            status = safeStr("status", PaymentStatus.SUBMITTED.name),
+            note = safeStr("note"),
+            createdAt = safeTs("createdAt"),
+            updatedAt = safeTs("updatedAt")
+        )
+    }
+
+    private fun DocumentSnapshot.toSafeCustomerComplaint(): CustomerComplaint? {
+        if (!exists()) return null
+        return CustomerComplaint(
+            id = id,
+            userId = safeStr("userId"),
+            subscriberId = safeStr("subscriberId"),
+            phoneNumber = safeStr("phoneNumber"),
+            category = safeStr("category", ComplaintCategory.SLOW_SPEED.name),
+            priority = safeStr("priority", ComplaintPriority.NORMAL.name),
+            subject = safeStr("subject"),
+            description = safeStr("description"),
+            status = safeStr("status", ComplaintStatus.OPEN.name),
+            createdAt = safeTs("createdAt"),
+            updatedAt = safeTs("updatedAt")
+        )
+    }
+
+    private fun DocumentSnapshot.toSafeIspPublicConfig(): IspPublicConfig {
+        return IspPublicConfig(
+            ispName = safeStr("ispName", "Rocket Internet ISP").ifBlank { "Rocket Internet ISP" },
+            bkashMerchantNumber = safeStr("bkashMerchantNumber"),
+            nagadMerchantNumber = safeStr("nagadMerchantNumber"),
+            rocketMerchantNumber = safeStr("rocketMerchantNumber"),
+            supportNotice = safeStr("supportNotice"),
+            updatedByUid = safeStr("updatedByUid"),
+            createdAt = safeTs("createdAt"),
+            updatedAt = safeTs("updatedAt")
+        )
+    }
+
+    private fun DocumentSnapshot.toSafeSupportChatThread(): SupportChatThread {
+        return SupportChatThread(
+            id = id,
+            subscriberKey = safeStr("subscriberKey").ifBlank { id },
+            subscriberId = safeStr("subscriberId"),
+            customerName = safeStr("customerName"),
+            linkedUserId = safeStr("linkedUserId"),
+            lastMessage = safeStr("lastMessage"),
+            lastSenderRole = safeStr("lastSenderRole", "CUSTOMER"),
+            unreadForAdmin = safeLong("unreadForAdmin").coerceAtLeast(0L),
+            unreadForCustomer = safeLong("unreadForCustomer").coerceAtLeast(0L),
+            createdAt = safeTs("createdAt"),
+            updatedAt = safeTs("updatedAt")
+        )
+    }
+
+    private fun DocumentSnapshot.toSafeSupportChatMessage(): SupportChatMessage? {
+        if (!exists()) return null
+        return SupportChatMessage(
+            id = id,
+            subscriberKey = safeStr("subscriberKey"),
+            senderUid = safeStr("senderUid"),
+            senderRole = safeStr("senderRole", "CUSTOMER"),
+            senderName = safeStr("senderName"),
+            text = safeStr("text"),
+            createdAt = safeTs("createdAt")
+        )
+    }
+
+    private fun DocumentSnapshot.toSafeScreenShareSession(): ScreenShareSession {
+        return ScreenShareSession(
+            id = id,
+            subscriberKey = safeStr("subscriberKey").ifBlank { id },
+            subscriberId = safeStr("subscriberId"),
+            customerName = safeStr("customerName"),
+            linkedUserId = safeStr("linkedUserId"),
+            status = safeStr("status", "ENDED"),
+            requestedByAdminUid = safeStr("requestedByAdminUid"),
+            frameBase64 = safeStr("frameBase64"),
+            frameSeq = safeLong("frameSeq").coerceAtLeast(0L),
+            frameWidth = safeInt("frameWidth").coerceAtLeast(0),
+            frameHeight = safeInt("frameHeight").coerceAtLeast(0),
+            deviceInfo = safeStr("deviceInfo"),
+            createdAt = safeTs("createdAt"),
+            updatedAt = safeTs("updatedAt")
+        )
+    }
+
     companion object {
         const val PROFILE_DOC_ID = "current"
         const val PUBLIC_CONFIG_DOC_ID = "public_wallets"
+        private val TRANSIENT_FIRESTORE_CODES = setOf(
+            FirebaseFirestoreException.Code.UNAVAILABLE,
+            FirebaseFirestoreException.Code.ABORTED,
+            FirebaseFirestoreException.Code.DEADLINE_EXCEEDED,
+            FirebaseFirestoreException.Code.UNKNOWN
+        )
 
         fun normalizeTrxId(raw: String): String = raw.trim().uppercase()
 

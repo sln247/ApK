@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -26,14 +27,18 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Chat
 import androidx.compose.material.icons.automirrored.rounded.Logout
+import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.AccountBalanceWallet
 import androidx.compose.material.icons.rounded.AddCard
 import androidx.compose.material.icons.rounded.Cancel
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Info
@@ -52,12 +57,20 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import com.example.customer.SupportChatMessage
+import com.example.ui.components.ProvideSafeTextToolbar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -125,6 +138,7 @@ fun CustomerPortalScreen(
     currentUserId: String,
     userDisplayName: String,
     userEmail: String,
+    fallbackSubscriberKey: String = "",
     pendingPppoeCredentials: Pair<String, String>? = null,
     onClearPendingPppoeCredentials: () -> Unit = {},
     onShowMessage: (String) -> Unit,
@@ -142,7 +156,8 @@ fun CustomerPortalScreen(
                 )
                 CustomerPortalViewModel(
                     repository = CustomerPortalRepository(app),
-                    currentUserId = currentUserId
+                    currentUserId = currentUserId,
+                    fallbackSubscriberKey = fallbackSubscriberKey
                 )
             }
         }
@@ -152,6 +167,9 @@ fun CustomerPortalScreen(
     val ispConfig by viewModel.ispPublicConfig.collectAsStateWithLifecycle()
     val paymentsState by viewModel.paymentsState.collectAsStateWithLifecycle()
     val complaintsState by viewModel.complaintsState.collectAsStateWithLifecycle()
+    val supportChatThread by viewModel.supportChatThread.collectAsStateWithLifecycle()
+    val supportChatMessages by viewModel.supportChatMessages.collectAsStateWithLifecycle()
+    val isChatSending by viewModel.isChatSending.collectAsStateWithLifecycle()
     val isBusy by viewModel.isBusy.collectAsStateWithLifecycle()
     val selectedGateway by viewModel.selectedGateway.collectAsStateWithLifecycle()
     val gatewayFilter by viewModel.gatewayFilter.collectAsStateWithLifecycle()
@@ -162,11 +180,13 @@ fun CustomerPortalScreen(
     var showLinkPppoeDialog by remember { mutableStateOf(false) }
     var showPaymentDialog by remember { mutableStateOf(false) }
     var showComplaintDialog by remember { mutableStateOf(false) }
+    var showLiveChatDialog by remember { mutableStateOf(false) }
     var complaintPrefillCategory by remember { mutableStateOf(ComplaintCategory.CONNECTION_DOWN) }
     var complaintPrefillSubject by remember { mutableStateOf("") }
     var complaintPrefillDescription by remember { mutableStateOf("") }
     var selectedReceipt by remember { mutableStateOf<MfsPayment?>(null) }
     var selectedComplaint by remember { mutableStateOf<CustomerComplaint?>(null) }
+    val unreadChatCount = (supportChatThread?.unreadForCustomer ?: 0L).toInt().coerceAtLeast(0)
 
     var diagnosticReport by remember { mutableStateOf<NetworkDiagnosticReport?>(null) }
     var isRunningDiagnostics by remember { mutableStateOf(false) }
@@ -233,6 +253,7 @@ fun CustomerPortalScreen(
             subtitle = currentProfile?.subscriberId?.takeIf { it.isNotBlank() }
                 ?.let { "ID/IP: $it" }
                 ?: userEmail,
+            onRefresh = viewModel::refreshBillingData,
             onSignOut = {
                 scope.launch {
                     CustomerPppoeAuthHelper.signOutCustomer(context)
@@ -253,9 +274,11 @@ fun CustomerPortalScreen(
                     ispConfig = ispConfig,
                     payments = allPayments,
                     complaints = allComplaints,
+                    unreadChatCount = unreadChatCount,
                     diagnosticReport = diagnosticReport,
                     isRunningDiagnostics = isRunningDiagnostics,
                     onRunDiagnostics = runDiagnosticsCheck,
+                    onRefreshBilling = viewModel::refreshBillingData,
                     onLinkPppoeAccount = { showLinkPppoeDialog = true },
                     onSetupOrEditProfile = { showProfileDialog = true },
                     onPayDueBill = {
@@ -271,6 +294,10 @@ fun CustomerPortalScreen(
                         showComplaintDialog = true
                     },
                     onOpenComplaintsTab = { activeSection = CustomerCareSection.COMPLAINTS },
+                    onOpenLiveChat = {
+                        viewModel.markSupportChatRead()
+                        showLiveChatDialog = true
+                    },
                     modifier = Modifier.weight(1f)
                 )
             }
@@ -286,6 +313,7 @@ fun CustomerPortalScreen(
                     gatewayFilter = gatewayFilter,
                     onSelectGateway = viewModel::selectGateway,
                     onSetGatewayFilter = viewModel::setGatewayFilter,
+                    onRefreshBilling = viewModel::refreshBillingData,
                     onCopyMerchant = { label, number ->
                         copyTextToClipboard(context, label, number)
                         onShowMessage("Copied $label number: $number")
@@ -303,12 +331,17 @@ fun CustomerPortalScreen(
                     profile = currentProfile,
                     complaintsState = complaintsState,
                     statusFilter = complaintFilter,
+                    unreadChatCount = unreadChatCount,
                     onSelectFilter = viewModel::setComplaintFilter,
                     onOpenNewComplaint = {
                         complaintPrefillCategory = ComplaintCategory.CONNECTION_DOWN
                         complaintPrefillSubject = ""
                         complaintPrefillDescription = ""
                         showComplaintDialog = true
+                    },
+                    onOpenLiveChat = {
+                        viewModel.markSupportChatRead()
+                        showLiveChatDialog = true
                     },
                     onSelectComplaint = { selectedComplaint = it },
                     modifier = Modifier.weight(1f)
@@ -446,12 +479,22 @@ fun CustomerPortalScreen(
             onDismiss = { selectedComplaint = null }
         )
     }
+    if (showLiveChatDialog) {
+        CustomerLiveChatDialog(
+            subscriberId = currentProfile?.subscriberId?.takeIf { it.isNotBlank() } ?: userDisplayName,
+            messages = supportChatMessages,
+            isSending = isChatSending,
+            onSendMessage = viewModel::sendSupportChatMessage,
+            onDismiss = { showLiveChatDialog = false }
+        )
+    }
 }
 
 @Composable
 private fun CustomerPortalHeader(
     userDisplayName: String,
     subtitle: String,
+    onRefresh: () -> Unit,
     onSignOut: () -> Unit
 ) {
     Row(
@@ -478,6 +521,19 @@ private fun CustomerPortalHeader(
                 color = RocketCyan,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
+            )
+        }
+
+        IconButton(
+            onClick = onRefresh,
+            modifier = Modifier
+                .size(48.dp)
+                .testTag("customer_refresh_button")
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Refresh,
+                contentDescription = "Refresh Billing & Tariff",
+                tint = RocketCyan
             )
         }
 
@@ -592,15 +648,18 @@ private fun CustomerOverviewSection(
     ispConfig: IspPublicConfig?,
     payments: List<MfsPayment>,
     complaints: List<CustomerComplaint>,
+    unreadChatCount: Int,
     diagnosticReport: NetworkDiagnosticReport?,
     isRunningDiagnostics: Boolean,
     onRunDiagnostics: () -> Unit,
+    onRefreshBilling: () -> Unit,
     onLinkPppoeAccount: () -> Unit,
     onSetupOrEditProfile: () -> Unit,
     onPayDueBill: () -> Unit,
     onOpenBillTab: () -> Unit,
     onOpenComplaint: (ComplaintCategory, String, String) -> Unit,
     onOpenComplaintsTab: () -> Unit,
+    onOpenLiveChat: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val openComplaintsCount = remember(complaints) {
@@ -669,7 +728,10 @@ private fun CustomerOverviewSection(
                 }
 
                 is CustomerUiState.Error -> {
-                    ErrorBannerCard(profileState.message)
+                    ErrorBannerCard(
+                        message = profileState.message,
+                        onRetry = onRefreshBilling
+                    )
                 }
 
                 is CustomerUiState.Success -> {
@@ -763,6 +825,23 @@ private fun CustomerOverviewSection(
                         icon = Icons.Rounded.NetworkCheck,
                         onClick = onRunDiagnostics,
                         testTag = "overview_diagnostics_tile",
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    QuickServiceTile(
+                        title = "Live Chat",
+                        subtitle = if (unreadChatCount > 0) {
+                            "$unreadChatCount new message(s) from Admin"
+                        } else {
+                            "Chat directly with ISP Admin"
+                        },
+                        icon = Icons.AutoMirrored.Rounded.Chat,
+                        onClick = onOpenLiveChat,
+                        testTag = "overview_live_chat_tile",
                         modifier = Modifier.weight(1f)
                     )
                 }
@@ -1128,6 +1207,7 @@ private fun CustomerBillPaySection(
     gatewayFilter: MfsGateway?,
     onSelectGateway: (MfsGateway) -> Unit,
     onSetGatewayFilter: (MfsGateway?) -> Unit,
+    onRefreshBilling: () -> Unit,
     onCopyMerchant: (String, String) -> Unit,
     onLinkPppoeAccount: () -> Unit,
     onEditProfile: () -> Unit,
@@ -1153,7 +1233,10 @@ private fun CustomerBillPaySection(
                     }
                 }
 
-                is CustomerUiState.Error -> ErrorBannerCard(profileState.message)
+                is CustomerUiState.Error -> ErrorBannerCard(
+                    message = profileState.message,
+                    onRetry = onRefreshBilling
+                )
                 is CustomerUiState.Success -> {
                     val profile = profileState.data
                     if (profile == null) {
@@ -1319,7 +1402,10 @@ private fun CustomerBillPaySection(
 }
 
 @Composable
-private fun ErrorBannerCard(message: String) {
+private fun ErrorBannerCard(
+    message: String,
+    onRetry: (() -> Unit)? = null
+) {
     Surface(
         color = StatusError.copy(alpha = 0.16f),
         shape = RoundedCornerShape(16.dp),
@@ -1327,12 +1413,224 @@ private fun ErrorBannerCard(message: String) {
             .fillMaxWidth()
             .border(1.dp, StatusError.copy(alpha = 0.5f), RoundedCornerShape(16.dp))
     ) {
-        Text(
-            text = message,
-            style = MaterialTheme.typography.bodyMedium,
-            color = PureWhite,
-            modifier = Modifier.padding(16.dp)
-        )
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+            modifier = Modifier.padding(14.dp)
+        ) {
+            Text(
+                text = message,
+                style = MaterialTheme.typography.bodyMedium,
+                color = PureWhite,
+                modifier = Modifier.weight(1f)
+            )
+            if (onRetry != null) {
+                Spacer(modifier = Modifier.width(10.dp))
+                OutlinedButton(
+                    onClick = onRetry,
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = RocketCyan),
+                    modifier = Modifier.height(44.dp)
+                ) {
+                    Text("Retry")
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CustomerLiveChatDialog(
+    subscriberId: String,
+    messages: List<SupportChatMessage>,
+    isSending: Boolean,
+    onSendMessage: (String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var draft by remember { mutableStateOf("") }
+    val listState = rememberLazyListState()
+    val timeFormat = remember { SimpleDateFormat("hh:mm a", Locale.US) }
+
+    LaunchedEffect(messages.size) {
+        if (messages.isNotEmpty()) {
+            listState.animateScrollToItem(messages.lastIndex)
+        }
+    }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        ProvideSafeTextToolbar {
+            Surface(
+                color = RocketNavy,
+                shape = RoundedCornerShape(22.dp),
+                modifier = Modifier
+                    .fillMaxWidth(0.95f)
+                    .fillMaxHeight(0.84f)
+                    .border(1.dp, RocketCyan.copy(alpha = 0.5f), RoundedCornerShape(22.dp))
+                    .testTag("customer_live_chat_dialog")
+            ) {
+                Column(modifier = Modifier.fillMaxSize()) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(RocketNavyDeep)
+                            .padding(horizontal = 16.dp, vertical = 12.dp)
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "ISP Admin Live Chat",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = PureWhite,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = "Connected ID/IP: $subscriberId",
+                                fontFamily = JetBrainsMonoFontFamily,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = RocketCyan
+                            )
+                        }
+                        IconButton(
+                            onClick = onDismiss,
+                            modifier = Modifier
+                                .size(48.dp)
+                                .testTag("customer_chat_close_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = "Close Live Chat",
+                                tint = PureWhite
+                            )
+                        }
+                    }
+
+                    HorizontalDivider(color = RocketNavyElevated)
+
+                    if (messages.isEmpty()) {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxWidth()
+                                .padding(24.dp)
+                        ) {
+                            Text(
+                                text = "Send a message below to chat directly with your ISP Admin.",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = LightTextSecondary,
+                                textAlign = TextAlign.Center
+                            )
+                        }
+                    } else {
+                        LazyColumn(
+                            state = listState,
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 12.dp)
+                        ) {
+                            items(messages, key = { it.id.ifBlank { "${it.senderUid}_${it.text.hashCode()}_${it.createdAt?.seconds ?: 0L}" } }) { msg ->
+                                val isCustomerMsg = msg.senderRole.equals("CUSTOMER", ignoreCase = true)
+                                Row(
+                                    horizontalArrangement = if (isCustomerMsg) Arrangement.End else Arrangement.Start,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Surface(
+                                        color = if (isCustomerMsg) RocketBlue else RocketNavySurface,
+                                        shape = RoundedCornerShape(16.dp),
+                                        modifier = Modifier
+                                            .fillMaxWidth(0.84f)
+                                            .border(
+                                                1.dp,
+                                                if (isCustomerMsg) RocketCyan.copy(alpha = 0.4f) else RocketNavyElevated,
+                                                RoundedCornerShape(16.dp)
+                                            )
+                                    ) {
+                                        Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp)) {
+                                            Text(
+                                                text = if (isCustomerMsg) "You" else "ISP Support Admin",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = if (isCustomerMsg) RocketCyan else StatusSuccess,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                            Spacer(modifier = Modifier.height(2.dp))
+                                            Text(
+                                                text = msg.text,
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                color = PureWhite
+                                            )
+                                            msg.createdAt?.toDate()?.let { date ->
+                                                Spacer(modifier = Modifier.height(3.dp))
+                                                Text(
+                                                    text = timeFormat.format(date),
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = LightTextSecondary
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    HorizontalDivider(color = RocketNavyElevated)
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(RocketNavyDeep)
+                            .padding(horizontal = 12.dp, vertical = 10.dp)
+                    ) {
+                        OutlinedTextField(
+                            value = draft,
+                            onValueChange = { if (it.length <= 1000) draft = it },
+                            placeholder = { Text("Message ISP Admin...", color = LightTextSecondary) },
+                            maxLines = 3,
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedContainerColor = RocketNavySurface,
+                                unfocusedContainerColor = RocketNavySurface,
+                                focusedBorderColor = RocketCyan,
+                                unfocusedBorderColor = RocketNavyElevated,
+                                focusedTextColor = PureWhite,
+                                unfocusedTextColor = PureWhite,
+                                cursorColor = RocketCyan
+                            ),
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("customer_chat_message_input")
+                        )
+                        Button(
+                            onClick = {
+                                val textToSend = draft.trim()
+                                if (textToSend.isNotEmpty()) {
+                                    onSendMessage(textToSend)
+                                    draft = ""
+                                }
+                            },
+                            enabled = !isSending && draft.isNotBlank(),
+                            colors = ButtonDefaults.buttonColors(containerColor = RocketBlue, contentColor = PureWhite),
+                            modifier = Modifier
+                                .height(52.dp)
+                                .testTag("customer_chat_send_button")
+                        ) {
+                            if (isSending) {
+                                CircularProgressIndicator(color = PureWhite, strokeWidth = 2.dp, modifier = Modifier.size(18.dp))
+                            } else {
+                                Icon(imageVector = Icons.AutoMirrored.Rounded.Send, contentDescription = "Send Chat")
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 

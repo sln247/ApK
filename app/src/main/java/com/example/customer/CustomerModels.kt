@@ -319,7 +319,9 @@ data class ActiveMonitoringEntry(
     val txRate: String = "",
     val rxTotal: String = "",
     val txTotal: String = "",
-    val nasInterface: String = ""
+    val nasInterface: String = "",
+    val isConnected: Boolean = true,
+    val monitoringStatus: String = ""
 )
 
 data class AutoSyncSnapshot(

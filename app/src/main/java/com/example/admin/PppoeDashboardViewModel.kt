@@ -6,10 +6,14 @@ import com.example.customer.AdminSyncRepository
 import com.example.customer.ConnectionStatus
 import com.example.customer.CustomerLocalBridgeStore
 import com.example.customer.MainPanelDomBridge
+import com.example.customer.ScreenShareSession
+import com.example.customer.SupportChatMessage
+import com.example.customer.SupportChatThread
 import com.example.customer.SyncedSubscriber
 import com.google.firebase.Timestamp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -20,7 +24,9 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -38,7 +44,8 @@ enum class PppoeAccountFilter(val label: String) {
 
 data class PanelRefreshOutcome(
     val panelSyncedCount: Int = 0,
-    val note: String? = null
+    val note: String? = null,
+    val alreadySyncedAuthoritatively: Boolean = false
 )
 
 data class PppoeDashboardUiState(
@@ -51,6 +58,7 @@ data class PppoeDashboardUiState(
     val dueCount: Int = 0,
     val suspendedCount: Int = 0,
     val expiredCount: Int = 0,
+    val hasMonitoringData: Boolean = false,
     val totalDueBdt: Long = 0L,
     val monthlyRecurringTotalBdt: Long = 0L,
     val defaultPortalPassword: String = MainPanelDomBridge.defaultPppoePortalPassword()
@@ -101,9 +109,38 @@ class PppoeDashboardViewModel(
             ?: flowOf(emptyList())
 
         combine(localFlow, cloudFlow) { local, cloud ->
-            (local + cloud)
-                .distinctBy { it.subscriberKey }
-                .sortedByDescending { it.updatedAt ?: Timestamp(0, 0) }
+            val allowed = if (localStore.hasAuthoritativeSyncSnapshot()) {
+                localStore.getAuthoritativeKeysSnapshot()
+            } else {
+                null
+            }
+            val mergedByKey = linkedMapOf<String, SyncedSubscriber>()
+            local.forEach { sub ->
+                if (allowed == null || sub.subscriberKey in allowed) {
+                    mergedByKey[sub.subscriberKey] = sub
+                }
+            }
+            cloud.forEach { c ->
+                if (allowed != null && c.subscriberKey !in allowed) return@forEach
+                val existing = mergedByKey[c.subscriberKey]
+                mergedByKey[c.subscriberKey] = if (existing != null && !c.hasMonitoringSnapshot && existing.hasMonitoringSnapshot) {
+                    c.copy(
+                        activeOnline = existing.activeOnline,
+                        hasMonitoringSnapshot = true,
+                        liveIp = c.liveIp.ifBlank { existing.liveIp },
+                        uptime = c.uptime.ifBlank { existing.uptime },
+                        callerIdMac = c.callerIdMac.ifBlank { existing.callerIdMac },
+                        rxRate = c.rxRate.ifBlank { existing.rxRate },
+                        txRate = c.txRate.ifBlank { existing.txRate },
+                        rxTotal = c.rxTotal.ifBlank { existing.rxTotal },
+                        txTotal = c.txTotal.ifBlank { existing.txTotal },
+                        nasInterface = c.nasInterface.ifBlank { existing.nasInterface }
+                    )
+                } else {
+                    c
+                }
+            }
+            mergedByKey.values.sortedByDescending { it.updatedAt ?: Timestamp(0, 0) }
         }
     }
 
@@ -113,11 +150,13 @@ class PppoeDashboardViewModel(
         _selectedFilter
     ) { subscribers, query, accountFilter ->
         val nowMillis = System.currentTimeMillis()
+        val hasMonitoringData = subscribers.any { it.hasMonitoringSnapshot || it.activeOnline }
         val filtered = filterSubscribers(
             subscribers = subscribers,
             query = query,
             filter = accountFilter,
-            nowMillis = nowMillis
+            nowMillis = nowMillis,
+            hasMonitoringData = hasMonitoringData
         )
         var active = 0
         var due = 0
@@ -130,10 +169,14 @@ class PppoeDashboardViewModel(
             if (subExpired) {
                 expired++
             }
-            when (ConnectionStatus.fromRaw(sub.connectionStatus)) {
-                ConnectionStatus.ACTIVE -> if (!subExpired) active++
-                ConnectionStatus.DUE -> due++
-                ConnectionStatus.SUSPENDED -> suspended++
+            if (isSubscriberActiveForDashboard(sub, hasMonitoringData, nowMillis)) {
+                active++
+            }
+            if (isSubscriberSuspended(sub)) {
+                suspended++
+            }
+            if (ConnectionStatus.fromRaw(sub.connectionStatus) == ConnectionStatus.DUE) {
+                due++
             }
             totalDue += sub.dueAmountBdt.coerceAtLeast(0L)
             monthlyRecurring += sub.monthlyFeeBdt.coerceAtLeast(0L)
@@ -148,6 +191,7 @@ class PppoeDashboardViewModel(
             dueCount = due,
             suspendedCount = suspended,
             expiredCount = expired,
+            hasMonitoringData = hasMonitoringData,
             totalDueBdt = totalDue,
             monthlyRecurringTotalBdt = monthlyRecurring,
             defaultPortalPassword = defaultPassword
@@ -157,6 +201,132 @@ class PppoeDashboardViewModel(
         started = SharingStarted.WhileSubscribed(5000L),
         initialValue = PppoeDashboardUiState(defaultPortalPassword = defaultPassword)
     )
+
+    val chatThreadsByKey: StateFlow<Map<String, SupportChatThread>> =
+        (adminSyncRepository?.observeSupportChatThreads() ?: flowOf(emptyList()))
+            .catch { error ->
+                if (error is CancellationException) throw error
+                emit(emptyList())
+            }
+            .map { list -> list.associateBy { it.subscriberKey } }
+            .stateIn(viewModelScope, SharingStarted.Eagerly, emptyMap())
+
+    val screenSessionsByKey: StateFlow<Map<String, ScreenShareSession>> =
+        (adminSyncRepository?.observeAllScreenShareSessions() ?: flowOf(emptyList()))
+            .catch { error ->
+                if (error is CancellationException) throw error
+                emit(emptyList())
+            }
+            .map { list -> list.associateBy { it.subscriberKey } }
+            .stateIn(viewModelScope, SharingStarted.Eagerly, emptyMap())
+
+    private val _activeChatSubscriber = MutableStateFlow<SyncedSubscriber?>(null)
+    val activeChatSubscriber: StateFlow<SyncedSubscriber?> = _activeChatSubscriber.asStateFlow()
+
+    private val _isChatSending = MutableStateFlow(false)
+    val isChatSending: StateFlow<Boolean> = _isChatSending.asStateFlow()
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val activeChatMessages: StateFlow<List<SupportChatMessage>> = _activeChatSubscriber
+        .flatMapLatest { sub ->
+            val repo = adminSyncRepository
+            if (sub == null || repo == null) {
+                flowOf(emptyList())
+            } else {
+                repo.observeSupportChatMessages(sub.subscriberKey)
+                    .catch { error ->
+                        if (error is CancellationException) throw error
+                        emit(emptyList())
+                    }
+            }
+        }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    private val _activeScreenViewerKey = MutableStateFlow<String?>(null)
+    val activeScreenViewerKey: StateFlow<String?> = _activeScreenViewerKey.asStateFlow()
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val activeScreenViewerSession: StateFlow<ScreenShareSession?> = _activeScreenViewerKey
+        .flatMapLatest { key ->
+            val repo = adminSyncRepository
+            if (key.isNullOrBlank() || repo == null) {
+                flowOf(null)
+            } else {
+                repo.observeScreenShareSession(key)
+                    .catch { error ->
+                        if (error is CancellationException) throw error
+                        emit(null)
+                    }
+            }
+        }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, null)
+
+    fun openChat(subscriber: SyncedSubscriber) {
+        _activeChatSubscriber.value = subscriber
+        viewModelScope.launch(Dispatchers.IO) {
+            adminSyncRepository?.markChatReadByAdmin(subscriber.subscriberKey)
+        }
+    }
+
+    fun closeChat() {
+        _activeChatSubscriber.value = null
+    }
+
+    fun sendAdminChatMessage(text: String) {
+        val target = _activeChatSubscriber.value ?: return
+        val repo = adminSyncRepository ?: run {
+            _feedback.tryEmit("Admin sync is unavailable.")
+            return
+        }
+        if (_isChatSending.value) return
+        viewModelScope.launch(Dispatchers.IO) {
+            _isChatSending.value = true
+            val res = repo.sendAdminChatMessage(target, text)
+            _isChatSending.value = false
+            res.onFailure { err ->
+                _feedback.tryEmit(err.message ?: "Failed to send message.")
+            }
+        }
+    }
+
+    fun requestScreenShare(subscriber: SyncedSubscriber) {
+        val repo = adminSyncRepository ?: run {
+            _feedback.tryEmit("Admin Google Sign-In required for remote screen sharing.")
+            return
+        }
+        _activeScreenViewerKey.value = subscriber.subscriberKey
+        viewModelScope.launch(Dispatchers.IO) {
+            val res = repo.requestRemoteScreenShare(subscriber)
+            res.fold(
+                onSuccess = {
+                    _feedback.tryEmit("Screen share request sent to ${subscriber.subscriberId} in Rocket Care.")
+                },
+                onFailure = { err ->
+                    _feedback.tryEmit(err.message ?: "Could not request remote screen share.")
+                }
+            )
+        }
+    }
+
+    fun openScreenViewer(subscriberKey: String) {
+        _activeScreenViewerKey.value = subscriberKey
+    }
+
+    fun closeScreenViewer() {
+        _activeScreenViewerKey.value = null
+    }
+
+    fun endScreenShare(subscriberKey: String) {
+        val repo = adminSyncRepository ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            val res = repo.endRemoteScreenShare(subscriberKey)
+            res.onSuccess {
+                _feedback.tryEmit("Remote screen share ended.")
+            }.onFailure { err ->
+                _feedback.tryEmit(err.message ?: "Failed to end screen share.")
+            }
+        }
+    }
 
     fun onSearchQueryChanged(query: String) {
         _searchQuery.value = query
@@ -184,19 +354,23 @@ class PppoeDashboardViewModel(
         viewModelScope.launch {
             _isRefreshing.value = true
             try {
-                val cloudCount = withContext(Dispatchers.IO) {
-                    val repo = adminSyncRepository
-                    if (localStore.getLocalSubscribersSnapshot().any { it.claimToken.isBlank() }) {
-                        if (repo != null) {
-                            repo.applyPortalPasswordToUnclaimed(defaultPassword)
-                        } else {
-                            localStore.applyPortalPasswordToUnclaimed(defaultPassword)
-                        }
-                    }
-                    repo?.syncLocalBridgeToCloud(defaultPassword)
-                    repo?.refreshSubscribersFromCloud()?.getOrNull() ?: 0
-                }
                 val panelOutcome = onRequestPanelSync?.invoke()
+                val cloudCount = if (panelOutcome?.alreadySyncedAuthoritatively == true) {
+                    panelOutcome.panelSyncedCount
+                } else {
+                    withContext(Dispatchers.IO) {
+                        val repo = adminSyncRepository
+                        if (localStore.getLocalSubscribersSnapshot().any { it.claimToken.isBlank() }) {
+                            if (repo != null) {
+                                repo.applyPortalPasswordToUnclaimed(defaultPassword)
+                            } else {
+                                localStore.applyPortalPasswordToUnclaimed(defaultPassword)
+                            }
+                        }
+                        repo?.syncLocalBridgeToCloud(defaultPassword)
+                        repo?.refreshSubscribersFromCloud()?.getOrNull() ?: 0
+                    }
+                }
                 val msg = when {
                     panelOutcome != null && panelOutcome.panelSyncedCount > 0 -> {
                         "Synced ${panelOutcome.panelSyncedCount} latest PPPoE account(s) from panel."
@@ -392,6 +566,30 @@ class PppoeDashboardViewModel(
             return cal.timeInMillis
         }
 
+        fun isSubscriberSuspended(subscriber: SyncedSubscriber): Boolean {
+            val raw = subscriber.rawPanelStatus.trim()
+            if (raw.contains("inactive", ignoreCase = true) ||
+                raw.contains("suspend", ignoreCase = true) ||
+                raw.contains("disable", ignoreCase = true)
+            ) {
+                return true
+            }
+            return ConnectionStatus.fromRaw(subscriber.connectionStatus) == ConnectionStatus.SUSPENDED
+        }
+
+        fun isSubscriberActiveForDashboard(
+            subscriber: SyncedSubscriber,
+            hasMonitoringData: Boolean,
+            nowMillis: Long = System.currentTimeMillis()
+        ): Boolean {
+            return if (hasMonitoringData) {
+                subscriber.activeOnline
+            } else {
+                ConnectionStatus.fromRaw(subscriber.connectionStatus) == ConnectionStatus.ACTIVE &&
+                    !isSubscriberExpired(subscriber, nowMillis)
+            }
+        }
+
         fun filterSubscribers(
             subscribers: List<SyncedSubscriber>,
             query: String,
@@ -410,7 +608,8 @@ class PppoeDashboardViewModel(
             subscribers: List<SyncedSubscriber>,
             query: String,
             filter: PppoeAccountFilter = PppoeAccountFilter.ALL,
-            nowMillis: Long = System.currentTimeMillis()
+            nowMillis: Long = System.currentTimeMillis(),
+            hasMonitoringData: Boolean = subscribers.any { it.hasMonitoringSnapshot || it.activeOnline }
         ): List<SyncedSubscriber> {
             val trimmed = query.trim()
             val normalizedQueryKey = MainPanelDomBridge.normalizeSubscriberKey(trimmed)
@@ -418,10 +617,9 @@ class PppoeDashboardViewModel(
                 val matchesFilter = when (filter) {
                     PppoeAccountFilter.ALL -> true
                     PppoeAccountFilter.ACTIVE ->
-                        ConnectionStatus.fromRaw(sub.connectionStatus) == ConnectionStatus.ACTIVE &&
-                            !isSubscriberExpired(sub, nowMillis)
+                        isSubscriberActiveForDashboard(sub, hasMonitoringData, nowMillis)
                     PppoeAccountFilter.SUSPENDED ->
-                        ConnectionStatus.fromRaw(sub.connectionStatus) == ConnectionStatus.SUSPENDED
+                        isSubscriberSuspended(sub)
                     PppoeAccountFilter.EXPIRED ->
                         isSubscriberExpired(sub, nowMillis)
                     PppoeAccountFilter.DUE ->
@@ -436,7 +634,13 @@ class PppoeDashboardViewModel(
                     (normalizedQueryKey.isNotEmpty() && sub.subscriberKey.contains(normalizedQueryKey, ignoreCase = true)) ||
                     sub.customerName.contains(trimmed, ignoreCase = true) ||
                     sub.phoneNumber.contains(trimmed, ignoreCase = true) ||
-                    sub.packageName.contains(trimmed, ignoreCase = true)
+                    sub.packageName.contains(trimmed, ignoreCase = true) ||
+                    sub.liveIp.contains(trimmed, ignoreCase = true) ||
+                    sub.ipAddress.contains(trimmed, ignoreCase = true) ||
+                    sub.zoneArea.contains(trimmed, ignoreCase = true) ||
+                    sub.subZoneBox.contains(trimmed, ignoreCase = true) ||
+                    sub.macAddress.contains(trimmed, ignoreCase = true) ||
+                    sub.callerIdMac.contains(trimmed, ignoreCase = true)
             }
         }
 

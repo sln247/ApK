@@ -513,6 +513,46 @@
         "status", "requestedByAdminUid", "frameBase64", "frameSeq",
         "frameWidth", "frameHeight", "deviceInfo", "createdAt", "updatedAt"
       ]
+    },
+    "PppoeUser": {
+      "title": "PppoeUser",
+      "description": "Authoritative PPPoE user record atomically synced from Main Panel endpoint",
+      "type": "object",
+      "properties": {
+        "subscriberKey": { "type": "string" },
+        "subscriberId": { "type": "string" },
+        "customerName": { "type": "string" },
+        "phoneNumber": { "type": "string" },
+        "packageName": { "type": "string" },
+        "monthlyFeeBdt": { "type": "integer" },
+        "dueAmountBdt": { "type": "integer" },
+        "billingCycle": { "type": "string" },
+        "connectionStatus": { "type": "string", "enum": ["ACTIVE", "DUE", "SUSPENDED"] },
+        "rawPanelStatus": { "type": "string" },
+        "zoneArea": { "type": "string" },
+        "subZoneBox": { "type": "string" },
+        "connectionType": { "type": "string" },
+        "ipAddress": { "type": "string" },
+        "macAddress": { "type": "string" },
+        "syncedByAdminUid": { "type": "string" },
+        "syncBatchId": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "subscriberKey",
+        "subscriberId",
+        "customerName",
+        "packageName",
+        "monthlyFeeBdt",
+        "dueAmountBdt",
+        "billingCycle",
+        "connectionStatus",
+        "syncedByAdminUid",
+        "syncBatchId",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -551,6 +591,10 @@
     "/screen_share_sessions/{subscriberKey}": {
       "schema": { "$ref": "#/entities/ScreenShareSession" },
       "description": "Remote customer screen sharing stream session"
+    },
+    "/pppoe_users/{subscriberKey}": {
+      "schema": { "$ref": "#/entities/PppoeUser" },
+      "description": "Authoritative PPPoE users collection atomically cleared and batch-written from the Main Panel API endpoint"
     }
   }
 }

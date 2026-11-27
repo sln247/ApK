@@ -5,6 +5,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -31,48 +32,63 @@ sealed interface CustomerUiState<out T> {
 @OptIn(ExperimentalCoroutinesApi::class)
 class CustomerPortalViewModel(
     private val repository: CustomerPortalRepository,
-    private val currentUserId: String
+    private val currentUserId: String,
+    private val fallbackSubscriberKey: String = ""
 ) : ViewModel() {
 
-    private val rawBillingProfileState: StateFlow<CustomerUiState<BillingProfile?>> =
-        repository.observeBillingProfile(currentUserId)
-            .map<BillingProfile?, CustomerUiState<BillingProfile?>> { CustomerUiState.Success(it) }
-            .catch { error ->
-                val firestoreError = generateSequence(error) { it.cause }
-                    .filterIsInstance<FirebaseFirestoreException>()
-                    .firstOrNull()
-                if (firestoreError == null && error is CancellationException) throw error
-                val rootError = firestoreError ?: error
-                Log.w(TAG, "Error observing billing profile", rootError)
-                emit(CustomerUiState.Error(rootError.message ?: "Failed to load billing details"))
-            }
-            .stateIn(
-                scope = viewModelScope,
-                started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
-                initialValue = CustomerUiState.Loading
-            )
-
+    private val refreshTrigger = MutableStateFlow(0)
+    private val normalizedFallbackKey: String = MainPanelDomBridge.normalizeSubscriberKey(fallbackSubscriberKey)
     private val useLocalBridge: Boolean = currentUserId.startsWith("pppoe_")
+    private val lastKnownProfile = MutableStateFlow<BillingProfile?>(null)
+
+    private val rawBillingProfileState: StateFlow<CustomerUiState<BillingProfile?>> =
+        refreshTrigger.flatMapLatest {
+            repository.observeBillingProfile(currentUserId)
+                .map<BillingProfile?, CustomerUiState<BillingProfile?>> { CustomerUiState.Success(it) }
+                .catch { error ->
+                    val firestoreError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (firestoreError == null && error is CancellationException) throw error
+                    val rootError = firestoreError ?: error
+                    Log.w(TAG, "Error observing billing profile", rootError)
+                    emit(CustomerUiState.Error(rootError.message ?: "Failed to load billing details"))
+                }
+        }.stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.Eagerly,
+            initialValue = CustomerUiState.Loading
+        )
 
     val ispPublicConfig: StateFlow<IspPublicConfig?> =
-        repository.observeIspPublicConfig(useLocalOnly = useLocalBridge)
-            .catch { error ->
-                if (error is CancellationException) throw error
-                Log.w(TAG, "Error observing ISP public config", error)
-                emit(null)
+        refreshTrigger.flatMapLatest {
+            repository.observeIspPublicConfig(useLocalOnly = useLocalBridge)
+                .catch { error ->
+                    if (error is CancellationException) throw error
+                    Log.w(TAG, "Error observing ISP public config", error)
+                    emit(null)
+                }
+        }.stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.Eagerly,
+            initialValue = null
+        )
+
+    private val effectiveSubscriberKey: StateFlow<String> =
+        rawBillingProfileState
+            .map { state ->
+                val fromProfile = (state as? CustomerUiState.Success)?.data?.linkedSubscriberKey.orEmpty()
+                fromProfile.ifBlank { normalizedFallbackKey }
             }
+            .distinctUntilChanged()
             .stateIn(
                 scope = viewModelScope,
-                started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
-                initialValue = null
+                started = SharingStarted.Eagerly,
+                initialValue = normalizedFallbackKey
             )
 
     private val syncedSubscriber: StateFlow<SyncedSubscriber?> =
-        rawBillingProfileState
-            .map { state ->
-                (state as? CustomerUiState.Success)?.data?.linkedSubscriberKey.orEmpty()
-            }
-            .distinctUntilChanged()
+        combine(effectiveSubscriberKey, refreshTrigger) { linkedKey, _ -> linkedKey }
             .flatMapLatest { linkedKey ->
                 if (linkedKey.isBlank()) flowOf(null)
                 else repository.observeSyncedSubscriber(linkedKey, useLocalOnly = useLocalBridge)
@@ -84,62 +100,113 @@ class CustomerPortalViewModel(
             }
             .stateIn(
                 scope = viewModelScope,
-                started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+                started = SharingStarted.Eagerly,
                 initialValue = null
             )
 
     val billingProfileState: StateFlow<CustomerUiState<BillingProfile?>> =
         combine(rawBillingProfileState, syncedSubscriber, ispPublicConfig) { rawState, synced, config ->
-            when (rawState) {
-                is CustomerUiState.Loading -> CustomerUiState.Loading
-                is CustomerUiState.Error -> rawState
+            val cached = lastKnownProfile.value
+            val resolved: CustomerUiState<BillingProfile?> = when (rawState) {
+                is CustomerUiState.Loading -> {
+                    when {
+                        synced != null -> CustomerUiState.Success(synthesizeBillingProfile(currentUserId, synced, config))
+                        cached != null -> CustomerUiState.Success(mergeSyncedBillingProfile(cached, null, config))
+                        else -> CustomerUiState.Loading
+                    }
+                }
+                is CustomerUiState.Error -> {
+                    when {
+                        synced != null -> CustomerUiState.Success(synthesizeBillingProfile(currentUserId, synced, config))
+                        cached != null -> CustomerUiState.Success(mergeSyncedBillingProfile(cached, null, config))
+                        else -> rawState
+                    }
+                }
                 is CustomerUiState.Success -> {
-                    val base = rawState.data ?: return@combine CustomerUiState.Success(null)
-                    val merged = mergeSyncedBillingProfile(base, synced, config)
-                    CustomerUiState.Success(merged)
+                    val base = rawState.data
+                    when {
+                        base != null -> CustomerUiState.Success(mergeSyncedBillingProfile(base, synced, config))
+                        synced != null -> CustomerUiState.Success(synthesizeBillingProfile(currentUserId, synced, config))
+                        cached != null && normalizedFallbackKey.isNotBlank() ->
+                            CustomerUiState.Success(mergeSyncedBillingProfile(cached, null, config))
+                        else -> CustomerUiState.Success(null)
+                    }
                 }
             }
+            if (resolved is CustomerUiState.Success && resolved.data != null) {
+                lastKnownProfile.value = resolved.data
+            }
+            resolved
         }.stateIn(
             scope = viewModelScope,
-            started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+            started = SharingStarted.Eagerly,
             initialValue = CustomerUiState.Loading
         )
 
     val paymentsState: StateFlow<CustomerUiState<List<MfsPayment>>> =
-        repository.observePayments(currentUserId)
-            .map<List<MfsPayment>, CustomerUiState<List<MfsPayment>>> { CustomerUiState.Success(it) }
-            .catch { error ->
-                val firestoreError = generateSequence(error) { it.cause }
-                    .filterIsInstance<FirebaseFirestoreException>()
-                    .firstOrNull()
-                if (firestoreError == null && error is CancellationException) throw error
-                val rootError = firestoreError ?: error
-                Log.w(TAG, "Error observing payments", rootError)
-                emit(CustomerUiState.Error(rootError.message ?: "Failed to load payment history"))
-            }
-            .stateIn(
-                scope = viewModelScope,
-                started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
-                initialValue = CustomerUiState.Loading
-            )
+        refreshTrigger.flatMapLatest {
+            repository.observePayments(currentUserId)
+                .map<List<MfsPayment>, CustomerUiState<List<MfsPayment>>> { CustomerUiState.Success(it) }
+                .catch { error ->
+                    val firestoreError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (firestoreError == null && error is CancellationException) throw error
+                    val rootError = firestoreError ?: error
+                    Log.w(TAG, "Error observing payments", rootError)
+                    emit(CustomerUiState.Error(rootError.message ?: "Failed to load payment history"))
+                }
+        }.stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.Eagerly,
+            initialValue = CustomerUiState.Loading
+        )
 
     val complaintsState: StateFlow<CustomerUiState<List<CustomerComplaint>>> =
-        repository.observeComplaints(currentUserId)
-            .map<List<CustomerComplaint>, CustomerUiState<List<CustomerComplaint>>> { CustomerUiState.Success(it) }
-            .catch { error ->
-                val firestoreError = generateSequence(error) { it.cause }
-                    .filterIsInstance<FirebaseFirestoreException>()
-                    .firstOrNull()
-                if (firestoreError == null && error is CancellationException) throw error
-                val rootError = firestoreError ?: error
-                Log.w(TAG, "Error observing complaints", rootError)
-                emit(CustomerUiState.Error(rootError.message ?: "Failed to load complaints"))
+        refreshTrigger.flatMapLatest {
+            repository.observeComplaints(currentUserId)
+                .map<List<CustomerComplaint>, CustomerUiState<List<CustomerComplaint>>> { CustomerUiState.Success(it) }
+                .catch { error ->
+                    val firestoreError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (firestoreError == null && error is CancellationException) throw error
+                    val rootError = firestoreError ?: error
+                    Log.w(TAG, "Error observing complaints", rootError)
+                    emit(CustomerUiState.Error(rootError.message ?: "Failed to load complaints"))
+                }
+        }.stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.Eagerly,
+            initialValue = CustomerUiState.Loading
+        )
+
+    val supportChatThread: StateFlow<SupportChatThread?> =
+        combine(effectiveSubscriberKey, refreshTrigger) { key, _ -> key }
+            .flatMapLatest { key ->
+                if (key.isBlank()) flowOf(null)
+                else repository.observeSupportChatThread(key)
+                    .catch { error ->
+                        if (error is CancellationException) throw error
+                        emit(null)
+                    }
             }
-            .stateIn(
-                scope = viewModelScope,
-                started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
-                initialValue = CustomerUiState.Loading
-            )
+            .stateIn(viewModelScope, SharingStarted.Eagerly, null)
+
+    val supportChatMessages: StateFlow<List<SupportChatMessage>> =
+        combine(effectiveSubscriberKey, refreshTrigger) { key, _ -> key }
+            .flatMapLatest { key ->
+                if (key.isBlank()) flowOf(emptyList())
+                else repository.observeSupportChatMessages(key)
+                    .catch { error ->
+                        if (error is CancellationException) throw error
+                        emit(emptyList())
+                    }
+            }
+            .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    private val _isChatSending = MutableStateFlow(false)
+    val isChatSending: StateFlow<Boolean> = _isChatSending.asStateFlow()
 
     private val _isBusy = MutableStateFlow(false)
     val isBusy: StateFlow<Boolean> = _isBusy.asStateFlow()
@@ -155,6 +222,47 @@ class CustomerPortalViewModel(
 
     private val _feedback = MutableSharedFlow<String>(extraBufferCapacity = 8)
     val feedback: SharedFlow<String> = _feedback.asSharedFlow()
+
+    fun refreshBillingData() {
+        refreshTrigger.value += 1
+        _feedback.tryEmit("Refreshing billing & tariff details...")
+    }
+
+    fun sendSupportChatMessage(text: String) {
+        if (_isChatSending.value) return
+        val profile = (billingProfileState.value as? CustomerUiState.Success)?.data
+        val synced = syncedSubscriber.value
+        val key = effectiveSubscriberKey.value.ifBlank {
+            MainPanelDomBridge.normalizeSubscriberKey(profile?.subscriberId.orEmpty())
+        }
+        val subId = profile?.subscriberId?.takeIf { it.isNotBlank() }
+            ?: synced?.subscriberId?.takeIf { it.isNotBlank() }
+            ?: key
+        val name = profile?.customerName?.takeIf { it.isNotBlank() }
+            ?: synced?.customerName?.takeIf { it.isNotBlank() }
+            ?: subId
+        viewModelScope.launch(Dispatchers.IO) {
+            _isChatSending.value = true
+            val res = repository.sendCustomerChatMessage(
+                subscriberKey = key,
+                subscriberId = subId,
+                customerName = name,
+                text = text
+            )
+            _isChatSending.value = false
+            res.onFailure { err ->
+                _feedback.tryEmit(err.message ?: "Failed to send chat message.")
+            }
+        }
+    }
+
+    fun markSupportChatRead() {
+        val key = effectiveSubscriberKey.value
+        if (key.isBlank()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            repository.markChatReadByCustomer(key)
+        }
+    }
 
     fun selectGateway(gateway: MfsGateway) {
         _selectedGateway.value = gateway
@@ -389,6 +497,28 @@ class CustomerPortalViewModel(
         private const val TAG = "CustomerPortalVM"
         private const val STOP_TIMEOUT_MILLIS = 5000L
 
+        fun synthesizeBillingProfile(
+            userId: String,
+            synced: SyncedSubscriber,
+            config: IspPublicConfig?
+        ): BillingProfile {
+            return BillingProfile(
+                userId = userId,
+                customerName = synced.customerName.ifBlank { synced.subscriberId },
+                subscriberId = synced.subscriberId,
+                linkedSubscriberKey = synced.subscriberKey,
+                phoneNumber = synced.phoneNumber,
+                packageName = synced.packageName.ifBlank { "Rocket Fiber Broadband" },
+                monthlyFeeBdt = synced.monthlyFeeBdt,
+                dueAmountBdt = synced.dueAmountBdt,
+                billingCycle = synced.billingCycle.ifBlank { "Monthly • Due 10th" },
+                connectionStatus = synced.connectionStatus.ifBlank { ConnectionStatus.ACTIVE.name },
+                bkashMerchantNumber = config?.bkashMerchantNumber.orEmpty(),
+                nagadMerchantNumber = config?.nagadMerchantNumber.orEmpty(),
+                rocketMerchantNumber = config?.rocketMerchantNumber.orEmpty()
+            )
+        }
+
         fun mergeSyncedBillingProfile(
             base: BillingProfile,
             synced: SyncedSubscriber?,
@@ -406,15 +536,21 @@ class CustomerPortalViewModel(
                 )
             }
 
+            val baseSeconds = base.updatedAt?.seconds ?: 0L
+            val syncedSeconds = synced.updatedAt?.seconds ?: 0L
+            val baseIsNewer = baseSeconds > 0L && syncedSeconds > 0L && baseSeconds > syncedSeconds + 2L
+            val keepNewerClearedBase = baseIsNewer && base.dueAmountBdt < synced.dueAmountBdt
+
             return base.copy(
                 customerName = synced.customerName.ifBlank { base.customerName },
                 subscriberId = synced.subscriberId.ifBlank { base.subscriberId },
+                linkedSubscriberKey = base.linkedSubscriberKey.ifBlank { synced.subscriberKey },
                 phoneNumber = synced.phoneNumber.ifBlank { base.phoneNumber },
                 packageName = synced.packageName.ifBlank { base.packageName },
-                monthlyFeeBdt = synced.monthlyFeeBdt,
-                dueAmountBdt = synced.dueAmountBdt,
-                billingCycle = synced.billingCycle.ifBlank { base.billingCycle },
-                connectionStatus = synced.connectionStatus.ifBlank { base.connectionStatus },
+                monthlyFeeBdt = if (synced.monthlyFeeBdt > 0L) synced.monthlyFeeBdt else base.monthlyFeeBdt,
+                dueAmountBdt = if (keepNewerClearedBase) base.dueAmountBdt else synced.dueAmountBdt,
+                billingCycle = if (keepNewerClearedBase) base.billingCycle.ifBlank { synced.billingCycle } else synced.billingCycle.ifBlank { base.billingCycle },
+                connectionStatus = if (keepNewerClearedBase) base.connectionStatus.ifBlank { synced.connectionStatus } else synced.connectionStatus.ifBlank { base.connectionStatus },
                 bkashMerchantNumber = bkash,
                 nagadMerchantNumber = nagad,
                 rocketMerchantNumber = rocket

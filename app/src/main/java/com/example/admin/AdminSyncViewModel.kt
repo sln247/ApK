@@ -11,10 +11,16 @@ import com.example.customer.ExtractedMainPanelSubscriber
 import com.example.customer.IspPublicConfig
 import com.example.customer.MainPanelDomBridge
 import com.example.customer.MfsPayment
+import com.example.customer.PppoeEndpointSyncResult
+import com.example.customer.ScreenShareSession
+import com.example.customer.SupportChatMessage
+import com.example.customer.SupportChatThread
 import com.example.customer.SyncedSubscriber
 import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -23,6 +29,9 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
@@ -55,11 +64,12 @@ class AdminSyncViewModel(
 
     val syncedSubscribers: StateFlow<List<SyncedSubscriber>> =
         repository.observeSyncedSubscribers()
+            .distinctUntilChanged()
             .catch { error ->
                 unwrapError("subscribers", error)
                 emit(emptyList())
             }
-            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+            .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     val customerPayments: StateFlow<List<MfsPayment>> =
         repository.observeAllCustomerPayments()
@@ -76,6 +86,116 @@ class AdminSyncViewModel(
                 emit(emptyList())
             }
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+    val supportChatThreads: StateFlow<List<SupportChatThread>> =
+        repository.observeSupportChatThreads()
+            .catch { error ->
+                unwrapError("supportChats", error)
+                emit(emptyList())
+            }
+            .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    val screenShareSessions: StateFlow<List<ScreenShareSession>> =
+        repository.observeAllScreenShareSessions()
+            .catch { error ->
+                unwrapError("screenShareSessions", error)
+                emit(emptyList())
+            }
+            .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    private val _activeChatThread = MutableStateFlow<SupportChatThread?>(null)
+    val activeChatThread: StateFlow<SupportChatThread?> = _activeChatThread.asStateFlow()
+
+    private val _isChatSending = MutableStateFlow(false)
+    val isChatSending: StateFlow<Boolean> = _isChatSending.asStateFlow()
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val activeChatMessages: StateFlow<List<SupportChatMessage>> = _activeChatThread
+        .flatMapLatest { thread ->
+            if (thread == null) flowOf(emptyList())
+            else repository.observeSupportChatMessages(thread.subscriberKey)
+                .catch { error ->
+                    unwrapError("chatMessages", error)
+                    emit(emptyList())
+                }
+        }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    private val _activeScreenViewerKey = MutableStateFlow<String?>(null)
+    val activeScreenViewerKey: StateFlow<String?> = _activeScreenViewerKey.asStateFlow()
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val activeScreenViewerSession: StateFlow<ScreenShareSession?> = _activeScreenViewerKey
+        .flatMapLatest { key ->
+            if (key.isNullOrBlank()) flowOf(null)
+            else repository.observeScreenShareSession(key)
+                .catch { error ->
+                    unwrapError("screenViewer", error)
+                    emit(null)
+                }
+        }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, null)
+
+    fun openSupportChat(thread: SupportChatThread) {
+        _activeChatThread.value = thread
+        viewModelScope.launch(Dispatchers.IO) {
+            repository.markChatReadByAdmin(thread.subscriberKey)
+        }
+    }
+
+    fun closeSupportChat() {
+        _activeChatThread.value = null
+    }
+
+    fun sendAdminChatReply(text: String) {
+        val thread = _activeChatThread.value ?: return
+        if (_isChatSending.value) return
+        val subscriber = SyncedSubscriber(
+            subscriberKey = thread.subscriberKey,
+            subscriberId = thread.subscriberId,
+            customerName = thread.customerName,
+            linkedUserId = thread.linkedUserId
+        )
+        viewModelScope.launch(Dispatchers.IO) {
+            _isChatSending.value = true
+            val res = repository.sendAdminChatMessage(subscriber, text)
+            _isChatSending.value = false
+            res.onFailure { err ->
+                _feedback.tryEmit(err.message ?: "Failed to send message.")
+            }
+        }
+    }
+
+    fun openScreenViewer(subscriberKey: String) {
+        _activeScreenViewerKey.value = subscriberKey
+    }
+
+    fun closeScreenViewer() {
+        _activeScreenViewerKey.value = null
+    }
+
+    fun requestScreenShareFromThread(subscriberKey: String, subscriberId: String, customerName: String, linkedUserId: String) {
+        val subscriber = SyncedSubscriber(
+            subscriberKey = subscriberKey,
+            subscriberId = subscriberId,
+            customerName = customerName,
+            linkedUserId = linkedUserId
+        )
+        _activeScreenViewerKey.value = subscriberKey
+        viewModelScope.launch(Dispatchers.IO) {
+            repository.requestRemoteScreenShare(subscriber)
+                .onSuccess { _feedback.tryEmit("Screen share request sent to $subscriberId.") }
+                .onFailure { err -> _feedback.tryEmit(err.message ?: "Failed to request screen share.") }
+        }
+    }
+
+    fun endScreenShare(subscriberKey: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            repository.endRemoteScreenShare(subscriberKey)
+                .onSuccess { _feedback.tryEmit("Remote screen share ended.") }
+                .onFailure { err -> _feedback.tryEmit(err.message ?: "Failed to end screen share.") }
+        }
+    }
 
     fun refreshAdminStatus(user: FirebaseUser?) {
         viewModelScope.launch {
@@ -107,17 +227,28 @@ class AdminSyncViewModel(
         }
         viewModelScope.launch {
             _isBusy.value = true
-            val result = repository.syncExtractedSubscribersBatch(rows, defaultPassword)
-            _isBusy.value = false
-            result.fold(
-                onSuccess = { count ->
-                    _extractedRows.value = emptyList()
-                    _feedback.tryEmit("Synced $count subscriber(s) to Customer Portal cloud directory.")
-                },
-                onFailure = { e ->
-                    _feedback.tryEmit(e.message ?: "Failed to sync captured subscribers.")
-                }
-            )
+            try {
+                val result = repository.syncExtractedSubscribersSmartBatch(rows, defaultPassword)
+                result.fold(
+                    onSuccess = { summary ->
+                        _extractedRows.value = emptyList()
+                        val message = when {
+                            summary.updatedExisting > 0 && summary.addedNew > 0 ->
+                                "Synced ${summary.totalSynced} subscriber(s): ${summary.updatedExisting} updated, ${summary.addedNew} new."
+                            summary.updatedExisting > 0 ->
+                                "Updated ${summary.updatedExisting} existing subscriber(s) in-place."
+                            else ->
+                                "Synced ${summary.totalSynced} subscriber(s) to Customer Portal cloud directory."
+                        }
+                        _feedback.tryEmit(message)
+                    },
+                    onFailure = { e ->
+                        _feedback.tryEmit(e.message ?: "Failed to sync captured subscribers.")
+                    }
+                )
+            } finally {
+                _isBusy.value = false
+            }
         }
     }
 
@@ -275,24 +406,89 @@ class AdminSyncViewModel(
         }
     }
 
+    fun deleteSingleSubscriber(subscriber: SyncedSubscriber) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            try {
+                val result = repository.adminDeleteSingleSubscriber(subscriber.subscriberKey)
+                result.fold(
+                    onSuccess = {
+                        _feedback.tryEmit("Deleted ${subscriber.subscriberId} from Cloud Sync & local cache.")
+                    },
+                    onFailure = { e ->
+                        _feedback.tryEmit(e.message ?: "Failed to delete ${subscriber.subscriberId}.")
+                    }
+                )
+            } finally {
+                _isBusy.value = false
+            }
+        }
+    }
+
+    fun clearAllSubscribersAndOptionalResync(
+        onFreshResync: (suspend () -> PppoeEndpointSyncResult)? = null
+    ) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            try {
+                val deleteResult = repository.adminDeleteAllSubscribers()
+                deleteResult.fold(
+                    onSuccess = { clearedCount ->
+                        if (onFreshResync != null) {
+                            val syncResult = onFreshResync()
+                            when {
+                                syncResult.success -> {
+                                    _feedback.tryEmit(
+                                        "Cleared $clearedCount old record(s) and freshly synced ${syncResult.syncedCount} subscriber(s)."
+                                    )
+                                }
+                                syncResult.needsPanelLogin -> {
+                                    _feedback.tryEmit(
+                                        "Cleared $clearedCount old record(s). Log into Cloud Panel to run Fresh Sync."
+                                    )
+                                }
+                                else -> {
+                                    _feedback.tryEmit(
+                                        syncResult.errorMessage
+                                            ?: "Cleared $clearedCount old record(s), but fresh sync could not complete."
+                                    )
+                                }
+                            }
+                        } else {
+                            _feedback.tryEmit("Cleared $clearedCount subscriber(s) from Cloud & local cache.")
+                        }
+                    },
+                    onFailure = { e ->
+                        _feedback.tryEmit(e.message ?: "Failed to clear synced subscribers.")
+                    }
+                )
+            } finally {
+                _isBusy.value = false
+            }
+        }
+    }
+
     fun syncLocalCapturedToCloud() {
         viewModelScope.launch {
             _isBusy.value = true
-            val outcome = repository.syncLocalBridgeToCloud()
-            _isBusy.value = false
-            when {
-                outcome.needsAdminAuth -> {
-                    _feedback.tryEmit("Sign in with Admin Google Account to upload captured subscribers.")
+            try {
+                val outcome = repository.syncLocalBridgeToCloud()
+                when {
+                    outcome.needsAdminAuth -> {
+                        _feedback.tryEmit("Sign in with Admin Google Account to upload captured subscribers.")
+                    }
+                    outcome.errorMessage != null -> {
+                        _feedback.tryEmit(outcome.errorMessage)
+                    }
+                    outcome.uploadedSubscribers > 0 -> {
+                        _feedback.tryEmit("Uploaded ${outcome.uploadedSubscribers} captured subscriber(s) to Rocket Care Cloud.")
+                    }
+                    else -> {
+                        _feedback.tryEmit("All captured subscribers are already up to date in Cloud.")
+                    }
                 }
-                outcome.errorMessage != null -> {
-                    _feedback.tryEmit(outcome.errorMessage)
-                }
-                outcome.uploadedSubscribers > 0 -> {
-                    _feedback.tryEmit("Uploaded ${outcome.uploadedSubscribers} captured subscriber(s) to Rocket Care Cloud.")
-                }
-                else -> {
-                    _feedback.tryEmit("All captured subscribers are already up to date in Cloud.")
-                }
+            } finally {
+                _isBusy.value = false
             }
         }
     }

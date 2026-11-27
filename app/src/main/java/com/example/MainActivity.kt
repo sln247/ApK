@@ -48,12 +48,8 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
-import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.async
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import androidx.compose.ui.platform.testTag
@@ -72,8 +68,11 @@ import com.example.admin.ui.AdminSyncDialog
 import com.example.admin.ui.AdminSyncTab
 import com.example.admin.ui.PppoeDashboardScreen
 import com.example.customer.AdminSyncRepository
+import com.example.customer.AutoSyncSnapshot
 import com.example.customer.CustomerLocalBridgeStore
 import com.example.customer.MainPanelDomBridge
+import com.example.customer.PppoeClientListSyncService
+import com.example.customer.PppoeEndpointSyncResult
 import com.example.customer.ui.CustomerAuthScreen
 import com.example.customer.ui.CustomerPortalScreen
 import com.example.network.AndroidConnectivityObserver
@@ -98,6 +97,7 @@ import com.example.ui.theme.RocketIspTheme
 import com.example.ui.theme.RocketNavy
 import com.example.ui.theme.RocketNavyDeep
 import com.example.webview.DownloadHelper
+import com.example.webview.HeadlessPanelExtractor
 import com.example.webview.RocketWebViewContainer
 import com.example.webview.UrlPolicy
 import com.example.webview.WebViewHolder
@@ -138,7 +138,8 @@ class MainActivity : ComponentActivity() {
                         return MainViewModel(
                             connectivityObserver = AndroidConnectivityObserver(appCtx),
                             localBridgeStoreProvider = { CustomerLocalBridgeStore.getInstance(appCtx) },
-                            adminSyncRepositoryProvider = { AdminSyncRepository(appCtx) }
+                            adminSyncRepositoryProvider = { AdminSyncRepository(appCtx) },
+                            clientListSyncServiceProvider = { PppoeClientListSyncService(context = appCtx) }
                         ) as T
                     }
                 }
@@ -450,10 +451,10 @@ private fun RocketIspApp(
                             loadingProgress = uiState.loadingProgress,
                             isDesktopMode = uiState.isDesktopMode,
                             autoSyncedCount = uiState.autoSyncedCount,
-                            pendingTxnCount = uiState.pendingTxnCount,
+                            pendingTxnCount = uiState.pendingTxnCount + uiState.unreadChatCount + uiState.activeScreenShareCount,
                             onToggleDesktopMode = viewModel::toggleDesktopMode,
                             onAdminSyncClick = {
-                                adminSyncInitialTab = if (uiState.pendingTxnCount > 0) {
+                                adminSyncInitialTab = if (uiState.pendingTxnCount + uiState.unreadChatCount + uiState.activeScreenShareCount > 0) {
                                     AdminSyncTab.INBOX
                                 } else {
                                     AdminSyncTab.SYNC
@@ -557,9 +558,84 @@ private fun RocketIspApp(
                 }
 
                 if (activePortal == PortalTab.PPPOE_DASHBOARD) {
+                    val buildClientListWebViewFallback: () -> (suspend () -> AutoSyncSnapshot?) = {
+                        suspend {
+                            val currentUrl = withContext(Dispatchers.Main) {
+                                webViewHolder.webView?.url.orEmpty()
+                            }
+                            val currentHost = runCatching {
+                                Uri.parse(currentUrl).host.orEmpty()
+                            }.getOrDefault("")
+                            val isPanelReady = currentUrl.isNotBlank() &&
+                                UrlPolicy.isTrustedHost(currentHost) &&
+                                !UrlPolicy.isLoginPageUrl(currentUrl)
+                            if (!isPanelReady) {
+                                null
+                            } else {
+                                val waiter = viewModel.beginWebViewFallbackWaiter()
+                                val jsTriggered = withContext(Dispatchers.Main) {
+                                    val wv = webViewHolder.webView
+                                    if (wv == null) {
+                                        false
+                                    } else {
+                                        webViewHolder.evaluateJs(
+                                            MainPanelDomBridge.buildAutoSyncSnapshotJs(
+                                                includeSameOriginDiscovery = true,
+                                                forceRefetchCurrentUrl = true,
+                                                preferredClientListUrl = UrlPolicy.CLIENT_LIST_URL,
+                                                preferredMonitoringUrl = uiState.lastActiveMonitoringUrl
+                                            )
+                                        ) { evalResult ->
+                                            if (evalResult == "\"error\"" || evalResult == "null") {
+                                                viewModel.cancelWebViewFallbackWaiter()
+                                            }
+                                        }
+                                        true
+                                    }
+                                }
+                                if (!jsTriggered) {
+                                    viewModel.cancelWebViewFallbackWaiter()
+                                    HeadlessPanelExtractor.extractSnapshot(
+                                        context = appContext,
+                                        targetUrl = UrlPolicy.CLIENT_LIST_URL,
+                                        preferredClientListUrl = UrlPolicy.CLIENT_LIST_URL,
+                                        preferredMonitoringUrl = uiState.lastActiveMonitoringUrl
+                                    )
+                                } else {
+                                    val quickSnap = withTimeoutOrNull(6500L) {
+                                        waiter.await()
+                                    } ?: run {
+                                        viewModel.cancelWebViewFallbackWaiter()
+                                        null
+                                    }
+                                    if (quickSnap != null && quickSnap.subscribers.isNotEmpty()) {
+                                        quickSnap
+                                    } else {
+                                        HeadlessPanelExtractor.extractSnapshot(
+                                            context = appContext,
+                                            targetUrl = UrlPolicy.CLIENT_LIST_URL,
+                                            preferredClientListUrl = UrlPolicy.CLIENT_LIST_URL,
+                                            preferredMonitoringUrl = uiState.lastActiveMonitoringUrl
+                                        ) ?: quickSnap
+                                    }
+                                }
+                            }
+                        }
+                    }
+
                     PppoeDashboardScreen(
                         pendingTxnCount = uiState.pendingTxnCount,
+                        unreadChatCount = uiState.unreadChatCount,
+                        activeScreenShareCount = uiState.activeScreenShareCount,
+                        lastClientListUrl = uiState.lastClientListUrl,
+                        lastActiveMonitoringUrl = uiState.lastActiveMonitoringUrl,
                         onOpenCloudPanel = { activePortal = PortalTab.CLOUD_PANEL },
+                        onOpenCloudPanelUrl = { targetUrl ->
+                            activePortal = PortalTab.CLOUD_PANEL
+                            if (!targetUrl.isNullOrBlank()) {
+                                webViewHolder.loadUrl(targetUrl)
+                            }
+                        },
                         onOpenAdminSync = {
                             adminSyncInitialTab = AdminSyncTab.SYNC
                             showAdminSyncDialog = true
@@ -576,55 +652,23 @@ private fun RocketIspApp(
                                     note = appContext.getString(R.string.dashboard_refresh_offline)
                                 )
                             } else {
-                                val currentUrl = webViewHolder.webView?.url.orEmpty()
-                                val currentHost = runCatching { Uri.parse(currentUrl).host.orEmpty() }.getOrDefault("")
-                                val isPanelReady = currentUrl.isNotBlank() &&
-                                    UrlPolicy.isTrustedHost(currentHost) &&
-                                    !UrlPolicy.isLoginPageUrl(currentUrl)
-                                if (!isPanelReady) {
-                                    PanelRefreshOutcome(
+                                val syncResult = viewModel.synchronizeClientListEndpoint(
+                                    webViewFallbackFetcher = buildClientListWebViewFallback()
+                                )
+                                when {
+                                    syncResult.success -> PanelRefreshOutcome(
+                                        panelSyncedCount = syncResult.syncedCount,
+                                        alreadySyncedAuthoritatively = true
+                                    )
+                                    syncResult.needsPanelLogin -> PanelRefreshOutcome(
                                         panelSyncedCount = 0,
                                         note = appContext.getString(R.string.dashboard_refresh_open_panel_hint)
                                     )
-                                } else {
-                                    coroutineScope {
-                                        val syncWaiter = async(start = CoroutineStart.UNDISPATCHED) {
-                                            viewModel.autoSyncCompletedEvents.first()
-                                        }
-                                        val jsTriggered = withContext(Dispatchers.Main) {
-                                            val wv = webViewHolder.webView
-                                            if (wv == null) {
-                                                false
-                                            } else {
-                                                webViewHolder.evaluateJs(
-                                                    MainPanelDomBridge.buildAutoSyncSnapshotJs(
-                                                        includeSameOriginDiscovery = true,
-                                                        forceRefetchCurrentUrl = true
-                                                    )
-                                                ) { evalResult ->
-                                                    if (evalResult == "\"error\"" || evalResult == "null") {
-                                                        viewModel.onMainPanelAutoSyncPayload("")
-                                                    }
-                                                }
-                                                true
-                                            }
-                                        }
-                                        if (!jsTriggered) {
-                                            syncWaiter.cancel()
-                                            PanelRefreshOutcome(
-                                                panelSyncedCount = 0,
-                                                note = appContext.getString(R.string.dashboard_refresh_open_panel_hint)
-                                            )
-                                        } else {
-                                            val syncedCount = withTimeoutOrNull(8000L) {
-                                                syncWaiter.await()
-                                            } ?: run {
-                                                syncWaiter.cancel()
-                                                0
-                                            }
-                                            PanelRefreshOutcome(panelSyncedCount = syncedCount)
-                                        }
-                                    }
+                                    else -> PanelRefreshOutcome(
+                                        panelSyncedCount = 0,
+                                        note = syncResult.errorMessage
+                                            ?: appContext.getString(R.string.dashboard_refresh_open_panel_hint)
+                                    )
                                 }
                             }
                         },
@@ -663,6 +707,79 @@ private fun RocketIspApp(
                 onCaptureFromMainPanel = { onCaptured ->
                     webViewHolder.evaluateJs(MainPanelDomBridge.EXTRACT_SUBSCRIBERS_JS) { result ->
                         onCaptured(result)
+                    }
+                },
+                onFreshResyncFromPanel = {
+                    if (!uiState.isOnline) {
+                        PppoeEndpointSyncResult(
+                            success = false,
+                            errorMessage = appContext.getString(R.string.dashboard_refresh_offline)
+                        )
+                    } else {
+                        viewModel.synchronizeClientListEndpoint(
+                            webViewFallbackFetcher = suspend {
+                                val currentUrl = withContext(Dispatchers.Main) {
+                                    webViewHolder.webView?.url.orEmpty()
+                                }
+                                val currentHost = runCatching {
+                                    Uri.parse(currentUrl).host.orEmpty()
+                                }.getOrDefault("")
+                                val isPanelReady = currentUrl.isNotBlank() &&
+                                    UrlPolicy.isTrustedHost(currentHost) &&
+                                    !UrlPolicy.isLoginPageUrl(currentUrl)
+                                if (!isPanelReady) {
+                                    null
+                                } else {
+                                    val waiter = viewModel.beginWebViewFallbackWaiter()
+                                    val jsTriggered = withContext(Dispatchers.Main) {
+                                        val wv = webViewHolder.webView
+                                        if (wv == null) {
+                                            false
+                                        } else {
+                                            webViewHolder.evaluateJs(
+                                                MainPanelDomBridge.buildAutoSyncSnapshotJs(
+                                                    includeSameOriginDiscovery = true,
+                                                    forceRefetchCurrentUrl = true,
+                                                    preferredClientListUrl = UrlPolicy.CLIENT_LIST_URL,
+                                                    preferredMonitoringUrl = uiState.lastActiveMonitoringUrl
+                                                )
+                                            ) { evalResult ->
+                                                if (evalResult == "\"error\"" || evalResult == "null") {
+                                                    viewModel.cancelWebViewFallbackWaiter()
+                                                }
+                                            }
+                                            true
+                                        }
+                                    }
+                                    if (!jsTriggered) {
+                                        viewModel.cancelWebViewFallbackWaiter()
+                                        HeadlessPanelExtractor.extractSnapshot(
+                                            context = appContext,
+                                            targetUrl = UrlPolicy.CLIENT_LIST_URL,
+                                            preferredClientListUrl = UrlPolicy.CLIENT_LIST_URL,
+                                            preferredMonitoringUrl = uiState.lastActiveMonitoringUrl
+                                        )
+                                    } else {
+                                        val quickSnap = withTimeoutOrNull(6500L) {
+                                            waiter.await()
+                                        } ?: run {
+                                            viewModel.cancelWebViewFallbackWaiter()
+                                            null
+                                        }
+                                        if (quickSnap != null && quickSnap.subscribers.isNotEmpty()) {
+                                            quickSnap
+                                        } else {
+                                            HeadlessPanelExtractor.extractSnapshot(
+                                                context = appContext,
+                                                targetUrl = UrlPolicy.CLIENT_LIST_URL,
+                                                preferredClientListUrl = UrlPolicy.CLIENT_LIST_URL,
+                                                preferredMonitoringUrl = uiState.lastActiveMonitoringUrl
+                                            ) ?: quickSnap
+                                        }
+                                    }
+                                }
+                            }
+                        )
                     }
                 },
                 onShowMessage = { msg -> viewModel.emitSnackbar(msg) },
@@ -712,6 +829,7 @@ private fun CustomerPortalHost(
                 currentUserId = activeUserId,
                 userDisplayName = session.subscriberId,
                 userEmail = "PPPoE / ID: ${session.subscriberId}",
+                fallbackSubscriberKey = session.subscriberKey,
                 onShowMessage = onShowMessage,
                 modifier = modifier
             )

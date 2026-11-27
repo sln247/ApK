@@ -20,7 +20,9 @@ class CustomerLocalBridgeStore(private val storageFile: File) {
         val subscribers: Map<String, SyncedSubscriber> = emptyMap(),
         val profiles: Map<String, BillingProfile> = emptyMap(),
         val payments: List<MfsPayment> = emptyList(),
-        val complaints: List<CustomerComplaint> = emptyList()
+        val complaints: List<CustomerComplaint> = emptyList(),
+        val hasAuthoritativeSync: Boolean = false,
+        val authoritativeKeys: Set<String> = emptySet()
     )
 
     private val mutex = Mutex()
@@ -35,11 +37,11 @@ class CustomerLocalBridgeStore(private val storageFile: File) {
     fun getIspPublicConfigSnapshot(): IspPublicConfig? = state.value.ispConfig
 
     fun observeLocalSubscribers(): Flow<List<SyncedSubscriber>> = state.map { snap ->
-        snap.subscribers.values.sortedByDescending { it.updatedAt ?: Timestamp(0, 0) }
+        snap.subscribers.values.sortedBy { it.subscriberKey }
     }
 
     fun getLocalSubscribersSnapshot(): List<SyncedSubscriber> =
-        state.value.subscribers.values.sortedByDescending { it.updatedAt ?: Timestamp(0, 0) }
+        state.value.subscribers.values.sortedBy { it.subscriberKey }
 
     fun observeSyncedSubscriber(subscriberKey: String): Flow<SyncedSubscriber?> {
         val cleanKey = MainPanelDomBridge.normalizeSubscriberKey(subscriberKey)
@@ -109,15 +111,221 @@ class CustomerLocalBridgeStore(private val storageFile: File) {
         }
     }
 
+    fun hasAuthoritativeSyncSnapshot(): Boolean =
+        state.value.hasAuthoritativeSync && state.value.authoritativeKeys.isNotEmpty()
+
+    fun getAuthoritativeKeysSnapshot(): Set<String> =
+        if (state.value.hasAuthoritativeSync) state.value.authoritativeKeys else emptySet()
+
+    fun captureSubscriberMetadataSnapshot(): Map<String, SyncedSubscriber> =
+        state.value.subscribers
+
+    suspend fun clearCachedSubscribersAndProfiles() {
+        mutex.withLock {
+            updateAndPersist { cur ->
+                cur.copy(
+                    subscribers = emptyMap(),
+                    profiles = emptyMap(),
+                    hasAuthoritativeSync = false,
+                    authoritativeKeys = emptySet()
+                )
+            }
+        }
+    }
+
+    suspend fun removeLocalSubscriber(subscriberKey: String): Boolean {
+        val cleanKey = MainPanelDomBridge.normalizeSubscriberKey(subscriberKey)
+        if (cleanKey.length < 2) return false
+        return mutex.withLock {
+            var removed = false
+            updateAndPersist { cur ->
+                val target = cur.subscribers[cleanKey]
+                val nextAuthKeys = if (cleanKey in cur.authoritativeKeys) {
+                    cur.authoritativeKeys - cleanKey
+                } else {
+                    cur.authoritativeKeys
+                }
+                val profileKey = "pppoe_$cleanKey"
+                val hadEntry = target != null || cur.profiles.containsKey(profileKey) || cleanKey in cur.authoritativeKeys
+                if (!hadEntry) {
+                    cur
+                } else {
+                    removed = true
+                    val nextSession = if (cur.activeSession?.subscriberKey == cleanKey) null else cur.activeSession
+                    cur.copy(
+                        activeSession = nextSession,
+                        subscribers = cur.subscribers - cleanKey,
+                        profiles = cur.profiles - profileKey,
+                        hasAuthoritativeSync = if (nextAuthKeys.isEmpty()) false else cur.hasAuthoritativeSync,
+                        authoritativeKeys = nextAuthKeys
+                    )
+                }
+            }
+            removed
+        }
+    }
+
+    suspend fun saveAuthoritativeRetrievedSubscribers(
+        rows: List<ExtractedMainPanelSubscriber>,
+        preservedByKey: Map<String, SyncedSubscriber> = emptyMap(),
+        ispName: String = "",
+        bkashNumber: String = "",
+        nagadNumber: String = "",
+        rocketNumber: String = "",
+        fallbackPortalPassword: String = MainPanelDomBridge.defaultPppoePortalPassword()
+    ): AutoSyncApplyResult {
+        val trimmedFallback = fallbackPortalPassword.trim()
+        val validRows = rows
+            .filter { row ->
+                !MainPanelDomBridge.isJunkSubscriberIdentifier(row.subscriberId) &&
+                    MainPanelDomBridge.normalizeSubscriberKey(row.subscriberId).length >= 2
+            }
+            .distinctBy { MainPanelDomBridge.normalizeSubscriberKey(it.subscriberId) }
+
+        if (validRows.isEmpty()) {
+            return AutoSyncApplyResult()
+        }
+
+        return mutex.withLock {
+            val cur = state.value
+            val now = nowTimestamp()
+            val prevConfig = cur.ispConfig
+
+            val nextBkash = bkashNumber.ifBlank { prevConfig?.bkashMerchantNumber.orEmpty() }
+            val nextNagad = nagadNumber.ifBlank { prevConfig?.nagadMerchantNumber.orEmpty() }
+            val nextRocket = rocketNumber.ifBlank { prevConfig?.rocketMerchantNumber.orEmpty() }
+            val nextIspName = ispName.ifBlank { prevConfig?.ispName ?: "Rocket Internet ISP" }
+            val nextNotice = prevConfig?.supportNotice.orEmpty()
+
+            val walletsChanged = (
+                nextBkash != prevConfig?.bkashMerchantNumber.orEmpty() ||
+                    nextNagad != prevConfig?.nagadMerchantNumber.orEmpty() ||
+                    nextRocket != prevConfig?.rocketMerchantNumber.orEmpty() ||
+                    nextIspName != prevConfig?.ispName.orEmpty()
+                ) && (
+                nextBkash.isNotBlank() || nextNagad.isNotBlank() || nextRocket.isNotBlank() || ispName.isNotBlank()
+                )
+
+            val updatedConfig = if (
+                nextBkash.isNotBlank() || nextNagad.isNotBlank() || nextRocket.isNotBlank() ||
+                ispName.isNotBlank() || nextNotice.isNotBlank()
+            ) {
+                IspPublicConfig(
+                    ispName = nextIspName,
+                    bkashMerchantNumber = nextBkash,
+                    nagadMerchantNumber = nextNagad,
+                    rocketMerchantNumber = nextRocket,
+                    supportNotice = nextNotice,
+                    updatedByUid = prevConfig?.updatedByUid.orEmpty(),
+                    createdAt = prevConfig?.createdAt ?: now,
+                    updatedAt = now
+                )
+            } else {
+                prevConfig
+            }
+
+            val nextSubs = linkedMapOf<String, SyncedSubscriber>()
+            val nextProfiles = linkedMapOf<String, BillingProfile>()
+            val authoritativeKeys = linkedSetOf<String>()
+
+            validRows.forEach { row ->
+                val key = MainPanelDomBridge.normalizeSubscriberKey(row.subscriberId)
+                authoritativeKeys += key
+                val existing = preservedByKey[key]
+                val resolvedClaimToken = when {
+                    row.pppoePassword.length in 4..64 -> MainPanelDomBridge.computeClaimToken(key, row.pppoePassword)
+                    !existing?.claimToken.isNullOrBlank() -> existing!!.claimToken
+                    trimmedFallback.length in 4..64 -> MainPanelDomBridge.computeClaimToken(key, trimmedFallback)
+                    else -> ""
+                }
+                val savedSub = SyncedSubscriber(
+                    subscriberKey = key,
+                    subscriberId = row.subscriberId,
+                    customerName = row.customerName.ifBlank { existing?.customerName ?: row.subscriberId },
+                    phoneNumber = row.phoneNumber.ifBlank { existing?.phoneNumber.orEmpty() },
+                    packageName = row.packageName.ifBlank { existing?.packageName ?: "Rocket Fiber Broadband" },
+                    monthlyFeeBdt = if (row.monthlyFeeBdt > 0L) row.monthlyFeeBdt else (existing?.monthlyFeeBdt ?: 0L),
+                    dueAmountBdt = row.dueAmountBdt,
+                    billingCycle = row.billingCycle.ifBlank { existing?.billingCycle ?: "Monthly • Due 10th" },
+                    connectionStatus = row.connectionStatus.name,
+                    claimToken = resolvedClaimToken,
+                    linkedUserId = existing?.linkedUserId.orEmpty(),
+                    syncedByAdminUid = existing?.syncedByAdminUid ?: "endpoint_client_list_sync",
+                    rawPanelStatus = row.rawPanelStatus.ifBlank { existing?.rawPanelStatus.orEmpty() },
+                    zoneArea = row.zoneArea.ifBlank { existing?.zoneArea.orEmpty() },
+                    subZoneBox = row.subZoneBox.ifBlank { existing?.subZoneBox.orEmpty() },
+                    connectionType = row.connectionType.ifBlank { existing?.connectionType.orEmpty() },
+                    ipAddress = row.ipAddress.ifBlank { existing?.ipAddress.orEmpty() },
+                    macAddress = row.macAddress.ifBlank { existing?.macAddress.orEmpty() },
+                    activeOnline = existing?.activeOnline ?: false,
+                    hasMonitoringSnapshot = existing?.hasMonitoringSnapshot ?: false,
+                    liveIp = existing?.liveIp.orEmpty(),
+                    uptime = existing?.uptime.orEmpty(),
+                    callerIdMac = existing?.callerIdMac.orEmpty(),
+                    rxRate = existing?.rxRate.orEmpty(),
+                    txRate = existing?.txRate.orEmpty(),
+                    rxTotal = existing?.rxTotal.orEmpty(),
+                    txTotal = existing?.txTotal.orEmpty(),
+                    nasInterface = existing?.nasInterface.orEmpty(),
+                    createdAt = existing?.createdAt ?: now,
+                    updatedAt = now
+                )
+                nextSubs[key] = savedSub
+
+                if (cur.activeSession?.subscriberKey == key) {
+                    val userKey = cur.activeSession.localUserId
+                    nextProfiles[userKey] = BillingProfile(
+                        userId = userKey,
+                        customerName = savedSub.customerName,
+                        subscriberId = savedSub.subscriberId,
+                        linkedSubscriberKey = savedSub.subscriberKey,
+                        phoneNumber = savedSub.phoneNumber,
+                        packageName = savedSub.packageName,
+                        monthlyFeeBdt = savedSub.monthlyFeeBdt,
+                        dueAmountBdt = savedSub.dueAmountBdt,
+                        billingCycle = savedSub.billingCycle,
+                        connectionStatus = savedSub.connectionStatus,
+                        bkashMerchantNumber = nextBkash,
+                        nagadMerchantNumber = nextNagad,
+                        rocketMerchantNumber = nextRocket,
+                        createdAt = now,
+                        updatedAt = now
+                    )
+                }
+            }
+
+            updateAndPersist {
+                it.copy(
+                    ispConfig = updatedConfig,
+                    subscribers = nextSubs,
+                    profiles = nextProfiles,
+                    hasAuthoritativeSync = true,
+                    authoritativeKeys = authoritativeKeys
+                )
+            }
+
+            AutoSyncApplyResult(
+                totalSubscribersSynced = nextSubs.size,
+                newSubscribersAdded = nextSubs.size,
+                prunedSubscribersCount = (preservedByKey.keys - authoritativeKeys).size,
+                walletsUpdated = walletsChanged,
+                subscribersNeedingPasswordCount = nextSubs.values.count { it.claimToken.isBlank() }
+            )
+        }
+    }
+
     suspend fun mirrorSyncedSubscribers(list: List<SyncedSubscriber>) {
         if (list.isEmpty()) return
         mutex.withLock {
             updateAndPersist { cur ->
+                val enforceAuthoritative = cur.hasAuthoritativeSync && cur.authoritativeKeys.isNotEmpty()
                 val merged = cur.subscribers.toMutableMap()
+                var anyChanged = false
                 list.forEach { sub ->
                     if (sub.subscriberKey.isNotBlank() &&
                         !MainPanelDomBridge.isJunkSubscriberIdentifier(sub.subscriberKey) &&
-                        !MainPanelDomBridge.isJunkSubscriberIdentifier(sub.subscriberId)
+                        !MainPanelDomBridge.isJunkSubscriberIdentifier(sub.subscriberId) &&
+                        (!enforceAuthoritative || sub.subscriberKey in cur.authoritativeKeys)
                     ) {
                         val existing = merged[sub.subscriberKey]
                         val resolvedToken = sub.claimToken.ifBlank { existing?.claimToken.orEmpty() }
@@ -152,12 +360,38 @@ class CustomerLocalBridgeStore(private val storageFile: File) {
                                 macAddress = sub.macAddress.ifBlank { existing?.macAddress.orEmpty() }
                             )
                         }
-                        merged[sub.subscriberKey] = resolved
+                        if (existing == null || hasMeaningfulSubscriberDiff(existing, resolved)) {
+                            merged[sub.subscriberKey] = resolved
+                            anyChanged = true
+                        }
                     }
                 }
-                cur.copy(subscribers = merged)
+                if (!anyChanged) cur else cur.copy(subscribers = merged)
             }
         }
+    }
+
+    private fun hasMeaningfulSubscriberDiff(a: SyncedSubscriber, b: SyncedSubscriber): Boolean {
+        return a.subscriberId != b.subscriberId ||
+            a.customerName != b.customerName ||
+            a.phoneNumber != b.phoneNumber ||
+            a.packageName != b.packageName ||
+            a.monthlyFeeBdt != b.monthlyFeeBdt ||
+            a.dueAmountBdt != b.dueAmountBdt ||
+            a.billingCycle != b.billingCycle ||
+            a.connectionStatus != b.connectionStatus ||
+            a.claimToken != b.claimToken ||
+            a.linkedUserId != b.linkedUserId ||
+            a.rawPanelStatus != b.rawPanelStatus ||
+            a.zoneArea != b.zoneArea ||
+            a.subZoneBox != b.subZoneBox ||
+            a.connectionType != b.connectionType ||
+            a.ipAddress != b.ipAddress ||
+            a.macAddress != b.macAddress ||
+            a.activeOnline != b.activeOnline ||
+            a.hasMonitoringSnapshot != b.hasMonitoringSnapshot ||
+            a.liveIp != b.liveIp ||
+            a.uptime != b.uptime
     }
 
     suspend fun applyAutoSyncSnapshot(
@@ -214,21 +448,33 @@ class CustomerLocalBridgeStore(private val storageFile: File) {
             var newCount = 0
             var prunedCount = 0
 
-            val validRows = snapshot.subscribers.filter { row ->
+            val validRowsRaw = snapshot.subscribers.filter { row ->
                 !MainPanelDomBridge.isJunkSubscriberIdentifier(row.subscriberId) &&
                     MainPanelDomBridge.normalizeSubscriberKey(row.subscriberId).length >= 2
             }
 
-            if (snapshot.isAuthoritativeClientList && validRows.isNotEmpty()) {
-                val authoritativeKeys = validRows
+            var nextHasAuthoritative = cur.hasAuthoritativeSync
+            var nextAuthoritativeKeys = cur.authoritativeKeys
+            if (snapshot.isAuthoritativeClientList && validRowsRaw.isNotEmpty()) {
+                val authoritativeKeys = validRowsRaw
                     .map { MainPanelDomBridge.normalizeSubscriberKey(it.subscriberId) }
                     .toSet()
+                nextHasAuthoritative = true
+                nextAuthoritativeKeys = authoritativeKeys
                 val staleKeys = updatedSubs.keys.filter { it !in authoritativeKeys }
                 prunedCount = staleKeys.size
                 staleKeys.forEach { staleKey ->
                     updatedSubs.remove(staleKey)
                     updatedProfiles.remove("pppoe_$staleKey")
                 }
+            }
+
+            val validRows = if (nextHasAuthoritative && !snapshot.isAuthoritativeClientList && nextAuthoritativeKeys.isNotEmpty()) {
+                validRowsRaw.filter { row ->
+                    MainPanelDomBridge.normalizeSubscriberKey(row.subscriberId) in nextAuthoritativeKeys
+                }
+            } else {
+                validRowsRaw
             }
 
             validRows.forEach { row ->
@@ -398,7 +644,9 @@ class CustomerLocalBridgeStore(private val storageFile: File) {
                 it.copy(
                     ispConfig = updatedConfig,
                     subscribers = updatedSubs,
-                    profiles = updatedProfiles
+                    profiles = updatedProfiles,
+                    hasAuthoritativeSync = nextHasAuthoritative,
+                    authoritativeKeys = nextAuthoritativeKeys
                 )
             }
 
@@ -521,9 +769,15 @@ class CustomerLocalBridgeStore(private val storageFile: File) {
                 cur.profiles
             }
             updateAndPersist {
+                val updatedAuthKeys = if (it.hasAuthoritativeSync) {
+                    it.authoritativeKeys + key
+                } else {
+                    it.authoritativeKeys
+                }
                 it.copy(
                     subscribers = it.subscribers + (key to saved),
-                    profiles = updatedProfiles
+                    profiles = updatedProfiles,
+                    authoritativeKeys = updatedAuthKeys
                 )
             }
             saved
@@ -1014,7 +1268,9 @@ class CustomerLocalBridgeStore(private val storageFile: File) {
     }
 
     private fun updateAndPersist(transform: (SnapshotState) -> SnapshotState) {
-        val next = transform(state.value)
+        val prev = state.value
+        val next = transform(prev)
+        if (next == prev) return
         state.value = next
         writeToDisk(next)
     }
@@ -1161,13 +1417,25 @@ class CustomerLocalBridgeStore(private val storageFile: File) {
                 }
             }
 
+            val hasAuthoritativeSync = root.optBoolean("hasAuthoritativeSync", false)
+            val authoritativeKeys = buildSet {
+                root.optJSONArray("authoritativeKeys")?.let { arr ->
+                    for (i in 0 until arr.length()) {
+                        val k = arr.optString(i).trim()
+                        if (k.length >= 2) add(k)
+                    }
+                }
+            }
+
             SnapshotState(
                 activeSession = session,
                 ispConfig = ispConfig,
                 subscribers = subscribers,
                 profiles = profiles,
                 payments = payments,
-                complaints = complaints
+                complaints = complaints,
+                hasAuthoritativeSync = hasAuthoritativeSync && authoritativeKeys.isNotEmpty(),
+                authoritativeKeys = authoritativeKeys
             )
         }.getOrElse { SnapshotState() }
     }
@@ -1299,6 +1567,8 @@ class CustomerLocalBridgeStore(private val storageFile: File) {
                 )
             }
             root.put("complaints", compArr)
+            root.put("hasAuthoritativeSync", snap.hasAuthoritativeSync)
+            root.put("authoritativeKeys", JSONArray(snap.authoritativeKeys.toList()))
 
             storageFile.parentFile?.mkdirs()
             val tempFile = File(storageFile.parentFile, "${storageFile.name}.tmp")

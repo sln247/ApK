@@ -20,6 +20,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Chat
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Router
@@ -32,6 +33,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -69,8 +71,10 @@ fun CustomerComplaintsTab(
     profile: BillingProfile?,
     complaintsState: CustomerUiState<List<CustomerComplaint>>,
     statusFilter: ComplaintStatus?,
+    unreadChatCount: Int = 0,
     onSelectFilter: (ComplaintStatus?) -> Unit,
     onOpenNewComplaint: () -> Unit,
+    onOpenLiveChat: () -> Unit = {},
     onSelectComplaint: (CustomerComplaint) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -157,6 +161,31 @@ fun CustomerComplaintsTab(
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
                             text = stringResource(R.string.complaint_new_button),
+                            style = MaterialTheme.typography.labelLarge
+                        )
+                    }
+
+                    OutlinedButton(
+                        onClick = onOpenLiveChat,
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = RocketCyan),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("support_tab_live_chat_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.Chat,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = if (unreadChatCount > 0) {
+                                "Live Chat with ISP Admin ($unreadChatCount new)"
+                            } else {
+                                "Live Chat with ISP Admin"
+                            },
                             style = MaterialTheme.typography.labelLarge
                         )
                     }

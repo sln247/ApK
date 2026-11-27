@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
@@ -653,10 +654,9 @@ fun CustomerLoginContent(
                                 TextButton(
                                     onClick = onSwitchAccountClick,
                                     enabled = !busy,
-                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
                                     modifier = Modifier
-                                        .widthIn(min = 64.dp)
-                                        .height(48.dp)
+                                        .heightIn(min = 48.dp)
                                         .testTag("google_switch_account_button")
                                 ) {
                                     Text(

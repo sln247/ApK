@@ -205,6 +205,26 @@ service cloud.firestore {
              data.deviceInfo is string && data.deviceInfo.size() <= 100;
     }
 
+    function isValidPppoeUser(data) {
+      return data.subscriberKey is string && isValidId(data.subscriberKey) && data.subscriberKey.size() >= 2 && data.subscriberKey.size() <= 40 &&
+             data.subscriberId is string && data.subscriberId.size() >= 2 && data.subscriberId.size() <= 40 &&
+             data.customerName is string && data.customerName.size() >= 2 && data.customerName.size() <= 80 &&
+             (!('phoneNumber' in data) || (data.phoneNumber is string && data.phoneNumber.size() <= 20)) &&
+             data.packageName is string && data.packageName.size() >= 2 && data.packageName.size() <= 60 &&
+             data.monthlyFeeBdt is int && data.monthlyFeeBdt >= 0 && data.monthlyFeeBdt <= 1000000 &&
+             data.dueAmountBdt is int && data.dueAmountBdt >= 0 && data.dueAmountBdt <= 1000000 &&
+             data.billingCycle is string && data.billingCycle.size() >= 1 && data.billingCycle.size() <= 40 &&
+             data.connectionStatus is string && isValidConnectionStatus(data.connectionStatus) &&
+             (!('rawPanelStatus' in data) || (data.rawPanelStatus is string && data.rawPanelStatus.size() <= 40)) &&
+             (!('zoneArea' in data) || (data.zoneArea is string && data.zoneArea.size() <= 60)) &&
+             (!('subZoneBox' in data) || (data.subZoneBox is string && data.subZoneBox.size() <= 60)) &&
+             (!('connectionType' in data) || (data.connectionType is string && data.connectionType.size() <= 30)) &&
+             (!('ipAddress' in data) || (data.ipAddress is string && data.ipAddress.size() <= 64)) &&
+             (!('macAddress' in data) || (data.macAddress is string && data.macAddress.size() <= 32)) &&
+             data.syncedByAdminUid is string && data.syncedByAdminUid.size() >= 1 && data.syncedByAdminUid.size() <= 128 &&
+             data.syncBatchId is string && data.syncBatchId.size() >= 1 && data.syncBatchId.size() <= 64;
+    }
+
     // Admin registry (read own marker only)
     match /admins/{adminUid} {
       allow get: if isOwner(adminUid);
@@ -345,6 +365,47 @@ service cloud.firestore {
                           exists(/databases/$(database)/documents/subscriber_claims/$(existing().claimToken)) &&
                           get(/databases/$(database)/documents/subscriber_claims/$(existing().claimToken)).data.linkedUserId == request.auth.uid)
                        );
+
+      allow delete: if isAdmin() && isValidId(subscriberKey);
+    }
+
+    // Authoritative PPPoE user directory atomically cleared and batch-written from Main Panel endpoint
+    match /pppoe_users/{subscriberKey} {
+      allow list, get: if isAdmin();
+
+      allow create: if isAdmin() &&
+                       isValidId(subscriberKey) &&
+                       incoming().subscriberKey == subscriberKey &&
+                       incoming().syncedByAdminUid == request.auth.uid &&
+                       incoming().keys().hasAll([
+                         'subscriberKey', 'subscriberId', 'customerName', 'packageName',
+                         'monthlyFeeBdt', 'dueAmountBdt', 'billingCycle', 'connectionStatus',
+                         'syncedByAdminUid', 'syncBatchId', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'subscriberKey', 'subscriberId', 'customerName', 'phoneNumber',
+                         'packageName', 'monthlyFeeBdt', 'dueAmountBdt', 'billingCycle',
+                         'connectionStatus', 'rawPanelStatus', 'zoneArea', 'subZoneBox',
+                         'connectionType', 'ipAddress', 'macAddress',
+                         'syncedByAdminUid', 'syncBatchId', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                       incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                       isValidPppoeUser(incoming());
+
+      allow update: if isAdmin() &&
+                       isValidId(subscriberKey) &&
+                       incoming().subscriberKey == existing().subscriberKey &&
+                       incoming().syncedByAdminUid == request.auth.uid &&
+                       (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt) &&
+                       incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'subscriberId', 'customerName', 'phoneNumber', 'packageName',
+                         'monthlyFeeBdt', 'dueAmountBdt', 'billingCycle', 'connectionStatus',
+                         'rawPanelStatus', 'zoneArea', 'subZoneBox', 'connectionType',
+                         'ipAddress', 'macAddress', 'syncedByAdminUid', 'syncBatchId', 'updatedAt'
+                       ]) &&
+                       isValidPppoeUser(incoming());
 
       allow delete: if isAdmin() && isValidId(subscriberKey);
     }
