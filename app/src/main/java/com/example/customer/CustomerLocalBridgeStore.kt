@@ -603,15 +603,15 @@ class CustomerLocalBridgeStore(private val storageFile: File) {
                             macAddress = sub.macAddress.ifBlank { entry.callerIdMac },
                             activeOnline = isOnlineNow,
                             hasMonitoringSnapshot = true,
-                            liveIp = if (isOnlineNow) entry.liveIp else "",
-                            uptime = if (isOnlineNow) entry.uptime else "",
+                            liveIp = if (isOnlineNow) entry.liveIp.ifBlank { sub.liveIp } else "",
+                            uptime = if (isOnlineNow) entry.uptime.ifBlank { sub.uptime } else "",
                             callerIdMac = entry.callerIdMac.ifBlank { sub.callerIdMac },
-                            rxRate = if (isOnlineNow) entry.rxRate else "",
-                            txRate = if (isOnlineNow) entry.txRate else "",
-                            rxTotal = entry.rxTotal,
-                            txTotal = entry.txTotal,
-                            nasInterface = entry.nasInterface,
-                            pingDetails = if (isOnlineNow) entry.pingDetails else "",
+                            rxRate = if (isOnlineNow) entry.rxRate.ifBlank { sub.rxRate } else "",
+                            txRate = if (isOnlineNow) entry.txRate.ifBlank { sub.txRate } else "",
+                            rxTotal = entry.rxTotal.ifBlank { sub.rxTotal },
+                            txTotal = entry.txTotal.ifBlank { sub.txTotal },
+                            nasInterface = entry.nasInterface.ifBlank { sub.nasInterface },
+                            pingDetails = if (isOnlineNow) entry.pingDetails.ifBlank { sub.pingDetails } else "",
                             updatedAt = now
                         )
                     } else {

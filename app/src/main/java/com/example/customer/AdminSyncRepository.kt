@@ -768,15 +768,25 @@ class AdminSyncRepository(
 
                     val entry = monitoringByKey[subKey]
                     val isOnlineNow = (entry?.isConnected == true) && !isSuspended
-                    val nextLiveIp = if (isOnlineNow) entry?.liveIp?.trim()?.take(64).orEmpty() else ""
-                    val nextUptime = if (isOnlineNow) entry?.uptime?.trim()?.take(40).orEmpty() else ""
-                    val nextCallerMac = entry?.callerIdMac?.trim()?.take(40).orEmpty()
-                    val nextRxRate = if (isOnlineNow) entry?.rxRate?.trim()?.take(32).orEmpty() else ""
-                    val nextTxRate = if (isOnlineNow) entry?.txRate?.trim()?.take(32).orEmpty() else ""
-                    val nextRxTotal = entry?.rxTotal?.trim()?.take(32).orEmpty()
-                    val nextTxTotal = entry?.txTotal?.trim()?.take(32).orEmpty()
-                    val nextNas = entry?.nasInterface?.trim()?.take(60).orEmpty()
-                    val nextPingDetails = if (isOnlineNow) entry?.pingDetails?.trim()?.take(120).orEmpty() else ""
+                    val nextLiveIp = if (isOnlineNow) {
+                        entry?.liveIp?.trim()?.ifBlank { doc?.getString("liveIp").orEmpty() }?.take(64).orEmpty()
+                    } else ""
+                    val nextUptime = if (isOnlineNow) {
+                        entry?.uptime?.trim()?.ifBlank { doc?.getString("uptime").orEmpty() }?.take(40).orEmpty()
+                    } else ""
+                    val nextCallerMac = entry?.callerIdMac?.trim()?.ifBlank { doc?.getString("callerIdMac").orEmpty() }?.take(40).orEmpty()
+                    val nextRxRate = if (isOnlineNow) {
+                        entry?.rxRate?.trim()?.ifBlank { doc?.getString("rxRate").orEmpty() }?.take(32).orEmpty()
+                    } else ""
+                    val nextTxRate = if (isOnlineNow) {
+                        entry?.txRate?.trim()?.ifBlank { doc?.getString("txRate").orEmpty() }?.take(32).orEmpty()
+                    } else ""
+                    val nextRxTotal = entry?.rxTotal?.trim()?.ifBlank { doc?.getString("rxTotal").orEmpty() }?.take(32).orEmpty()
+                    val nextTxTotal = entry?.txTotal?.trim()?.ifBlank { doc?.getString("txTotal").orEmpty() }?.take(32).orEmpty()
+                    val nextNas = entry?.nasInterface?.trim()?.ifBlank { doc?.getString("nasInterface").orEmpty() }?.take(60).orEmpty()
+                    val nextPingDetails = if (isOnlineNow) {
+                        entry?.pingDetails?.trim()?.ifBlank { doc?.getString("pingDetails").orEmpty() }?.take(120).orEmpty()
+                    } else ""
 
                     val backfillIp = if (entry != null) {
                         val existingIp = row?.ipAddress?.ifBlank { doc?.getString("ipAddress").orEmpty() }

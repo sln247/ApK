@@ -2,24 +2,42 @@ package com.rocketisp.customer.ui.theme
 
 import androidx.compose.ui.graphics.Color
 
-val RocketNavy = Color(0xFF0A1C32)
-val RocketNavyDeep = Color(0xFF061221)
-val RocketNavySurface = Color(0xFF0F294A)
-val RocketNavyElevated = Color(0xFF16355E)
-
-val RocketBlue = Color(0xFF1D63ED)
-val RocketBluePressed = Color(0xFF154EC4)
-val RocketBlueSoft = Color(0xFFDBEAFE)
-val RocketCyan = Color(0xFF38BDF8)
-
+// Official Rocket Care Brand Palette
+val RoyalBlue = Color(0xFF155EEF)
+val DeepNavy = Color(0xFF071B55)
+val ElectricBlue = Color(0xFF0057FF)
+val CyanAccent = Color(0xFF22D3EE)
 val PureWhite = Color(0xFFFFFFFF)
-val SlateBackground = Color(0xFFF8FAFC)
-val SlateSurfaceVariant = Color(0xFFE2E8F0)
-val SlateTextPrimary = Color(0xFF0F172A)
-val SlateTextSecondary = Color(0xFF475569)
-val LightTextSecondary = Color(0xFF94A3B8)
+val LightBackground = Color(0xFFF4F7FF)
 
+// Supporting Blue & White Surface / Ink Tokens
+val SoftBlueTint = Color(0xFFEAF1FF)
+val SoftCyanTint = Color(0xFFE0F9FE)
+val CardBorderBlue = Color(0xFFDCE6FA)
+val InkPrimary = Color(0xFF0B193C)
+val InkSecondary = Color(0xFF526280)
+val InkMuted = Color(0xFF7B8AA8)
+
+// Legacy Compatibility Aliases mapped harmoniously
+val RocketNavy = DeepNavy
+val RocketNavyDeep = DeepNavy
+val RocketNavySurface = PureWhite
+val RocketNavyElevated = SoftBlueTint
+val RocketBlue = RoyalBlue
+val RocketBluePressed = Color(0xFF0F47C7)
+val RocketBlueSoft = SoftBlueTint
+val RocketCyan = CyanAccent
+val SlateBackground = LightBackground
+val SlateSurfaceVariant = SoftBlueTint
+val SlateTextPrimary = InkPrimary
+val SlateTextSecondary = InkSecondary
+val LightTextSecondary = InkSecondary
+
+// Semantic Status Colors
 val StatusSuccess = Color(0xFF10B981)
+val StatusSuccessSoft = Color(0xFFD1FAE5)
 val StatusWarning = Color(0xFFF59E0B)
+val StatusWarningSoft = Color(0xFFFEF3C7)
 val StatusError = Color(0xFFEF4444)
-val StatusErrorContainer = Color(0xFF7F1D1D)
+val StatusErrorSoft = Color(0xFFFEE2E2)
+val StatusErrorContainer = Color(0xFFFEE2E2)

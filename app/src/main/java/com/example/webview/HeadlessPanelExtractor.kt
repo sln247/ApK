@@ -178,7 +178,7 @@ object HeadlessPanelExtractor {
     suspend fun extractMonitoringEntries(
         context: Context,
         monitoringUrl: String = UrlPolicy.ACTIVE_MONITORING_URL,
-        timeoutMillis: Long = 24_000L
+        timeoutMillis: Long = 30_000L
     ): List<ActiveMonitoringEntry> {
         val target = monitoringUrl.trim().ifBlank { UrlPolicy.ACTIVE_MONITORING_URL }
         val snap = extractSnapshot(

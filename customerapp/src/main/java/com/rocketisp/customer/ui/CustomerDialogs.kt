@@ -1,5 +1,6 @@
 package com.rocketisp.customer.ui
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -24,8 +25,6 @@ import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Share
-import androidx.compose.material.icons.rounded.Visibility
-import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -33,7 +32,6 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -51,14 +49,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
-import com.rocketisp.customer.R
 import com.rocketisp.customer.model.BillingProfile
 import com.rocketisp.customer.model.ComplaintCategory
 import com.rocketisp.customer.model.ComplaintPriority
@@ -70,16 +64,21 @@ import com.rocketisp.customer.model.MfsPayment
 import com.rocketisp.customer.model.PaymentCategory
 import com.rocketisp.customer.model.PaymentStatus
 import com.rocketisp.customer.ui.components.ProvideSafeTextToolbar
-import com.rocketisp.customer.ui.theme.LightTextSecondary
+import com.rocketisp.customer.ui.theme.CardBorderBlue
+import com.rocketisp.customer.ui.theme.DeepNavy
+import com.rocketisp.customer.ui.theme.InkPrimary
+import com.rocketisp.customer.ui.theme.InkSecondary
+import com.rocketisp.customer.ui.theme.LightBackground
+import com.rocketisp.customer.ui.theme.LocalAppStrings
 import com.rocketisp.customer.ui.theme.PureWhite
-import com.rocketisp.customer.ui.theme.RocketBlue
-import com.rocketisp.customer.ui.theme.RocketCyan
-import com.rocketisp.customer.ui.theme.RocketNavyDeep
-import com.rocketisp.customer.ui.theme.RocketNavyElevated
-import com.rocketisp.customer.ui.theme.RocketNavySurface
+import com.rocketisp.customer.ui.theme.RoyalBlue
+import com.rocketisp.customer.ui.theme.SoftBlueTint
 import com.rocketisp.customer.ui.theme.StatusError
+import com.rocketisp.customer.ui.theme.StatusErrorSoft
 import com.rocketisp.customer.ui.theme.StatusSuccess
+import com.rocketisp.customer.ui.theme.StatusSuccessSoft
 import com.rocketisp.customer.ui.theme.StatusWarning
+import com.rocketisp.customer.ui.theme.StatusWarningSoft
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -91,6 +90,7 @@ fun ContactProfileDialog(
     onSave: (customerName: String, phoneNumber: String) -> Unit,
     onDismiss: () -> Unit
 ) {
+    val strings = LocalAppStrings.current
     var customerName by remember(existingProfile) { mutableStateOf(existingProfile.customerName) }
     var phoneNumber by remember(existingProfile) { mutableStateOf(existingProfile.phoneNumber) }
     val focusManager = LocalFocusManager.current
@@ -102,13 +102,15 @@ fun ContactProfileDialog(
                 onDismiss()
             }
         },
-        containerColor = RocketNavySurface,
-        titleContentColor = PureWhite,
-        textContentColor = PureWhite,
+        containerColor = PureWhite,
+        titleContentColor = DeepNavy,
+        textContentColor = InkPrimary,
+        shape = RoundedCornerShape(24.dp),
         title = {
             Text(
-                text = "Edit Contact Details",
+                text = strings.editContact,
                 style = MaterialTheme.typography.titleLarge,
+                color = DeepNavy,
                 fontWeight = FontWeight.Bold
             )
         },
@@ -118,18 +120,18 @@ fun ContactProfileDialog(
                     Text(
                         text = "Package, Monthly Tariff, and Due Balance stay synchronized automatically with Rocket Care.",
                         style = MaterialTheme.typography.bodySmall,
-                        color = LightTextSecondary
+                        color = InkSecondary
                     )
                     PortalTextField(
                         value = customerName,
                         onValueChange = { customerName = it },
-                        label = "Customer Name *",
+                        label = "${strings.customerNameLabel} *",
                         tag = "contact_name_input"
                     )
                     PortalTextField(
                         value = phoneNumber,
                         onValueChange = { phoneNumber = it },
-                        label = "Contact Phone Number",
+                        label = strings.phoneNumberLabel,
                         keyboardType = KeyboardType.Phone,
                         tag = "contact_phone_input"
                     )
@@ -144,9 +146,10 @@ fun ContactProfileDialog(
                 },
                 enabled = !isBusy,
                 colors = ButtonDefaults.buttonColors(
-                    containerColor = RocketBlue,
+                    containerColor = RoyalBlue,
                     contentColor = PureWhite
                 ),
+                shape = RoundedCornerShape(12.dp),
                 modifier = Modifier.testTag("save_contact_button")
             ) {
                 if (isBusy) {
@@ -156,7 +159,7 @@ fun ContactProfileDialog(
                         modifier = Modifier.size(18.dp)
                     )
                 } else {
-                    Text("Save Contact")
+                    Text(strings.saveLabel)
                 }
             }
         },
@@ -168,7 +171,7 @@ fun ContactProfileDialog(
                 },
                 enabled = !isBusy
             ) {
-                Text("Cancel", color = RocketCyan)
+                Text(strings.cancelLabel, color = InkSecondary)
             }
         }
     )
@@ -195,6 +198,7 @@ fun SubmitPaymentDialog(
     ) -> Unit,
     onDismiss: () -> Unit
 ) {
+    val strings = LocalAppStrings.current
     val defaultMonth = remember {
         SimpleDateFormat("MMMM yyyy", Locale.US).format(Date())
     }
@@ -228,13 +232,15 @@ fun SubmitPaymentDialog(
                 onDismiss()
             }
         },
-        containerColor = RocketNavySurface,
-        titleContentColor = PureWhite,
-        textContentColor = PureWhite,
+        containerColor = PureWhite,
+        titleContentColor = DeepNavy,
+        textContentColor = InkPrimary,
+        shape = RoundedCornerShape(24.dp),
         title = {
             Text(
                 text = "${gateway.displayName} Send Money Verify",
                 style = MaterialTheme.typography.titleLarge,
+                color = DeepNavy,
                 fontWeight = FontWeight.Bold
             )
         },
@@ -247,9 +253,10 @@ fun SubmitPaymentDialog(
                         .verticalScroll(rememberScrollState())
                 ) {
                     Text(
-                        text = "Select Send Money Method",
+                        text = strings.payViaMfsTitle,
                         style = MaterialTheme.typography.labelMedium,
-                        color = RocketCyan
+                        color = RoyalBlue,
+                        fontWeight = FontWeight.Bold
                     )
                     Row(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -258,19 +265,24 @@ fun SubmitPaymentDialog(
                         MfsGateway.entries.forEach { item ->
                             val selected = item == gateway
                             Surface(
-                                color = if (selected) item.brandColor else RocketNavyElevated,
-                                shape = RoundedCornerShape(10.dp),
+                                color = if (selected) item.brandColor else LightBackground,
+                                shape = RoundedCornerShape(12.dp),
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (selected) item.brandColor else CardBorderBlue
+                                ),
                                 modifier = Modifier
                                     .weight(1f)
                                     .height(48.dp)
-                                    .clip(RoundedCornerShape(10.dp))
+                                    .clip(RoundedCornerShape(12.dp))
                                     .clickable { gateway = item }
                             ) {
                                 Box(contentAlignment = Alignment.Center) {
                                     Text(
                                         text = item.displayName,
                                         style = MaterialTheme.typography.labelLarge,
-                                        color = PureWhite
+                                        color = if (selected) PureWhite else InkPrimary,
+                                        fontWeight = FontWeight.Bold
                                     )
                                 }
                             }
@@ -279,13 +291,13 @@ fun SubmitPaymentDialog(
 
                     if (sendMoneyNumber.isNotBlank()) {
                         Surface(
-                            color = RocketNavyDeep,
+                            color = SoftBlueTint,
                             shape = RoundedCornerShape(12.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .border(
                                     1.dp,
-                                    gateway.brandColor.copy(alpha = 0.5f),
+                                    gateway.brandColor.copy(alpha = 0.45f),
                                     RoundedCornerShape(12.dp)
                                 )
                         ) {
@@ -296,14 +308,14 @@ fun SubmitPaymentDialog(
                             ) {
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
-                                        text = "ISP ${gateway.displayName} Send Money No.",
+                                        text = "${gateway.displayName} ${strings.sendMoneyNumberLabel}",
                                         style = MaterialTheme.typography.labelSmall,
-                                        color = LightTextSecondary
+                                        color = InkSecondary
                                     )
                                     Text(
                                         text = sendMoneyNumber,
                                         style = MaterialTheme.typography.titleMedium,
-                                        color = PureWhite,
+                                        color = DeepNavy,
                                         fontWeight = FontWeight.Bold
                                     )
                                 }
@@ -315,11 +327,11 @@ fun SubmitPaymentDialog(
                                     Icon(
                                         imageVector = Icons.Rounded.ContentCopy,
                                         contentDescription = "Copy ${gateway.displayName} number",
-                                        tint = RocketCyan,
+                                        tint = RoyalBlue,
                                         modifier = Modifier.size(16.dp)
                                     )
                                     Spacer(modifier = Modifier.width(4.dp))
-                                    Text("Copy", color = RocketCyan)
+                                    Text(strings.copyLabel, color = RoyalBlue, fontWeight = FontWeight.Bold)
                                 }
                             }
                         }
@@ -362,7 +374,8 @@ fun SubmitPaymentDialog(
                     Text(
                         text = "Payment Purpose",
                         style = MaterialTheme.typography.labelMedium,
-                        color = RocketCyan
+                        color = RoyalBlue,
+                        fontWeight = FontWeight.Bold
                     )
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         PaymentCategory.entries.forEach { category ->
@@ -371,10 +384,10 @@ fun SubmitPaymentDialog(
                                 onClick = { paymentType = category },
                                 label = { Text(category.label) },
                                 colors = FilterChipDefaults.filterChipColors(
-                                    selectedContainerColor = RocketBlue,
+                                    selectedContainerColor = RoyalBlue,
                                     selectedLabelColor = PureWhite,
-                                    containerColor = RocketNavyElevated,
-                                    labelColor = LightTextSecondary
+                                    containerColor = LightBackground,
+                                    labelColor = InkSecondary
                                 )
                             )
                         }
@@ -388,11 +401,11 @@ fun SubmitPaymentDialog(
                     )
 
                     Surface(
-                        color = RocketNavyDeep,
+                        color = SoftBlueTint,
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .border(1.dp, RocketBlue.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
+                            .border(1.dp, CardBorderBlue, RoundedCornerShape(12.dp))
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
@@ -402,13 +415,13 @@ fun SubmitPaymentDialog(
                             Icon(
                                 imageVector = Icons.Rounded.Info,
                                 contentDescription = null,
-                                tint = RocketCyan,
+                                tint = RoyalBlue,
                                 modifier = Modifier.size(18.dp)
                             )
                             Text(
                                 text = "Your TxnID & Account Number will be sent directly to Rocket ISP Admin. Your Due Balance clears automatically once Admin verifies.",
                                 style = MaterialTheme.typography.bodySmall,
-                                color = LightTextSecondary
+                                color = InkSecondary
                             )
                         }
                     }
@@ -435,6 +448,7 @@ fun SubmitPaymentDialog(
                     containerColor = gateway.brandColor,
                     contentColor = PureWhite
                 ),
+                shape = RoundedCornerShape(12.dp),
                 modifier = Modifier.testTag("confirm_submit_payment_button")
             ) {
                 if (isBusy) {
@@ -444,7 +458,7 @@ fun SubmitPaymentDialog(
                         modifier = Modifier.size(18.dp)
                     )
                 } else {
-                    Text("Submit TxnID for Admin Verify")
+                    Text(strings.submitTxnIdCta)
                 }
             }
         },
@@ -456,7 +470,7 @@ fun SubmitPaymentDialog(
                 },
                 enabled = !isBusy
             ) {
-                Text("Cancel", color = RocketCyan)
+                Text(strings.cancelLabel, color = InkSecondary)
             }
         }
     )
@@ -471,6 +485,7 @@ fun PaymentReceiptDialog(
     onDelete: () -> Unit,
     onDismiss: () -> Unit
 ) {
+    val strings = LocalAppStrings.current
     val gateway = MfsGateway.fromRaw(payment.gateway)
     val status = PaymentStatus.fromRaw(payment.status)
     val category = PaymentCategory.fromRaw(payment.paymentType)
@@ -483,9 +498,9 @@ fun PaymentReceiptDialog(
         }
     }
     val statusBgColor = when (status) {
-        PaymentStatus.VERIFIED -> StatusSuccess.copy(alpha = 0.2f)
-        PaymentStatus.REJECTED -> StatusError.copy(alpha = 0.2f)
-        PaymentStatus.SUBMITTED -> StatusWarning.copy(alpha = 0.2f)
+        PaymentStatus.VERIFIED -> StatusSuccessSoft
+        PaymentStatus.REJECTED -> StatusErrorSoft
+        PaymentStatus.SUBMITTED -> StatusWarningSoft
     }
     val statusFgColor = when (status) {
         PaymentStatus.VERIFIED -> StatusSuccess
@@ -495,9 +510,10 @@ fun PaymentReceiptDialog(
 
     AlertDialog(
         onDismissRequest = { if (!isBusy) onDismiss() },
-        containerColor = RocketNavySurface,
-        titleContentColor = PureWhite,
-        textContentColor = PureWhite,
+        containerColor = PureWhite,
+        titleContentColor = DeepNavy,
+        textContentColor = InkPrimary,
+        shape = RoundedCornerShape(24.dp),
         title = {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -507,6 +523,7 @@ fun PaymentReceiptDialog(
                 Text(
                     text = "${gateway.displayName} Receipt",
                     style = MaterialTheme.typography.titleLarge,
+                    color = DeepNavy,
                     fontWeight = FontWeight.Bold
                 )
                 Surface(
@@ -517,6 +534,7 @@ fun PaymentReceiptDialog(
                         text = status.label,
                         style = MaterialTheme.typography.labelMedium,
                         color = statusFgColor,
+                        fontWeight = FontWeight.Bold,
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
                     )
                 }
@@ -525,11 +543,11 @@ fun PaymentReceiptDialog(
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Surface(
-                    color = RocketNavyDeep,
-                    shape = RoundedCornerShape(14.dp),
+                    color = SoftBlueTint,
+                    shape = RoundedCornerShape(16.dp),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .border(1.dp, gateway.brandColor.copy(alpha = 0.5f), RoundedCornerShape(14.dp))
+                        .border(1.dp, gateway.brandColor.copy(alpha = 0.4f), RoundedCornerShape(16.dp))
                 ) {
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
@@ -538,14 +556,15 @@ fun PaymentReceiptDialog(
                         Text(
                             text = "৳${payment.amountBdt}",
                             style = MaterialTheme.typography.headlineLarge,
-                            color = PureWhite,
+                            color = DeepNavy,
                             fontWeight = FontWeight.Bold
                         )
                         Spacer(modifier = Modifier.height(4.dp))
                         Text(
                             text = "${category.label} • ${payment.billingMonth}",
                             style = MaterialTheme.typography.bodyMedium,
-                            color = RocketCyan
+                            color = RoyalBlue,
+                            fontWeight = FontWeight.SemiBold
                         )
                     }
                 }
@@ -567,7 +586,8 @@ fun PaymentReceiptDialog(
                 ) {
                     OutlinedButton(
                         onClick = { onCopyTrxId(payment.transactionId) },
-                        colors = ButtonDefaults.outlinedButtonColors(contentColor = RocketCyan),
+                        border = BorderStroke(1.dp, CardBorderBlue),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = RoyalBlue),
                         modifier = Modifier.weight(1f)
                     ) {
                         Icon(
@@ -580,7 +600,8 @@ fun PaymentReceiptDialog(
                     }
                     OutlinedButton(
                         onClick = { onShareReceipt(payment) },
-                        colors = ButtonDefaults.outlinedButtonColors(contentColor = PureWhite),
+                        border = BorderStroke(1.dp, CardBorderBlue),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = InkPrimary),
                         modifier = Modifier
                             .weight(1f)
                             .testTag("share_receipt_button")
@@ -591,7 +612,7 @@ fun PaymentReceiptDialog(
                             modifier = Modifier.size(16.dp)
                         )
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("Share")
+                        Text(strings.shareLabel)
                     }
                 }
 
@@ -599,6 +620,7 @@ fun PaymentReceiptDialog(
                     OutlinedButton(
                         onClick = onDelete,
                         enabled = !isBusy,
+                        border = BorderStroke(1.dp, StatusError.copy(alpha = 0.45f)),
                         colors = ButtonDefaults.outlinedButtonColors(contentColor = StatusError),
                         modifier = Modifier.fillMaxWidth()
                     ) {
@@ -621,7 +643,7 @@ fun PaymentReceiptDialog(
         },
         confirmButton = {
             TextButton(onClick = onDismiss, enabled = !isBusy) {
-                Text("Close", color = RocketCyan)
+                Text(strings.closeLabel, color = RoyalBlue, fontWeight = FontWeight.Bold)
             }
         }
     )
@@ -646,6 +668,7 @@ fun SubmitComplaintDialog(
     ) -> Unit,
     onDismiss: () -> Unit
 ) {
+    val strings = LocalAppStrings.current
     var subscriberId by remember(profile, fallbackSubscriberId) {
         mutableStateOf(profile?.subscriberId?.takeIf { it.isNotBlank() } ?: fallbackSubscriberId)
     }
@@ -664,13 +687,15 @@ fun SubmitComplaintDialog(
                 onDismiss()
             }
         },
-        containerColor = RocketNavySurface,
-        titleContentColor = PureWhite,
-        textContentColor = PureWhite,
+        containerColor = PureWhite,
+        titleContentColor = DeepNavy,
+        textContentColor = InkPrimary,
+        shape = RoundedCornerShape(24.dp),
         title = {
             Text(
-                text = "Submit Support Ticket",
+                text = strings.newTicketCta,
                 style = MaterialTheme.typography.titleLarge,
+                color = DeepNavy,
                 fontWeight = FontWeight.Bold
             )
         },
@@ -699,7 +724,8 @@ fun SubmitComplaintDialog(
                     Text(
                         text = "Issue Category",
                         style = MaterialTheme.typography.labelMedium,
-                        color = RocketCyan
+                        color = RoyalBlue,
+                        fontWeight = FontWeight.Bold
                     )
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         ComplaintCategory.entries.forEach { item ->
@@ -713,10 +739,10 @@ fun SubmitComplaintDialog(
                                 },
                                 label = { Text(item.label) },
                                 colors = FilterChipDefaults.filterChipColors(
-                                    selectedContainerColor = RocketBlue,
+                                    selectedContainerColor = RoyalBlue,
                                     selectedLabelColor = PureWhite,
-                                    containerColor = RocketNavyElevated,
-                                    labelColor = LightTextSecondary
+                                    containerColor = LightBackground,
+                                    labelColor = InkSecondary
                                 )
                             )
                         }
@@ -725,7 +751,8 @@ fun SubmitComplaintDialog(
                     Text(
                         text = "Priority",
                         style = MaterialTheme.typography.labelMedium,
-                        color = RocketCyan
+                        color = RoyalBlue,
+                        fontWeight = FontWeight.Bold
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         ComplaintPriority.entries.forEach { item ->
@@ -737,11 +764,11 @@ fun SubmitComplaintDialog(
                                     selectedContainerColor = if (item == ComplaintPriority.URGENT) {
                                         StatusWarning
                                     } else {
-                                        RocketBlue
+                                        RoyalBlue
                                     },
                                     selectedLabelColor = PureWhite,
-                                    containerColor = RocketNavyElevated,
-                                    labelColor = LightTextSecondary
+                                    containerColor = LightBackground,
+                                    labelColor = InkSecondary
                                 )
                             )
                         }
@@ -759,14 +786,17 @@ fun SubmitComplaintDialog(
                         label = { Text("Describe the Problem (LOS light, speed, TxnID) *") },
                         minLines = 3,
                         maxLines = 5,
+                        shape = RoundedCornerShape(14.dp),
                         colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = RocketCyan,
-                            unfocusedBorderColor = RocketNavyElevated,
-                            focusedLabelColor = RocketCyan,
-                            unfocusedLabelColor = LightTextSecondary,
-                            focusedTextColor = PureWhite,
-                            unfocusedTextColor = PureWhite,
-                            cursorColor = RocketCyan
+                            focusedContainerColor = LightBackground,
+                            unfocusedContainerColor = LightBackground.copy(alpha = 0.6f),
+                            focusedBorderColor = RoyalBlue,
+                            unfocusedBorderColor = CardBorderBlue,
+                            focusedLabelColor = RoyalBlue,
+                            unfocusedLabelColor = InkSecondary,
+                            focusedTextColor = InkPrimary,
+                            unfocusedTextColor = InkPrimary,
+                            cursorColor = RoyalBlue
                         ),
                         modifier = Modifier
                             .fillMaxWidth()
@@ -783,9 +813,10 @@ fun SubmitComplaintDialog(
                 },
                 enabled = !isBusy,
                 colors = ButtonDefaults.buttonColors(
-                    containerColor = RocketBlue,
+                    containerColor = RoyalBlue,
                     contentColor = PureWhite
                 ),
+                shape = RoundedCornerShape(12.dp),
                 modifier = Modifier.testTag("confirm_submit_complaint_button")
             ) {
                 if (isBusy) {
@@ -795,7 +826,7 @@ fun SubmitComplaintDialog(
                         modifier = Modifier.size(18.dp)
                     )
                 } else {
-                    Text("Submit Ticket")
+                    Text(strings.newTicketCta)
                 }
             }
         },
@@ -807,7 +838,7 @@ fun SubmitComplaintDialog(
                 },
                 enabled = !isBusy
             ) {
-                Text("Cancel", color = RocketCyan)
+                Text(strings.cancelLabel, color = InkSecondary)
             }
         }
     )
@@ -821,6 +852,7 @@ fun ComplaintDetailDialog(
     onDelete: () -> Unit,
     onDismiss: () -> Unit
 ) {
+    val strings = LocalAppStrings.current
     val category = ComplaintCategory.fromRaw(complaint.category)
     val priority = ComplaintPriority.fromRaw(complaint.priority)
     val status = ComplaintStatus.fromRaw(complaint.status)
@@ -831,9 +863,10 @@ fun ComplaintDetailDialog(
 
     AlertDialog(
         onDismissRequest = { if (!isBusy) onDismiss() },
-        containerColor = RocketNavySurface,
-        titleContentColor = PureWhite,
-        textContentColor = PureWhite,
+        containerColor = PureWhite,
+        titleContentColor = DeepNavy,
+        textContentColor = InkPrimary,
+        shape = RoundedCornerShape(24.dp),
         title = {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -843,14 +876,15 @@ fun ComplaintDetailDialog(
                 Text(
                     text = category.label,
                     style = MaterialTheme.typography.titleLarge,
+                    color = DeepNavy,
                     fontWeight = FontWeight.Bold,
                     modifier = Modifier.weight(1f)
                 )
                 Surface(
                     color = when (status) {
-                        ComplaintStatus.RESOLVED -> StatusSuccess.copy(alpha = 0.2f)
-                        ComplaintStatus.IN_PROGRESS -> StatusWarning.copy(alpha = 0.2f)
-                        ComplaintStatus.OPEN -> RocketBlue.copy(alpha = 0.25f)
+                        ComplaintStatus.RESOLVED -> StatusSuccessSoft
+                        ComplaintStatus.IN_PROGRESS -> StatusWarningSoft
+                        ComplaintStatus.OPEN -> SoftBlueTint
                     },
                     shape = RoundedCornerShape(8.dp)
                 ) {
@@ -860,8 +894,9 @@ fun ComplaintDetailDialog(
                         color = when (status) {
                             ComplaintStatus.RESOLVED -> StatusSuccess
                             ComplaintStatus.IN_PROGRESS -> StatusWarning
-                            ComplaintStatus.OPEN -> RocketCyan
+                            ComplaintStatus.OPEN -> RoyalBlue
                         },
+                        fontWeight = FontWeight.Bold,
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
                     )
                 }
@@ -870,11 +905,11 @@ fun ComplaintDetailDialog(
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Surface(
-                    color = RocketNavyDeep,
+                    color = LightBackground,
                     shape = RoundedCornerShape(14.dp),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .border(1.dp, RocketNavyElevated, RoundedCornerShape(14.dp))
+                        .border(1.dp, CardBorderBlue, RoundedCornerShape(14.dp))
                 ) {
                     Column(
                         verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -883,13 +918,13 @@ fun ComplaintDetailDialog(
                         Text(
                             text = complaint.subject,
                             style = MaterialTheme.typography.titleMedium,
-                            color = PureWhite,
+                            color = DeepNavy,
                             fontWeight = FontWeight.SemiBold
                         )
                         Text(
                             text = complaint.description,
                             style = MaterialTheme.typography.bodyMedium,
-                            color = LightTextSecondary
+                            color = InkSecondary
                         )
                     }
                 }
@@ -910,6 +945,7 @@ fun ComplaintDetailDialog(
                             OutlinedButton(
                                 onClick = onDelete,
                                 enabled = !isBusy,
+                                border = BorderStroke(1.dp, StatusError.copy(alpha = 0.45f)),
                                 colors = ButtonDefaults.outlinedButtonColors(contentColor = StatusError),
                                 modifier = Modifier.weight(1f)
                             ) {
@@ -919,7 +955,7 @@ fun ComplaintDetailDialog(
                                     modifier = Modifier.size(16.dp)
                                 )
                                 Spacer(modifier = Modifier.width(6.dp))
-                                Text("Delete")
+                                Text(strings.deleteLabel)
                             }
                         }
 
@@ -938,7 +974,7 @@ fun ComplaintDetailDialog(
                                 modifier = Modifier.size(16.dp)
                             )
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("Mark Resolved")
+                            Text(strings.markResolved)
                         }
                     }
                 }
@@ -946,7 +982,7 @@ fun ComplaintDetailDialog(
         },
         confirmButton = {
             TextButton(onClick = onDismiss, enabled = !isBusy) {
-                Text("Close", color = RocketCyan)
+                Text(strings.closeLabel, color = RoyalBlue, fontWeight = FontWeight.Bold)
             }
         }
     )
@@ -961,12 +997,13 @@ private fun DetailRow(label: String, value: String) {
         Text(
             text = label,
             style = MaterialTheme.typography.bodyMedium,
-            color = LightTextSecondary
+            color = InkSecondary
         )
         Text(
             text = value,
             style = MaterialTheme.typography.labelMedium,
-            color = PureWhite
+            color = InkPrimary,
+            fontWeight = FontWeight.SemiBold
         )
     }
 }
@@ -986,18 +1023,21 @@ private fun PortalTextField(
         onValueChange = onValueChange,
         label = { Text(label) },
         singleLine = true,
+        shape = RoundedCornerShape(14.dp),
         keyboardOptions = KeyboardOptions(
             keyboardType = keyboardType,
             capitalization = capitalization
         ),
         colors = OutlinedTextFieldDefaults.colors(
-            focusedBorderColor = RocketCyan,
-            unfocusedBorderColor = RocketNavyElevated,
-            focusedLabelColor = RocketCyan,
-            unfocusedLabelColor = LightTextSecondary,
-            focusedTextColor = PureWhite,
-            unfocusedTextColor = PureWhite,
-            cursorColor = RocketCyan
+            focusedContainerColor = LightBackground,
+            unfocusedContainerColor = LightBackground.copy(alpha = 0.6f),
+            focusedBorderColor = RoyalBlue,
+            unfocusedBorderColor = CardBorderBlue,
+            focusedLabelColor = RoyalBlue,
+            unfocusedLabelColor = InkSecondary,
+            focusedTextColor = InkPrimary,
+            unfocusedTextColor = InkPrimary,
+            cursorColor = RoyalBlue
         ),
         modifier = modifier
             .fillMaxWidth()

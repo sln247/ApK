@@ -212,12 +212,50 @@ class PppoeClientListSyncService(
                 if (err is CancellationException) throw err
                 emptyList()
             }
-            if (monEntries.isEmpty() && monitoringWebViewFallback != null) {
-                monEntries = runCatching {
+            val needsTelemetryEnrichment = monEntries.isEmpty() ||
+                monEntries.any { it.isConnected && (it.pingDetails.isBlank() || (it.rxRate.isBlank() && it.txRate.isBlank())) }
+            if (needsTelemetryEnrichment && monitoringWebViewFallback != null) {
+                val webEntries = runCatching {
                     monitoringWebViewFallback()
                 }.getOrElse { err ->
                     if (err is CancellationException) throw err
                     emptyList()
+                }
+                if (webEntries.isNotEmpty()) {
+                    monEntries = if (monEntries.isEmpty()) {
+                        webEntries
+                    } else {
+                        val webByKey = webEntries.associateBy {
+                            MainPanelDomBridge.normalizeSubscriberKey(it.subscriberId)
+                        }
+                        val merged = monEntries.map { httpEntry ->
+                            val k = MainPanelDomBridge.normalizeSubscriberKey(httpEntry.subscriberId)
+                            val w = webByKey[k] ?: return@map httpEntry
+                            httpEntry.copy(
+                                customerName = httpEntry.customerName.ifBlank { w.customerName },
+                                packageName = httpEntry.packageName.ifBlank { w.packageName },
+                                liveIp = w.liveIp.ifBlank { httpEntry.liveIp },
+                                uptime = w.uptime.ifBlank { httpEntry.uptime },
+                                callerIdMac = w.callerIdMac.ifBlank { httpEntry.callerIdMac },
+                                rxRate = w.rxRate.ifBlank { httpEntry.rxRate },
+                                txRate = w.txRate.ifBlank { httpEntry.txRate },
+                                rxTotal = w.rxTotal.ifBlank { httpEntry.rxTotal },
+                                txTotal = w.txTotal.ifBlank { httpEntry.txTotal },
+                                nasInterface = w.nasInterface.ifBlank { httpEntry.nasInterface },
+                                isConnected = w.isConnected,
+                                monitoringStatus = w.monitoringStatus.ifBlank { httpEntry.monitoringStatus },
+                                pingDetails = w.pingDetails.ifBlank { httpEntry.pingDetails }
+                            )
+                        }.toMutableList()
+                        val seenKeys = merged.map {
+                            MainPanelDomBridge.normalizeSubscriberKey(it.subscriberId)
+                        }.toSet()
+                        webEntries.forEach { w ->
+                            val k = MainPanelDomBridge.normalizeSubscriberKey(w.subscriberId)
+                            if (k !in seenKeys) merged += w
+                        }
+                        merged
+                    }
                 }
             }
             if (monEntries.isNotEmpty()) {

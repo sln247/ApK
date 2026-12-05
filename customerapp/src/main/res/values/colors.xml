@@ -1,9 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="rocket_navy">#FF0A1C32</color>
+    <color name="rocket_navy">#FF071B55</color>
+    <color name="rocket_royal_blue">#FF155EEF</color>
+    <color name="rocket_electric_blue">#FF0057FF</color>
+    <color name="rocket_cyan">#FF22D3EE</color>
+    <color name="rocket_light_bg">#FFF4F7FF</color>
     <color name="rocket_navy_surface">#FF0F294A</color>
-    <color name="rocket_blue">#FF1D63ED</color>
-    <color name="rocket_cyan">#FF38BDF8</color>
+    <color name="rocket_blue">#FF155EEF</color>
     <color name="black">#FF000000</color>
     <color name="white">#FFFFFFFF</color>
 </resources>

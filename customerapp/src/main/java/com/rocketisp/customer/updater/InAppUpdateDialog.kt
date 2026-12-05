@@ -2,6 +2,8 @@ package com.rocketisp.customer.updater
 
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -41,6 +43,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -52,17 +55,23 @@ import androidx.compose.ui.window.DialogProperties
 import com.google.firebase.firestore.FirebaseFirestore
 import com.rocketisp.customer.R
 import com.rocketisp.customer.ui.components.ProvideSafeTextToolbar
-import com.rocketisp.customer.ui.theme.LightTextSecondary
+import com.rocketisp.customer.ui.theme.CardBorderBlue
+import com.rocketisp.customer.ui.theme.CyanAccent
+import com.rocketisp.customer.ui.theme.DeepNavy
+import com.rocketisp.customer.ui.theme.ElectricBlue
+import com.rocketisp.customer.ui.theme.InkPrimary
+import com.rocketisp.customer.ui.theme.InkSecondary
+import com.rocketisp.customer.ui.theme.LightBackground
+import com.rocketisp.customer.ui.theme.LocalAppStrings
 import com.rocketisp.customer.ui.theme.PureWhite
-import com.rocketisp.customer.ui.theme.RocketBlue
-import com.rocketisp.customer.ui.theme.RocketCyan
-import com.rocketisp.customer.ui.theme.RocketNavy
-import com.rocketisp.customer.ui.theme.RocketNavyDeep
-import com.rocketisp.customer.ui.theme.RocketNavyElevated
-import com.rocketisp.customer.ui.theme.RocketNavySurface
+import com.rocketisp.customer.ui.theme.RoyalBlue
+import com.rocketisp.customer.ui.theme.SoftBlueTint
 import com.rocketisp.customer.ui.theme.StatusError
+import com.rocketisp.customer.ui.theme.StatusErrorSoft
 import com.rocketisp.customer.ui.theme.StatusSuccess
+import com.rocketisp.customer.ui.theme.StatusSuccessSoft
 import com.rocketisp.customer.ui.theme.StatusWarning
+import com.rocketisp.customer.ui.theme.StatusWarningSoft
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import java.io.File
@@ -79,6 +88,7 @@ fun InAppUpdateDialog(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val strings = LocalAppStrings.current
     var downloadState by remember(release.versionCode, release.packageBundleId, release.apkDownloadUrl) {
         mutableStateOf<InAppUpdateDownloadState>(InAppUpdateDownloadState.Idle)
     }
@@ -161,392 +171,411 @@ fun InAppUpdateDialog(
     ) {
         ProvideSafeTextToolbar {
             Surface(
-                color = RocketNavy,
-                shape = RoundedCornerShape(22.dp),
+                color = PureWhite,
+                shape = RoundedCornerShape(24.dp),
+                shadowElevation = 14.dp,
+                border = BorderStroke(1.dp, CardBorderBlue),
                 modifier = Modifier
                     .fillMaxWidth(0.92f)
-                    .border(1.dp, RocketCyan.copy(alpha = 0.55f), RoundedCornerShape(22.dp))
                     .testTag("in_app_update_dialog")
             ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(20.dp)
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Surface(
-                            color = RocketBlue.copy(alpha = 0.25f),
-                            shape = RoundedCornerShape(14.dp),
-                            modifier = Modifier.size(48.dp)
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    imageVector = Icons.Rounded.SystemUpdate,
-                                    contentDescription = null,
-                                    tint = RocketCyan,
-                                    modifier = Modifier.size(26.dp)
-                                )
-                            }
-                        }
-                        Spacer(modifier = Modifier.width(12.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Surface(
-                                color = (if (release.isMandatory) StatusWarning else StatusSuccess).copy(alpha = 0.18f),
-                                shape = RoundedCornerShape(999.dp)
-                            ) {
-                                Text(
-                                    text = stringResource(
-                                        if (release.isMandatory) R.string.updater_mandatory_badge
-                                        else R.string.updater_optional_badge
-                                    ),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = if (release.isMandatory) StatusWarning else StatusSuccess,
-                                    fontWeight = FontWeight.Bold,
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
-                                )
-                            }
-                            Spacer(modifier = Modifier.height(4.dp))
-                            Text(
-                                text = stringResource(R.string.updater_dialog_title),
-                                style = MaterialTheme.typography.titleMedium,
-                                color = PureWhite,
-                                fontWeight = FontWeight.Bold
-                            )
-                            Text(
-                                text = "${release.appName.ifBlank { "Rocket Care" }} • v$currentVersionName ($currentVersionCode) -> v${release.versionName} (${release.versionCode})",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = RocketCyan
-                            )
-                        }
-                    }
-
-                    Spacer(modifier = Modifier.height(14.dp))
-
-                    Surface(
-                        color = RocketNavyDeep,
-                        shape = RoundedCornerShape(14.dp),
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    // Royal Blue Brand Header Band
+                    Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .border(1.dp, RocketNavyElevated, RoundedCornerShape(14.dp))
+                            .background(
+                                Brush.horizontalGradient(listOf(DeepNavy, RoyalBlue, ElectricBlue))
+                            )
+                            .padding(horizontal = 20.dp, vertical = 16.dp)
                     ) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(12.dp)
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.fillMaxWidth()
                         ) {
-                            Row(
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                modifier = Modifier.fillMaxWidth()
+                            Surface(
+                                color = PureWhite.copy(alpha = 0.16f),
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier.size(48.dp)
                             ) {
-                                Text(
-                                    text = "Built-in Cloud Package",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = RocketCyan,
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                                if (release.apkSizeBytes > 0L) {
-                                    Text(
-                                        text = InAppUpdateManager.formatBytes(release.apkSizeBytes),
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = LightTextSecondary
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.SystemUpdate,
+                                        contentDescription = null,
+                                        tint = CyanAccent,
+                                        modifier = Modifier.size(26.dp)
                                     )
                                 }
                             }
-                            if (release.releaseNotes.isNotBlank()) {
-                                Spacer(modifier = Modifier.height(6.dp))
-                                Column(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .heightIn(max = 150.dp)
-                                        .verticalScroll(rememberScrollState())
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Surface(
+                                    color = if (release.isMandatory) StatusWarning else CyanAccent,
+                                    shape = RoundedCornerShape(999.dp)
                                 ) {
                                     Text(
-                                        text = release.releaseNotes,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = PureWhite.copy(alpha = 0.92f)
+                                        text = if (release.isMandatory) strings.updateRequiredBadge else strings.updateOptionalBadge,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = DeepNavy,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
                                     )
                                 }
+                                Spacer(modifier = Modifier.height(4.dp))
+                                Text(
+                                    text = strings.updateAvailableTitle,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = PureWhite,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = "${release.appName.ifBlank { "Rocket Care" }} • v$currentVersionName ($currentVersionCode) → v${release.versionName} (${release.versionCode})",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = CyanAccent
+                                )
                             }
                         }
                     }
 
-                    Spacer(modifier = Modifier.height(16.dp))
-
-                    when (val state = downloadState) {
-                        is InAppUpdateDownloadState.Idle -> {
-                            Row(
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                modifier = Modifier.fillMaxWidth()
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(20.dp)
+                    ) {
+                        Surface(
+                            color = LightBackground,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .border(1.dp, CardBorderBlue, RoundedCornerShape(14.dp))
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(12.dp)
                             ) {
-                                if (!release.isMandatory) {
-                                    OutlinedButton(
-                                        onClick = onDismissLater,
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .height(48.dp)
-                                            .testTag("updater_later_button")
-                                    ) {
-                                        Text(stringResource(R.string.updater_later), color = LightTextSecondary)
-                                    }
-                                }
-                                Button(
-                                    onClick = startDownload,
-                                    colors = ButtonDefaults.buttonColors(
-                                        containerColor = RocketBlue,
-                                        contentColor = PureWhite
-                                    ),
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .height(48.dp)
-                                        .testTag("updater_download_button")
-                                ) {
-                                    Text(
-                                        text = stringResource(R.string.updater_install_now),
-                                        fontWeight = FontWeight.Bold
-                                    )
-                                }
-                            }
-                        }
-
-                        is InAppUpdateDownloadState.Downloading -> {
-                            val pct = (state.progress * 100f).roundToInt().coerceIn(0, 100)
-                            Column(modifier = Modifier.fillMaxWidth()) {
-                                Text(
-                                    text = stringResource(R.string.updater_downloading_progress, pct),
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = PureWhite,
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                                Spacer(modifier = Modifier.height(6.dp))
-                                LinearProgressIndicator(
-                                    progress = { state.progress.coerceIn(0f, 1f) },
-                                    color = RocketCyan,
-                                    trackColor = RocketNavySurface,
-                                    strokeCap = StrokeCap.Round,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(8.dp)
-                                        .clip(RoundedCornerShape(999.dp))
-                                )
-                                Spacer(modifier = Modifier.height(6.dp))
                                 Row(
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
                                     Text(
-                                        text = state.stageLabel,
+                                        text = "Built-in Cloud Package",
                                         style = MaterialTheme.typography.labelSmall,
-                                        color = LightTextSecondary
+                                        color = RoyalBlue,
+                                        fontWeight = FontWeight.Bold
                                     )
-                                    if (state.totalBytes > 0L) {
+                                    if (release.apkSizeBytes > 0L) {
                                         Text(
-                                            text = "${InAppUpdateManager.formatBytes(state.bytesDownloaded)} / ${InAppUpdateManager.formatBytes(state.totalBytes)}",
+                                            text = InAppUpdateManager.formatBytes(release.apkSizeBytes),
                                             style = MaterialTheme.typography.labelSmall,
-                                            color = RocketCyan
+                                            color = InkSecondary
                                         )
                                     }
                                 }
-                                Spacer(modifier = Modifier.height(10.dp))
-                                OutlinedButton(
-                                    onClick = {
-                                        activeJob?.cancel()
-                                        downloadState = InAppUpdateDownloadState.Idle
-                                    },
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(48.dp)
-                                ) {
-                                    Text("Cancel Download", color = LightTextSecondary)
+                                if (release.releaseNotes.isNotBlank()) {
+                                    Spacer(modifier = Modifier.height(6.dp))
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .heightIn(max = 150.dp)
+                                            .verticalScroll(rememberScrollState())
+                                    ) {
+                                        Text(
+                                            text = release.releaseNotes,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = InkPrimary
+                                        )
+                                    }
                                 }
                             }
                         }
 
-                        is InAppUpdateDownloadState.Verifying -> {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(vertical = 8.dp)
-                            ) {
-                                CircularProgressIndicator(
-                                    color = RocketCyan,
-                                    strokeWidth = 3.dp,
-                                    modifier = Modifier.size(24.dp)
-                                )
-                                Text(
-                                    text = stringResource(R.string.updater_verifying),
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = PureWhite
-                                )
-                            }
-                        }
+                        Spacer(modifier = Modifier.height(16.dp))
 
-                        is InAppUpdateDownloadState.PermissionRequired -> {
-                            Surface(
-                                color = StatusWarning.copy(alpha = 0.14f),
-                                shape = RoundedCornerShape(14.dp),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .border(1.dp, StatusWarning.copy(alpha = 0.5f), RoundedCornerShape(14.dp))
-                            ) {
+                        when (val state = downloadState) {
+                            is InAppUpdateDownloadState.Idle -> {
                                 Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier.padding(12.dp)
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    modifier = Modifier.fillMaxWidth()
                                 ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Security,
-                                        contentDescription = null,
-                                        tint = StatusWarning,
-                                        modifier = Modifier.size(22.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(10.dp))
-                                    Text(
-                                        text = stringResource(R.string.updater_permission_hint),
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = PureWhite
-                                    )
-                                }
-                            }
-                            Spacer(modifier = Modifier.height(12.dp))
-                            Button(
-                                onClick = {
-                                    runCatching {
-                                        unknownSourcesLauncher.launch(
-                                            InAppUpdateManager.buildUnknownSourcesSettingsIntent(context)
-                                        )
-                                    }.onFailure {
-                                        onShowMessage("Open Android Settings -> Apps -> Special access -> Install unknown apps to allow updates.")
+                                    if (!release.isMandatory) {
+                                        OutlinedButton(
+                                            onClick = onDismissLater,
+                                            border = BorderStroke(1.dp, CardBorderBlue),
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .height(48.dp)
+                                                .testTag("updater_later_button")
+                                        ) {
+                                            Text(strings.updateLaterCta, color = InkSecondary)
+                                        }
                                     }
-                                },
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = StatusWarning,
-                                    contentColor = RocketNavyDeep
-                                ),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(48.dp)
-                                    .testTag("updater_permission_button")
-                            ) {
-                                Text(
-                                    text = stringResource(R.string.updater_allow_install_permission),
-                                    fontWeight = FontWeight.Bold
-                                )
-                            }
-                        }
-
-                        is InAppUpdateDownloadState.ReadyToInstall -> {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.CheckCircle,
-                                    contentDescription = null,
-                                    tint = StatusSuccess,
-                                    modifier = Modifier.size(20.dp)
-                                )
-                                Text(
-                                    text = "Update verified and ready to install.",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = StatusSuccess,
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                            }
-                            Spacer(modifier = Modifier.height(10.dp))
-                            Row(
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                if (!release.isMandatory) {
-                                    OutlinedButton(
-                                        onClick = onDismissLater,
+                                    Button(
+                                        onClick = startDownload,
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = RoyalBlue,
+                                            contentColor = PureWhite
+                                        ),
+                                        shape = RoundedCornerShape(14.dp),
                                         modifier = Modifier
                                             .weight(1f)
                                             .height(48.dp)
+                                            .testTag("updater_download_button")
                                     ) {
-                                        Text(stringResource(R.string.updater_later), color = LightTextSecondary)
+                                        Text(
+                                            text = strings.updateNowCta,
+                                            fontWeight = FontWeight.Bold
+                                        )
                                     }
                                 }
+                            }
+
+                            is InAppUpdateDownloadState.Downloading -> {
+                                val pct = (state.progress * 100f).roundToInt().coerceIn(0, 100)
+                                Column(modifier = Modifier.fillMaxWidth()) {
+                                    Text(
+                                        text = stringResource(R.string.updater_downloading_progress, pct),
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = InkPrimary,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                    Spacer(modifier = Modifier.height(6.dp))
+                                    LinearProgressIndicator(
+                                        progress = { state.progress.coerceIn(0f, 1f) },
+                                        color = RoyalBlue,
+                                        trackColor = SoftBlueTint,
+                                        strokeCap = StrokeCap.Round,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(8.dp)
+                                            .clip(RoundedCornerShape(999.dp))
+                                    )
+                                    Spacer(modifier = Modifier.height(6.dp))
+                                    Row(
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Text(
+                                            text = state.stageLabel,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = InkSecondary
+                                        )
+                                        if (state.totalBytes > 0L) {
+                                            Text(
+                                                text = "${InAppUpdateManager.formatBytes(state.bytesDownloaded)} / ${InAppUpdateManager.formatBytes(state.totalBytes)}",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = RoyalBlue
+                                            )
+                                        }
+                                    }
+                                    Spacer(modifier = Modifier.height(10.dp))
+                                    OutlinedButton(
+                                        onClick = {
+                                            activeJob?.cancel()
+                                            downloadState = InAppUpdateDownloadState.Idle
+                                        },
+                                        border = BorderStroke(1.dp, CardBorderBlue),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(48.dp)
+                                    ) {
+                                        Text(strings.cancelLabel, color = InkSecondary)
+                                    }
+                                }
+                            }
+
+                            is InAppUpdateDownloadState.Verifying -> {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 8.dp)
+                                ) {
+                                    CircularProgressIndicator(
+                                        color = RoyalBlue,
+                                        strokeWidth = 3.dp,
+                                        modifier = Modifier.size(24.dp)
+                                    )
+                                    Text(
+                                        text = stringResource(R.string.updater_verifying),
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = InkPrimary
+                                    )
+                                }
+                            }
+
+                            is InAppUpdateDownloadState.PermissionRequired -> {
+                                Surface(
+                                    color = StatusWarningSoft,
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .border(1.dp, StatusWarning.copy(alpha = 0.5f), RoundedCornerShape(14.dp))
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier.padding(12.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Security,
+                                            contentDescription = null,
+                                            tint = StatusWarning,
+                                            modifier = Modifier.size(22.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(10.dp))
+                                        Text(
+                                            text = stringResource(R.string.updater_permission_hint),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = InkPrimary
+                                        )
+                                    }
+                                }
+                                Spacer(modifier = Modifier.height(12.dp))
                                 Button(
-                                    onClick = { triggerApkInstall(state.apkPath) },
+                                    onClick = {
+                                        runCatching {
+                                            unknownSourcesLauncher.launch(
+                                                InAppUpdateManager.buildUnknownSourcesSettingsIntent(context)
+                                            )
+                                        }.onFailure {
+                                            onShowMessage("Open Android Settings -> Apps -> Special access -> Install unknown apps to allow updates.")
+                                        }
+                                    },
                                     colors = ButtonDefaults.buttonColors(
-                                        containerColor = StatusSuccess,
-                                        contentColor = RocketNavyDeep
+                                        containerColor = StatusWarning,
+                                        contentColor = DeepNavy
                                     ),
                                     modifier = Modifier
-                                        .weight(1f)
+                                        .fillMaxWidth()
                                         .height(48.dp)
-                                        .testTag("updater_install_apk_button")
+                                        .testTag("updater_permission_button")
                                 ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.InstallMobile,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(6.dp))
                                     Text(
-                                        text = stringResource(R.string.updater_install_apk),
+                                        text = strings.allowAppInstallsCta,
                                         fontWeight = FontWeight.Bold
                                     )
                                 }
                             }
-                        }
 
-                        is InAppUpdateDownloadState.Error -> {
-                            Surface(
-                                color = StatusError.copy(alpha = 0.14f),
-                                shape = RoundedCornerShape(12.dp),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier.padding(12.dp)
+                            is InAppUpdateDownloadState.ReadyToInstall -> {
+                                Surface(
+                                    color = StatusSuccessSoft,
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier.fillMaxWidth()
                                 ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.ErrorOutline,
-                                        contentDescription = null,
-                                        tint = StatusError,
-                                        modifier = Modifier.size(20.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(8.dp))
-                                    Text(
-                                        text = state.message,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = PureWhite
-                                    )
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        modifier = Modifier.padding(10.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.CheckCircle,
+                                            contentDescription = null,
+                                            tint = StatusSuccess,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                        Text(
+                                            text = "Update verified and ready to install.",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = InkPrimary,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                    }
+                                }
+                                Spacer(modifier = Modifier.height(10.dp))
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    if (!release.isMandatory) {
+                                        OutlinedButton(
+                                            onClick = onDismissLater,
+                                            border = BorderStroke(1.dp, CardBorderBlue),
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .height(48.dp)
+                                        ) {
+                                            Text(strings.updateLaterCta, color = InkSecondary)
+                                        }
+                                    }
+                                    Button(
+                                        onClick = { triggerApkInstall(state.apkPath) },
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = StatusSuccess,
+                                            contentColor = PureWhite
+                                        ),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .height(48.dp)
+                                            .testTag("updater_install_apk_button")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.InstallMobile,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text(
+                                            text = strings.installUpdateCta,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
                                 }
                             }
-                            Spacer(modifier = Modifier.height(10.dp))
-                            Row(
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                if (!release.isMandatory) {
-                                    OutlinedButton(
-                                        onClick = onDismissLater,
+
+                            is InAppUpdateDownloadState.Error -> {
+                                Surface(
+                                    color = StatusErrorSoft,
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier.padding(12.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.ErrorOutline,
+                                            contentDescription = null,
+                                            tint = StatusError,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Text(
+                                            text = state.message,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = InkPrimary
+                                        )
+                                    }
+                                }
+                                Spacer(modifier = Modifier.height(10.dp))
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    if (!release.isMandatory) {
+                                        OutlinedButton(
+                                            onClick = onDismissLater,
+                                            border = BorderStroke(1.dp, CardBorderBlue),
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .height(48.dp)
+                                        ) {
+                                            Text(strings.updateLaterCta, color = InkSecondary)
+                                        }
+                                    }
+                                    Button(
+                                        onClick = startDownload,
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = RoyalBlue,
+                                            contentColor = PureWhite
+                                        ),
                                         modifier = Modifier
                                             .weight(1f)
                                             .height(48.dp)
                                     ) {
-                                        Text(stringResource(R.string.updater_later), color = LightTextSecondary)
+                                        Text(strings.retryLabel, fontWeight = FontWeight.Bold)
                                     }
-                                }
-                                Button(
-                                    onClick = startDownload,
-                                    colors = ButtonDefaults.buttonColors(
-                                        containerColor = RocketBlue,
-                                        contentColor = PureWhite
-                                    ),
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .height(48.dp)
-                                ) {
-                                    Text("Retry Update", fontWeight = FontWeight.Bold)
                                 }
                             }
                         }

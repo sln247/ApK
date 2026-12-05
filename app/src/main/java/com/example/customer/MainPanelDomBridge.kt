@@ -569,7 +569,54 @@ object MainPanelDomBridge {
 
             var unsafeActionRe = /reconnect|refresh|sync|reset|disconnect|kick|kill|delete|remove|edit|disable|suspend|toggle|restart|reboot|lock|logout|update/i;
             var pingActionRe = /ping|fa-sitemap|sitemap|network-wired|project-diagram/i;
-            var trafficActionRe = /live\s*traffic|traffic|bar-chart|fa-bar-chart|chart-bar|analytics|bandwidth/i;
+            var trafficActionRe = /live\s*traffic|traffic|bar-chart|fa-bar-chart|chart-bar|chart-line|area-chart|analytics|bandwidth/i;
+
+            // Collect inline <script> URLs so onclick="FnName('arg')" handlers can resolve safe read-only GET endpoints
+            var scriptBodies = [];
+            try {
+              var scripts = doc.querySelectorAll('script:not([src])');
+              for (var si = 0; si < scripts.length; si++) {
+                var stxt = scripts[si].textContent || '';
+                if (stxt && stxt.length < 150000) scriptBodies.push(stxt);
+              }
+            } catch (_) {}
+            var combinedScripts = scriptBodies.join('\n');
+
+            var resolveOnclickScriptUrl = function(onclickAttr, fallbackBase) {
+              if (!onclickAttr || !combinedScripts) return '';
+              var fnMatch = onclickAttr.match(/([A-Za-z_$][\w$]*)\s*\(([^)]*)\)/);
+              if (!fnMatch) return '';
+              var fnName = fnMatch[1];
+              var rawArgs = (fnMatch[2] || '').split(',').map(function(a) {
+                return a.trim().replace(/^['"]|['"]$/g, '');
+              }).filter(Boolean);
+              if (unsafeActionRe.test(fnName)) return '';
+              var fnRe = new RegExp('(?:function\\s+' + fnName + '|' + fnName + '\\s*=\\s*function)\\s*\\(([^)]*)\\)\\s*\\{([\\s\\S]{0,1800}?)\\}', 'i');
+              var bodyMatch = combinedScripts.match(fnRe);
+              if (!bodyMatch) return '';
+              var paramNames = (bodyMatch[1] || '').split(',').map(function(p) { return p.trim(); }).filter(Boolean);
+              var fnBody = bodyMatch[2] || '';
+              var urlMatch = fnBody.match(/(?:url\s*:\s*|\$\.(?:get|ajax|getJSON)\s*\(\s*|fetch\s*\(\s*|load\s*\(\s*|href\s*=\s*)['"](\/[^'"]+|https:\/\/[^'"]+)['"]/i);
+              if (!urlMatch || !urlMatch[1]) return '';
+              var tpl = urlMatch[1];
+              if (rawArgs.length > 0 && paramNames.length > 0) {
+                var sep = tpl.indexOf('?') >= 0 ? '&' : '?';
+                var firstParam = paramNames[0];
+                var firstArg = encodeURIComponent(rawArgs[0]);
+                if (tpl.endsWith('=') || tpl.endsWith('/')) {
+                  tpl = tpl + firstArg;
+                } else if (!tpl.includes(firstParam + '=')) {
+                  tpl = tpl + sep + encodeURIComponent(firstParam) + '=' + firstArg;
+                }
+              }
+              if (unsafeActionRe.test(tpl)) return '';
+              try {
+                var r = new URL(tpl, fallbackBase || window.location.href);
+                if (r.origin === window.location.origin) return r.href;
+              } catch (_) {}
+              return '';
+            };
+
             var resolveSafeRowActionUrl = function(el, fallbackBase) {
               if (!el) return '';
               var rawAttrs = [
@@ -581,7 +628,12 @@ object MainPanelDomBridge {
               var onclickAttr = el.getAttribute('onclick') || '';
               if (onclickAttr) {
                 var urlInOnclick = onclickAttr.match(/['"](\/[^'"]+|https:\/\/[^'"]+)['"]/i);
-                if (urlInOnclick && urlInOnclick[1]) rawAttrs.push(urlInOnclick[1]);
+                if (urlInOnclick && urlInOnclick[1]) {
+                  rawAttrs.push(urlInOnclick[1]);
+                } else {
+                  var scriptUrl = resolveOnclickScriptUrl(onclickAttr, fallbackBase);
+                  if (scriptUrl) rawAttrs.push(scriptUrl);
+                }
               }
               for (var a = 0; a < rawAttrs.length; a++) {
                 var candidate = (rawAttrs[a] || '').trim();
@@ -665,15 +717,31 @@ object MainPanelDomBridge {
               var actionTriggers = actionContainer.querySelectorAll('a, button, [onclick], [data-url], [data-href]');
               for (var ai = 0; ai < actionTriggers.length; ai++) {
                 var actEl = actionTriggers[ai];
+                var childHints = [];
+                var actChildren = actEl.querySelectorAll('i, span, svg');
+                for (var aci = 0; aci < actChildren.length; aci++) {
+                  var ch = actChildren[aci];
+                  childHints.push(
+                    ch.getAttribute('title') || '',
+                    ch.getAttribute('data-original-title') || '',
+                    ch.getAttribute('data-bs-original-title') || '',
+                    ch.getAttribute('class') || ''
+                  );
+                }
                 var actMeta = [
                   actEl.getAttribute('title') || '',
                   actEl.getAttribute('data-original-title') || '',
+                  actEl.getAttribute('data-bs-original-title') || '',
+                  actEl.getAttribute('data-tooltip') || '',
+                  actEl.getAttribute('data-title') || '',
                   actEl.getAttribute('aria-label') || '',
                   actEl.getAttribute('class') || '',
                   actEl.getAttribute('href') || '',
                   actEl.getAttribute('data-url') || '',
                   actEl.getAttribute('onclick') || '',
-                  actEl.innerHTML || ''
+                  actEl.innerText || actEl.textContent || '',
+                  actEl.innerHTML || '',
+                  childHints.join(' ')
                 ].join(' ').toLowerCase();
                 if (unsafeActionRe.test(actMeta)) continue;
                 var safeEndpoint = resolveSafeRowActionUrl(actEl, (doc.URL || window.location.href));
@@ -1133,15 +1201,25 @@ object MainPanelDomBridge {
                       var ctype = (resp.headers.get('content-type') || '').toLowerCase();
                       if (ctype.includes('json') || trimmed.startsWith('{') || trimmed.startsWith('[')) {
                         try {
+                          var formatRateVal = function(raw) {
+                            var s = clean(String(raw == null ? '' : raw));
+                            if (!s) return '';
+                            if (/[a-zA-Z]/.test(s)) return s;
+                            var bps = parseFloat(s);
+                            if (isNaN(bps) || bps < 0) return '';
+                            if (bps >= 1000000) return (bps / 1000000).toFixed(2) + ' Mbps';
+                            if (bps >= 1000) return Math.round(bps / 1000) + ' Kbps';
+                            return Math.round(bps) + ' bps';
+                          };
                           var j = JSON.parse(trimmed);
-                          var item = Array.isArray(j) ? (j[0] || {}) : (j.data && !Array.isArray(j.data) ? j.data : j);
-                          var rx = clean(item.rxRate || item.rx || item.rxSpeed || item.download || item.downloadSpeed || item.rx_rate || '');
-                          var tx = clean(item.txRate || item.tx || item.txSpeed || item.upload || item.uploadSpeed || item.tx_rate || '');
-                          var rxTot = clean(item.rxTotal || item.downloadTotal || item.rx_total || '');
-                          var txTot = clean(item.txTotal || item.uploadTotal || item.tx_total || '');
-                          var avgPing = clean(item.avgRtt || item.avg || item.rtt || item.latency || item.time || item.ping || '');
-                          var loss = clean(item.packetLoss || item.loss || '');
-                          var pingStr = clean(item.pingDetails || item.pingSummary || '');
+                          var item = Array.isArray(j) ? (j[0] || {}) : (j.data && !Array.isArray(j.data) ? j.data : (Array.isArray(j.data) && j.data.length > 0 ? j.data[0] : j));
+                          var rx = formatRateVal(item.rxRate || item.rx || item.rxSpeed || item.download || item.downloadSpeed || item.rx_rate || item.rx_bps || item['rx-bits-per-second'] || '');
+                          var tx = formatRateVal(item.txRate || item.tx || item.txSpeed || item.upload || item.uploadSpeed || item.tx_rate || item.tx_bps || item['tx-bits-per-second'] || '');
+                          var rxTot = clean(String(item.rxTotal || item.downloadTotal || item.rx_total || ''));
+                          var txTot = clean(String(item.txTotal || item.uploadTotal || item.tx_total || ''));
+                          var avgPing = clean(String(item.avgRtt || item['avg-rtt'] || item.avg || item.rtt || item.latency || item.time || item.ping || ''));
+                          var loss = clean(String(item.packetLoss || item['packet-loss'] || item.loss || ''));
+                          var pingStr = clean(String(item.pingDetails || item.pingSummary || ''));
                           if (!pingStr && (avgPing || loss)) {
                             pingStr = [avgPing ? (avgPing.includes('ms') ? avgPing : avgPing + ' ms') : '', loss ? ('Loss ' + loss) : ''].filter(Boolean).join(' • ');
                           }
@@ -1180,9 +1258,9 @@ object MainPanelDomBridge {
                   var probeKeys = Object.keys(monitoringMap).filter(function(mk) {
                     var m = monitoringMap[mk];
                     return m && m.isConnected && ((m._pingUrl && !m.pingDetails) || (m._trafficUrl && (!m.rxRate || !m.txRate)));
-                  }).slice(0, 20);
-                  for (var pi = 0; pi < probeKeys.length; pi += 4) {
-                    var batch = probeKeys.slice(pi, pi + 4);
+                  }).slice(0, 100);
+                  for (var pi = 0; pi < probeKeys.length; pi += 5) {
+                    var batch = probeKeys.slice(pi, pi + 5);
                     await Promise.all(batch.map(async function(mk) {
                       var m = monitoringMap[mk];
                       if (!m) return;
@@ -1203,6 +1281,9 @@ object MainPanelDomBridge {
                         }
                       }
                     }));
+                    if (extraDiscovered && (pi % 10 === 0)) {
+                      emitSnapshot(false);
+                    }
                   }
 
                   emitSnapshot(true);

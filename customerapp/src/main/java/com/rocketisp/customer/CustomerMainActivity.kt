@@ -34,8 +34,9 @@ import com.rocketisp.customer.data.authStateFlow
 import com.rocketisp.customer.ui.CustomerPortalScreen
 import com.rocketisp.customer.ui.CustomerPppoeLoginScreen
 import com.rocketisp.customer.ui.components.ProvideSafeTextToolbar
+import com.rocketisp.customer.ui.theme.AppLanguagePrefs
+import com.rocketisp.customer.ui.theme.LightBackground
 import com.rocketisp.customer.ui.theme.RocketCareTheme
-import com.rocketisp.customer.ui.theme.RocketNavy
 import com.rocketisp.customer.updater.AppReleaseInfo
 import com.rocketisp.customer.updater.AppUpdateConstants
 import com.rocketisp.customer.updater.GitHubReleaseUpdater
@@ -51,9 +52,14 @@ class CustomerMainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
 
         enableEdgeToEdge(
-            statusBarStyle = SystemBarStyle.dark(0xFF0A1C32.toInt()),
-            navigationBarStyle = SystemBarStyle.dark(0xFF0A1C32.toInt())
+            statusBarStyle = SystemBarStyle.dark(0xFF071B55.toInt()),
+            navigationBarStyle = SystemBarStyle.light(
+                0xFFFFFFFF.toInt(),
+                0xFF071B55.toInt()
+            )
         )
+
+        AppLanguagePrefs.getLanguage(applicationContext)
 
         setContent {
             val scope = rememberCoroutineScope()
@@ -64,6 +70,7 @@ class CustomerMainActivity : ComponentActivity() {
                     applicationContext.getString(R.string.firestore_database_id)
                 )
             }
+            val appLanguage by AppLanguagePrefs.languageFlow.collectAsStateWithLifecycle()
             val currentUser by remember { Firebase.auth.authStateFlow() }
                 .collectAsStateWithLifecycle(initialValue = Firebase.auth.currentUser)
             val activeSession by remember {
@@ -183,10 +190,16 @@ class CustomerMainActivity : ComponentActivity() {
             )
             val hasUpdateAvailable = (effectiveCareRelease?.versionCode ?: 0) > BuildConfig.VERSION_CODE
 
-            RocketCareTheme(darkTheme = true) {
+            RocketCareTheme(
+                darkTheme = false,
+                appLanguage = appLanguage,
+                onLanguageChange = { selected ->
+                    AppLanguagePrefs.setLanguage(applicationContext, selected)
+                }
+            ) {
                 ProvideSafeTextToolbar {
                     Scaffold(
-                        containerColor = RocketNavy,
+                        containerColor = LightBackground,
                         contentWindowInsets = WindowInsets(0, 0, 0, 0),
                         snackbarHost = {
                             SnackbarHost(

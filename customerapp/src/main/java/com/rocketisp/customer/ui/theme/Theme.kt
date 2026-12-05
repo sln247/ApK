@@ -1,73 +1,61 @@
 package com.rocketisp.customer.ui.theme
 
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Shapes
-import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.unit.dp
 
-private val RocketDarkColorScheme = darkColorScheme(
-    primary = RocketBlue,
+private val RocketCareLightColorScheme = lightColorScheme(
+    primary = RoyalBlue,
     onPrimary = PureWhite,
-    primaryContainer = RocketNavyElevated,
-    onPrimaryContainer = RocketBlueSoft,
-    secondary = RocketCyan,
-    onSecondary = RocketNavyDeep,
-    secondaryContainer = RocketNavySurface,
-    onSecondaryContainer = PureWhite,
-    background = RocketNavy,
-    onBackground = PureWhite,
-    surface = RocketNavySurface,
-    onSurface = PureWhite,
-    surfaceVariant = RocketNavyElevated,
-    onSurfaceVariant = LightTextSecondary,
-    error = StatusError,
-    onError = PureWhite,
-    errorContainer = StatusErrorContainer,
-    onErrorContainer = PureWhite,
-    outline = RocketNavyElevated
-)
-
-private val RocketLightColorScheme = lightColorScheme(
-    primary = RocketBlue,
-    onPrimary = PureWhite,
-    primaryContainer = RocketBlueSoft,
-    onPrimaryContainer = RocketNavy,
-    secondary = RocketCyan,
-    onSecondary = RocketNavyDeep,
-    secondaryContainer = RocketNavySurface,
-    onSecondaryContainer = PureWhite,
-    background = SlateBackground,
-    onBackground = SlateTextPrimary,
+    primaryContainer = SoftBlueTint,
+    onPrimaryContainer = DeepNavy,
+    secondary = ElectricBlue,
+    onSecondary = PureWhite,
+    secondaryContainer = SoftCyanTint,
+    onSecondaryContainer = DeepNavy,
+    tertiary = CyanAccent,
+    onTertiary = DeepNavy,
+    background = LightBackground,
+    onBackground = InkPrimary,
     surface = PureWhite,
-    onSurface = SlateTextPrimary,
-    surfaceVariant = SlateSurfaceVariant,
-    onSurfaceVariant = SlateTextSecondary,
+    onSurface = InkPrimary,
+    surfaceVariant = SoftBlueTint,
+    onSurfaceVariant = InkSecondary,
     error = StatusError,
     onError = PureWhite,
-    outline = SlateSurfaceVariant
+    errorContainer = StatusErrorSoft,
+    onErrorContainer = StatusError,
+    outline = CardBorderBlue,
+    outlineVariant = SoftBlueTint
 )
 
 val RocketShapes = Shapes(
-    small = RoundedCornerShape(10.dp),
-    medium = RoundedCornerShape(16.dp),
-    large = RoundedCornerShape(24.dp)
+    small = RoundedCornerShape(12.dp),
+    medium = RoundedCornerShape(18.dp),
+    large = RoundedCornerShape(26.dp)
 )
 
 @Composable
 fun RocketCareTheme(
-    darkTheme: Boolean = isSystemInDarkTheme(),
+    @Suppress("UNUSED_PARAMETER") darkTheme: Boolean = false,
+    appLanguage: AppLanguage = AppLanguage.ENGLISH,
+    onLanguageChange: (AppLanguage) -> Unit = {},
     content: @Composable () -> Unit
 ) {
-    val colorScheme = if (darkTheme) RocketDarkColorScheme else RocketLightColorScheme
-
-    MaterialTheme(
-        colorScheme = colorScheme,
-        typography = RocketTypography,
-        shapes = RocketShapes,
-        content = content
-    )
+    CompositionLocalProvider(
+        LocalAppLanguage provides appLanguage,
+        LocalAppStrings provides stringsForLanguage(appLanguage),
+        LocalSetAppLanguage provides onLanguageChange
+    ) {
+        MaterialTheme(
+            colorScheme = RocketCareLightColorScheme,
+            typography = RocketTypography,
+            shapes = RocketShapes,
+            content = content
+        )
+    }
 }
