@@ -1,5 +1,6 @@
 package com.example.admin
 
+import android.content.Context
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -8,6 +9,7 @@ import com.example.customer.ComplaintStatus
 import com.example.customer.ConnectionStatus
 import com.example.customer.CustomerComplaint
 import com.example.customer.ExtractedMainPanelSubscriber
+import com.example.customer.FirestoreCacheManager
 import com.example.customer.IspPublicConfig
 import com.example.customer.MainPanelDomBridge
 import com.example.customer.MfsPayment
@@ -16,8 +18,14 @@ import com.example.customer.ScreenShareSession
 import com.example.customer.SupportChatMessage
 import com.example.customer.SupportChatThread
 import com.example.customer.SyncedSubscriber
+import com.example.updater.ApkFileInspection
+import com.example.updater.ApkUploadProgress
+import com.example.updater.AppReleaseInfo
+import com.example.updater.GitHubReleaseSnapshot
+import com.example.updater.GitHubReleaseUpdater
 import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.firestore.FirebaseFirestoreException
+import java.io.File
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -102,6 +110,29 @@ class AdminSyncViewModel(
                 emit(emptyList())
             }
             .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    val appReleases: StateFlow<List<AppReleaseInfo>> =
+        repository.observeAppReleases()
+            .catch { error ->
+                unwrapError("appReleases", error)
+                emit(emptyList())
+            }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+    private val _apkUploadProgress = MutableStateFlow<ApkUploadProgress?>(null)
+    val apkUploadProgress: StateFlow<ApkUploadProgress?> = _apkUploadProgress.asStateFlow()
+
+    private val _apkUploadError = MutableStateFlow<String?>(null)
+    val apkUploadError: StateFlow<String?> = _apkUploadError.asStateFlow()
+
+    private val _apkUploadSuccess = MutableStateFlow<String?>(null)
+    val apkUploadSuccess: StateFlow<String?> = _apkUploadSuccess.asStateFlow()
+
+    private val _inspectedApk = MutableStateFlow<ApkFileInspection?>(null)
+    val inspectedApk: StateFlow<ApkFileInspection?> = _inspectedApk.asStateFlow()
+
+    private val _githubSnapshot = MutableStateFlow<GitHubReleaseSnapshot?>(null)
+    val githubSnapshot: StateFlow<GitHubReleaseSnapshot?> = _githubSnapshot.asStateFlow()
 
     private val _activeChatThread = MutableStateFlow<SupportChatThread?>(null)
     val activeChatThread: StateFlow<SupportChatThread?> = _activeChatThread.asStateFlow()
@@ -487,6 +518,269 @@ class AdminSyncViewModel(
                         _feedback.tryEmit("All captured subscribers are already up to date in Cloud.")
                     }
                 }
+            } finally {
+                _isBusy.value = false
+            }
+        }
+    }
+
+    fun setInspectedApk(inspection: ApkFileInspection?) {
+        _inspectedApk.value = inspection
+        if (inspection != null) {
+            _apkUploadError.value = null
+            _apkUploadSuccess.value = null
+        }
+    }
+
+    fun clearApkUploadFeedback() {
+        _apkUploadError.value = null
+        _apkUploadSuccess.value = null
+    }
+
+    fun resetUploadQueueCache(context: Context) {
+        if (_apkUploadProgress.value != null) return
+        viewModelScope.launch {
+            _isBusy.value = true
+            _apkUploadError.value = null
+            _apkUploadSuccess.value = null
+            try {
+                val res = FirestoreCacheManager.clearLocalPersistenceCache(context)
+                res.fold(
+                    onSuccess = {
+                        val msg = "Cleared local Firestore upload queue. You can retry Push Cloud Update cleanly now."
+                        _apkUploadSuccess.value = msg
+                        _feedback.tryEmit(msg)
+                    },
+                    onFailure = { err ->
+                        val msg = err.message ?: "Could not reset local cache queue."
+                        _apkUploadError.value = msg
+                        _feedback.tryEmit(msg)
+                    }
+                )
+            } finally {
+                _isBusy.value = false
+            }
+        }
+    }
+
+    fun publishChunkedApkRelease(
+        appId: String,
+        appName: String,
+        packageName: String,
+        versionCodeText: String,
+        versionName: String,
+        releaseNotes: String,
+        isMandatory: Boolean,
+        apkFile: File,
+        apkSha256: String,
+        onSuccess: () -> Unit
+    ) {
+        val versionCode = versionCodeText.trim().toIntOrNull()
+        if (versionCode == null || versionCode < 1) {
+            val msg = "Enter a valid numeric Version Code (e.g., 2)."
+            _apkUploadError.value = msg
+            _feedback.tryEmit(msg)
+            return
+        }
+        viewModelScope.launch {
+            _isBusy.value = true
+            _apkUploadError.value = null
+            _apkUploadSuccess.value = null
+            _apkUploadProgress.value = ApkUploadProgress(0, 1, "Preparing cloud package…")
+            try {
+                val res = repository.publishChunkedApkRelease(
+                    appId = appId,
+                    appName = appName,
+                    packageName = packageName,
+                    versionCode = versionCode,
+                    versionName = versionName,
+                    releaseNotes = releaseNotes,
+                    isMandatory = isMandatory,
+                    apkFile = apkFile,
+                    apkSha256 = apkSha256,
+                    onProgress = { progress -> _apkUploadProgress.value = progress }
+                )
+                res.fold(
+                    onSuccess = { published ->
+                        _inspectedApk.value = null
+                        val msg = "Cloud update pushed for ${published.appName} v${published.versionName} (Code ${published.versionCode})! All previously installed lower-version apps will now show the update popup and Updates section."
+                        _apkUploadSuccess.value = msg
+                        _feedback.tryEmit(msg)
+                        onSuccess()
+                    },
+                    onFailure = { e ->
+                        val msg = e.message ?: "Failed to push cloud APK update."
+                        _apkUploadError.value = msg
+                        _feedback.tryEmit(msg)
+                    }
+                )
+            } finally {
+                _apkUploadProgress.value = null
+                _isBusy.value = false
+            }
+        }
+    }
+
+    fun publishDirectHttpsRelease(
+        appId: String,
+        appName: String,
+        packageName: String,
+        versionCodeText: String,
+        versionName: String,
+        releaseNotes: String,
+        apkDownloadUrl: String,
+        apkSizeMbText: String,
+        apkSha256: String,
+        isMandatory: Boolean,
+        onSuccess: () -> Unit
+    ) {
+        val versionCode = versionCodeText.trim().toIntOrNull()
+        if (versionCode == null || versionCode < 1) {
+            val msg = "Enter a valid numeric Version Code (e.g., 2)."
+            _apkUploadError.value = msg
+            _feedback.tryEmit(msg)
+            return
+        }
+        val sizeBytes = apkSizeMbText.trim().toDoubleOrNull()?.let { (it * 1024.0 * 1024.0).toLong() } ?: 0L
+        viewModelScope.launch {
+            _isBusy.value = true
+            _apkUploadError.value = null
+            _apkUploadSuccess.value = null
+            try {
+                val res = repository.publishDirectHttpsRelease(
+                    appId = appId,
+                    appName = appName,
+                    packageName = packageName,
+                    versionCode = versionCode,
+                    versionName = versionName,
+                    releaseNotes = releaseNotes,
+                    apkDownloadUrl = apkDownloadUrl,
+                    apkSizeBytes = sizeBytes,
+                    apkSha256 = apkSha256,
+                    isMandatory = isMandatory
+                )
+                res.fold(
+                    onSuccess = { published ->
+                        val msg = "In-app update published for ${published.appName} v${published.versionName} (Code ${published.versionCode})."
+                        _apkUploadSuccess.value = msg
+                        _feedback.tryEmit(msg)
+                        onSuccess()
+                    },
+                    onFailure = { e ->
+                        val msg = e.message ?: "Failed to publish release."
+                        _apkUploadError.value = msg
+                        _feedback.tryEmit(msg)
+                    }
+                )
+            } finally {
+                _isBusy.value = false
+            }
+        }
+    }
+
+    fun syncFromGitHubReleases(
+        context: Context,
+        rawRepo: String,
+        pushToCloud: Boolean,
+        forceMandatory: Boolean
+    ) {
+        val normalized = GitHubReleaseUpdater.normalizeGitHubRepo(rawRepo)
+        if (normalized == null) {
+            val msg = "Enter a valid GitHub repository (e.g. username/rocket-isp or https://github.com/username/rocket-isp)."
+            _apkUploadError.value = msg
+            _feedback.tryEmit(msg)
+            return
+        }
+        GitHubReleaseUpdater.saveGitHubRepo(context, normalized)
+        viewModelScope.launch {
+            _isBusy.value = true
+            _apkUploadError.value = null
+            _apkUploadSuccess.value = null
+            try {
+                val res = GitHubReleaseUpdater.fetchLatestGitHubSnapshot(
+                    repo = normalized,
+                    currentCareCode = com.example.BuildConfig.VERSION_CODE,
+                    currentCareName = com.example.BuildConfig.VERSION_NAME,
+                    currentManagerCode = com.example.BuildConfig.VERSION_CODE,
+                    currentManagerName = com.example.BuildConfig.VERSION_NAME
+                )
+                val snapshot = res.getOrElse { err ->
+                    val msg = err.message ?: "Failed to read latest release from github.com/$normalized."
+                    _apkUploadError.value = msg
+                    _feedback.tryEmit(msg)
+                    return@launch
+                }
+                _githubSnapshot.value = snapshot
+                val foundApps = listOfNotNull(snapshot.careRelease, snapshot.managerRelease)
+                if (foundApps.isEmpty()) {
+                    val msg = "GitHub release '${snapshot.tagName}' has no matching RocketCare.apk or RocketISP-Manager.apk assets yet."
+                    _apkUploadError.value = msg
+                    _feedback.tryEmit(msg)
+                    return@launch
+                }
+
+                if (!pushToCloud) {
+                    val summary = foundApps.joinToString(", ") {
+                        "${it.appName} v${it.versionName} (${it.versionCode})"
+                    }
+                    val msg = "Found GitHub Release ${snapshot.tagName}: $summary"
+                    _apkUploadSuccess.value = msg
+                    _feedback.tryEmit(msg)
+                    return@launch
+                }
+
+                val bundleTag = GitHubReleaseUpdater.encodeGitHubBundleId(normalized)
+                val publishedLabels = mutableListOf<String>()
+                for (release in foundApps) {
+                    val pushRes = repository.publishDirectHttpsRelease(
+                        appId = release.appId,
+                        appName = release.appName,
+                        packageName = release.packageName,
+                        versionCode = release.versionCode,
+                        versionName = release.versionName,
+                        releaseNotes = release.releaseNotes,
+                        apkDownloadUrl = release.apkDownloadUrl,
+                        apkSizeBytes = release.apkSizeBytes,
+                        apkSha256 = release.apkSha256,
+                        isMandatory = forceMandatory || release.isMandatory,
+                        packageBundleId = bundleTag
+                    )
+                    pushRes.onSuccess { pushed ->
+                        publishedLabels += "${pushed.appName} v${pushed.versionName} (${pushed.versionCode})"
+                    }.onFailure { err ->
+                        val msg = err.message ?: "Failed to publish ${release.appName} release to cloud."
+                        _apkUploadError.value = msg
+                        _feedback.tryEmit(msg)
+                        return@launch
+                    }
+                }
+                val msg = "Synced GitHub ($normalized) -> Cloud! Pushed: ${publishedLabels.joinToString(" & ")}. All installed apps will update automatically inside the app."
+                _apkUploadSuccess.value = msg
+                _feedback.tryEmit(msg)
+            } finally {
+                _isBusy.value = false
+            }
+        }
+    }
+
+    fun deleteAppRelease(appId: String) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            _apkUploadError.value = null
+            _apkUploadSuccess.value = null
+            try {
+                repository.deleteAppRelease(appId).fold(
+                    onSuccess = {
+                        val msg = "Removed cloud release notice for $appId."
+                        _apkUploadSuccess.value = msg
+                        _feedback.tryEmit(msg)
+                    },
+                    onFailure = { e ->
+                        val msg = e.message ?: "Failed to remove release."
+                        _apkUploadError.value = msg
+                        _feedback.tryEmit(msg)
+                    }
+                )
             } finally {
                 _isBusy.value = false
             }

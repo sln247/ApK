@@ -362,7 +362,8 @@ class MainViewModel(
     }
 
     suspend fun synchronizeClientListEndpoint(
-        webViewFallbackFetcher: (suspend () -> AutoSyncSnapshot?)? = null
+        webViewFallbackFetcher: (suspend () -> AutoSyncSnapshot?)? = null,
+        monitoringWebViewFallback: (suspend () -> List<com.example.customer.ActiveMonitoringEntry>)? = null
     ): PppoeEndpointSyncResult = withContext(Dispatchers.IO) {
         val service = clientListSyncService
             ?: return@withContext PppoeEndpointSyncResult(
@@ -381,7 +382,8 @@ class MainViewModel(
         val syncResult = service.synchronizeFromEndpoint(
             endpointUrl = UrlPolicy.CLIENT_LIST_URL,
             fallbackPortalPassword = MainPanelDomBridge.defaultPppoePortalPassword(),
-            webViewFallbackFetcher = webViewFallbackFetcher
+            webViewFallbackFetcher = webViewFallbackFetcher,
+            monitoringWebViewFallback = monitoringWebViewFallback
         )
 
         _uiState.update { state ->

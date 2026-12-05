@@ -51,7 +51,6 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Info
-import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.NetworkCheck
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.ReceiptLong
@@ -62,7 +61,7 @@ import androidx.compose.material.icons.rounded.ScreenShare
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.StopScreenShare
 import androidx.compose.material.icons.rounded.SupportAgent
-import androidx.compose.material.icons.rounded.Verified
+import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -107,6 +106,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
+import com.rocketisp.customer.BuildConfig
 import com.rocketisp.customer.R
 import com.rocketisp.customer.data.CustomerAuthHelper
 import com.rocketisp.customer.data.CustomerNetworkDiagnostics
@@ -127,6 +127,7 @@ import com.rocketisp.customer.model.PaymentCategory
 import com.rocketisp.customer.model.PaymentStatus
 import com.rocketisp.customer.model.ScreenShareSession
 import com.rocketisp.customer.model.SupportChatMessage
+import com.rocketisp.customer.model.SyncedSubscriber
 import com.rocketisp.customer.service.ScreenShareService
 import com.rocketisp.customer.ui.components.ProvideSafeTextToolbar
 import com.rocketisp.customer.ui.theme.JetBrainsMonoFontFamily
@@ -159,7 +160,9 @@ fun CustomerPortalScreen(
     credentialManager: CredentialManager,
     onShowMessage: (String) -> Unit,
     modifier: Modifier = Modifier,
-    fallbackSubscriberKey: String = ""
+    fallbackSubscriberKey: String = "",
+    hasAppUpdateAvailable: Boolean = false,
+    onCheckAppUpdate: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -195,10 +198,10 @@ fun CustomerPortalScreen(
     val selectedGateway by viewModel.selectedGateway.collectAsStateWithLifecycle()
     val gatewayFilter by viewModel.gatewayFilter.collectAsStateWithLifecycle()
     val complaintFilter by viewModel.complaintFilter.collectAsStateWithLifecycle()
+    val syncedSubscriber by viewModel.syncedSubscriber.collectAsStateWithLifecycle()
 
     var activeSection by rememberSaveable { mutableStateOf(CustomerCareSection.OVERVIEW) }
     var showContactDialog by remember { mutableStateOf(false) }
-    var showLinkPppoeDialog by remember { mutableStateOf(false) }
     var showPaymentDialog by remember { mutableStateOf(false) }
     var showComplaintDialog by remember { mutableStateOf(false) }
     var showLiveChatDialog by remember { mutableStateOf(false) }
@@ -250,7 +253,7 @@ fun CustomerPortalScreen(
         if (mgr == null) {
             onShowMessage("Screen capture is not supported on this device")
         } else if (resolvedShareKey.length < 2) {
-            onShowMessage("Please link your ID/IP (PPPoE) account before sharing screen")
+            onShowMessage("Account ID/IP is still syncing. Please wait a moment and try again.")
         } else {
             runCatching {
                 mediaProjectionLauncher.launch(mgr.createScreenCaptureIntent())
@@ -335,6 +338,8 @@ fun CustomerPortalScreen(
             subtitle = currentProfile?.subscriberId?.takeIf { it.isNotBlank() }
                 ?.let { "ID/IP: $it" }
                 ?: userEmail,
+            hasAppUpdateAvailable = hasAppUpdateAvailable,
+            onCheckAppUpdate = onCheckAppUpdate,
             onRefresh = viewModel::refreshBillingData,
             onSignOut = {
                 if (isLocalScreenSharing) {
@@ -360,6 +365,7 @@ fun CustomerPortalScreen(
             CustomerCareSection.OVERVIEW -> {
                 CustomerOverviewSection(
                     profileState = profileState,
+                    syncedSubscriber = syncedSubscriber,
                     ispConfig = ispConfig,
                     payments = allPayments,
                     complaints = allComplaints,
@@ -370,10 +376,9 @@ fun CustomerPortalScreen(
                     isRunningDiagnostics = isRunningDiagnostics,
                     onRunDiagnostics = runDiagnosticsCheck,
                     onRefreshBilling = viewModel::refreshBillingData,
-                    onLinkPppoeAccount = { showLinkPppoeDialog = true },
                     onEditContact = {
                         if (currentProfile != null) showContactDialog = true
-                        else showLinkPppoeDialog = true
+                        else viewModel.refreshBillingData()
                     },
                     onPayDueBill = {
                         activeSection = CustomerCareSection.BILL_PAY
@@ -417,10 +422,9 @@ fun CustomerPortalScreen(
                         copyTextToClipboard(context, label, number)
                         onShowMessage("Copied $label number: $number")
                     },
-                    onLinkPppoeAccount = { showLinkPppoeDialog = true },
                     onEditContact = {
                         if (currentProfile != null) showContactDialog = true
-                        else showLinkPppoeDialog = true
+                        else viewModel.refreshBillingData()
                     },
                     onOpenPaymentForm = { showPaymentDialog = true },
                     onSelectReceipt = { selectedReceipt = it },
@@ -460,29 +464,6 @@ fun CustomerPortalScreen(
                 )
             }
         }
-    }
-
-    if (showLinkPppoeDialog) {
-        LinkPppoeAccountDialog(
-            isBusy = isBusy,
-            initialUsername = currentProfile?.subscriberId.orEmpty(),
-            onLink = { pppoeUser, pppoePass ->
-                viewModel.linkPppoeAccount(
-                    pppoeUsername = pppoeUser,
-                    pppoePassword = pppoePass,
-                    existingProfile = currentProfile,
-                    onSuccess = { synced ->
-                        CustomerSessionPrefs.saveSession(
-                            context = context,
-                            subscriberKey = synced.subscriberKey,
-                            subscriberId = synced.subscriberId
-                        )
-                        showLinkPppoeDialog = false
-                    }
-                )
-            },
-            onDismiss = { showLinkPppoeDialog = false }
-        )
     }
 
     if (showContactDialog && currentProfile != null) {
@@ -616,6 +597,8 @@ fun CustomerPortalScreen(
 private fun CustomerPortalHeader(
     userDisplayName: String,
     subtitle: String,
+    hasAppUpdateAvailable: Boolean,
+    onCheckAppUpdate: () -> Unit,
     onRefresh: () -> Unit,
     onSignOut: () -> Unit
 ) {
@@ -644,6 +627,30 @@ private fun CustomerPortalHeader(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
+        }
+
+        IconButton(
+            onClick = onCheckAppUpdate,
+            modifier = Modifier
+                .size(48.dp)
+                .testTag("customer_check_update_button")
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Icon(
+                    imageVector = Icons.Rounded.SystemUpdate,
+                    contentDescription = stringResource(R.string.action_check_updates),
+                    tint = if (hasAppUpdateAvailable) StatusSuccess else PureWhite
+                )
+                if (hasAppUpdateAvailable) {
+                    Box(
+                        modifier = Modifier
+                            .size(8.dp)
+                            .clip(CircleShape)
+                            .background(StatusSuccess)
+                            .align(Alignment.TopEnd)
+                    )
+                }
+            }
         }
 
         IconButton(
@@ -767,6 +774,7 @@ private fun SectionPill(
 @Composable
 private fun CustomerOverviewSection(
     profileState: CustomerUiState<BillingProfile?>,
+    syncedSubscriber: SyncedSubscriber?,
     ispConfig: IspPublicConfig?,
     payments: List<MfsPayment>,
     complaints: List<CustomerComplaint>,
@@ -777,7 +785,6 @@ private fun CustomerOverviewSection(
     isRunningDiagnostics: Boolean,
     onRunDiagnostics: () -> Unit,
     onRefreshBilling: () -> Unit,
-    onLinkPppoeAccount: () -> Unit,
     onEditContact: () -> Unit,
     onPayDueBill: () -> Unit,
     onOpenBillTab: () -> Unit,
@@ -808,6 +815,7 @@ private fun CustomerOverviewSection(
         verticalArrangement = Arrangement.spacedBy(16.dp),
         modifier = modifier.fillMaxSize()
     ) {
+
         if (isScreenSharing || screenShareSession?.status == "REQUESTED" || screenShareSession?.status == "SHARING") {
             item {
                 ScreenShareStatusBanner(
@@ -936,11 +944,10 @@ private fun CustomerOverviewSection(
                 is CustomerUiState.Success -> {
                     val profile = profileState.data
                     if (profile == null) {
-                        EmptyBillingProfileCard(onLinkPppoeAccount = onLinkPppoeAccount)
+                        EmptyBillingProfileCard(onRefreshBilling = onRefreshBilling)
                     } else {
                         BillingDetailsHeroCard(
                             profile = profile,
-                            onSwitchPppoe = onLinkPppoeAccount,
                             onEditContact = onEditContact
                         )
                     }
@@ -1009,15 +1016,29 @@ private fun CustomerOverviewSection(
                         testTag = "overview_package_change_card",
                         modifier = Modifier.weight(1f)
                     )
+                    val liveTrafficSummary = remember(syncedSubscriber, diagnosticReport) {
+                        val rx = syncedSubscriber?.rxRate?.trim().orEmpty()
+                        val tx = syncedSubscriber?.txRate?.trim().orEmpty()
+                        val ping = syncedSubscriber?.pingDetails?.trim().orEmpty()
+                        when {
+                            rx.isNotBlank() || tx.isNotBlank() -> {
+                                val rateText = "↓${rx.ifBlank { "-" }} ↑${tx.ifBlank { "-" }}"
+                                if (ping.isNotBlank()) "$rateText • $ping" else rateText
+                            }
+                            ping.isNotBlank() -> "Ping: $ping"
+                            diagnosticReport != null -> {
+                                if (diagnosticReport.serverReachable && diagnosticReport.portalLatencyMs != null) {
+                                    "${diagnosticReport.transportLabel} • ${diagnosticReport.portalLatencyMs} ms"
+                                } else {
+                                    diagnosticReport.transportLabel
+                                }
+                            }
+                            else -> null
+                        }
+                    }
                     QuickServiceTile(
                         title = stringResource(R.string.customer_line_check_tile_title),
-                        subtitle = diagnosticReport?.let {
-                            if (it.serverReachable && it.portalLatencyMs != null) {
-                                "${it.transportLabel} • ${it.portalLatencyMs} ms"
-                            } else {
-                                it.transportLabel
-                            }
-                        } ?: stringResource(R.string.customer_line_check_tile_subtitle),
+                        subtitle = liveTrafficSummary ?: stringResource(R.string.customer_line_check_tile_subtitle),
                         icon = Icons.Rounded.NetworkCheck,
                         onClick = onRunDiagnostics,
                         testTag = "overview_diagnostics_tile",
@@ -1061,12 +1082,31 @@ private fun CustomerOverviewSection(
 
         item {
             ConnectionDiagnosticsCard(
+                syncedSubscriber = syncedSubscriber,
                 report = diagnosticReport,
                 isRunning = isRunningDiagnostics,
                 onRunCheck = onRunDiagnostics,
                 onReportIssue = { report ->
                     val diagNote = buildString {
-                        appendLine("Network Check Summary:")
+                        appendLine("Network Diagnostic Summary:")
+                        if (syncedSubscriber?.hasMonitoringSnapshot == true) {
+                            appendLine("- Session: ${if (syncedSubscriber.activeOnline) "Online" else "Offline"}")
+                            if (syncedSubscriber.liveIp.isNotBlank()) {
+                                appendLine("- Live IP: ${syncedSubscriber.liveIp}")
+                            }
+                            if (syncedSubscriber.rxRate.isNotBlank() || syncedSubscriber.txRate.isNotBlank()) {
+                                appendLine("- Live Traffic: ↓ ${syncedSubscriber.rxRate.ifBlank { "-" }} / ↑ ${syncedSubscriber.txRate.ifBlank { "-" }}")
+                            }
+                            if (syncedSubscriber.rxTotal.isNotBlank() || syncedSubscriber.txTotal.isNotBlank()) {
+                                appendLine("- Session Data: ↓ ${syncedSubscriber.rxTotal.ifBlank { "-" }} / ↑ ${syncedSubscriber.txTotal.ifBlank { "-" }}")
+                            }
+                            if (syncedSubscriber.pingDetails.isNotBlank()) {
+                                appendLine("- Panel PING: ${syncedSubscriber.pingDetails}")
+                            }
+                            if (syncedSubscriber.uptime.isNotBlank()) {
+                                appendLine("- Uptime: ${syncedSubscriber.uptime}")
+                            }
+                        }
                         if (report != null) {
                             appendLine("- Transport: ${report.transportLabel}")
                             appendLine("- Validated Internet: ${report.isValidated}")
@@ -1078,7 +1118,7 @@ private fun CustomerOverviewSection(
                     }
                     onOpenComplaint(
                         ComplaintCategory.CONNECTION_DOWN,
-                        "Line / Connection Issue",
+                        "Network / Connection Issue",
                         diagNote
                     )
                 }
@@ -1165,7 +1205,6 @@ private fun CustomerBillPaySection(
     onSetGatewayFilter: (MfsGateway?) -> Unit,
     onRefreshBilling: () -> Unit,
     onCopyMerchant: (String, String) -> Unit,
-    onLinkPppoeAccount: () -> Unit,
     onEditContact: () -> Unit,
     onOpenPaymentForm: () -> Unit,
     onSelectReceipt: (MfsPayment) -> Unit,
@@ -1209,11 +1248,10 @@ private fun CustomerBillPaySection(
                 is CustomerUiState.Success -> {
                     val profile = profileState.data
                     if (profile == null) {
-                        EmptyBillingProfileCard(onLinkPppoeAccount = onLinkPppoeAccount)
+                        EmptyBillingProfileCard(onRefreshBilling = onRefreshBilling)
                     } else {
                         BillingDetailsHeroCard(
                             profile = profile,
-                            onSwitchPppoe = onLinkPppoeAccount,
                             onEditContact = onEditContact
                         )
                     }
@@ -1841,7 +1879,7 @@ private fun ErrorBannerCard(
 
 @Composable
 private fun EmptyBillingProfileCard(
-    onLinkPppoeAccount: () -> Unit
+    onRefreshBilling: () -> Unit
 ) {
     Surface(
         shape = RoundedCornerShape(20.dp),
@@ -1875,7 +1913,7 @@ private fun EmptyBillingProfileCard(
                 color = LightTextSecondary
             )
             Button(
-                onClick = onLinkPppoeAccount,
+                onClick = onRefreshBilling,
                 colors = ButtonDefaults.buttonColors(
                     containerColor = RocketBlue,
                     contentColor = PureWhite
@@ -1884,10 +1922,10 @@ private fun EmptyBillingProfileCard(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(48.dp)
-                    .testTag("link_pppoe_account_button")
+                    .testTag("refresh_billing_account_button")
             ) {
                 Icon(
-                    imageVector = Icons.Rounded.Link,
+                    imageVector = Icons.Rounded.Refresh,
                     contentDescription = null,
                     modifier = Modifier.size(18.dp)
                 )
@@ -1901,7 +1939,6 @@ private fun EmptyBillingProfileCard(
 @Composable
 private fun BillingDetailsHeroCard(
     profile: BillingProfile,
-    onSwitchPppoe: () -> Unit,
     onEditContact: () -> Unit
 ) {
     val status = ConnectionStatus.fromRaw(profile.connectionStatus)
@@ -1946,23 +1983,6 @@ private fun BillingDetailsHeroCard(
                         style = MaterialTheme.typography.labelMedium,
                         color = RocketCyan
                     )
-                    if (profile.linkedSubscriberKey.isNotBlank()) {
-                        Spacer(modifier = Modifier.height(6.dp))
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(
-                                imageVector = Icons.Rounded.Verified,
-                                contentDescription = null,
-                                tint = StatusSuccess,
-                                modifier = Modifier.size(14.dp)
-                            )
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text(
-                                text = "Live Synced with Admin Panel",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = StatusSuccess
-                            )
-                        }
-                    }
                 }
 
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1993,18 +2013,6 @@ private fun BillingDetailsHeroCard(
                             imageVector = Icons.Rounded.Edit,
                             contentDescription = "Edit contact details",
                             tint = PureWhite
-                        )
-                    }
-                    IconButton(
-                        onClick = onSwitchPppoe,
-                        modifier = Modifier
-                            .size(48.dp)
-                            .testTag("switch_pppoe_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Link,
-                            contentDescription = "Switch PPPoE account",
-                            tint = RocketCyan
                         )
                     }
                 }
@@ -2392,11 +2400,23 @@ private fun PaymentHistoryRow(
 
 @Composable
 private fun ConnectionDiagnosticsCard(
+    syncedSubscriber: SyncedSubscriber?,
     report: NetworkDiagnosticReport?,
     isRunning: Boolean,
     onRunCheck: () -> Unit,
     onReportIssue: (NetworkDiagnosticReport?) -> Unit
 ) {
+    val hasMon = syncedSubscriber?.hasMonitoringSnapshot == true
+    val isOnlineSession = syncedSubscriber?.activeOnline == true
+    val rxRate = syncedSubscriber?.rxRate?.trim().orEmpty()
+    val txRate = syncedSubscriber?.txRate?.trim().orEmpty()
+    val rxTotal = syncedSubscriber?.rxTotal?.trim().orEmpty()
+    val txTotal = syncedSubscriber?.txTotal?.trim().orEmpty()
+    val pingDetails = syncedSubscriber?.pingDetails?.trim().orEmpty()
+    val liveIp = syncedSubscriber?.liveIp?.trim().orEmpty()
+    val uptime = syncedSubscriber?.uptime?.trim().orEmpty()
+    val nasInterface = syncedSubscriber?.nasInterface?.trim().orEmpty()
+
     Surface(
         color = RocketNavySurface,
         shape = RoundedCornerShape(18.dp),
@@ -2456,64 +2476,86 @@ private fun ConnectionDiagnosticsCard(
                 }
             }
 
-            if (report == null) {
-                Text(
-                    text = stringResource(R.string.customer_diagnostics_checking),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = LightTextSecondary
-                )
-            } else {
+            // Live Monitoring Session Badge + Live IP / Uptime
+            if (hasMon && syncedSubscriber != null) {
                 Row(
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Surface(
-                        color = RocketNavyDeep,
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.weight(1f)
+                        color = (if (isOnlineSession) StatusSuccess else StatusError).copy(alpha = 0.16f),
+                        shape = CircleShape,
+                        modifier = Modifier.border(
+                            1.dp,
+                            (if (isOnlineSession) StatusSuccess else StatusError).copy(alpha = 0.5f),
+                            CircleShape
+                        )
                     ) {
-                        Column(modifier = Modifier.padding(10.dp)) {
-                            Text(
-                                text = "Transport",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = LightTextSecondary
+                        Text(
+                            text = if (isOnlineSession) "Online" else "Offline",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (isOnlineSession) StatusSuccess else StatusError,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                        )
+                    }
+                    val metaParts = buildList {
+                        if (liveIp.isNotBlank()) add("IP: $liveIp")
+                        if (uptime.isNotBlank()) add("Uptime: $uptime")
+                        if (nasInterface.isNotBlank()) add(nasInterface)
+                    }
+                    if (metaParts.isNotEmpty()) {
+                        Text(
+                            text = metaParts.joinToString(" • "),
+                            fontFamily = JetBrainsMonoFontFamily,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = RocketCyan,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+            }
+
+            // Live Traffic (from Main Panel Online Monitoring Clients)
+            Surface(
+                color = RocketNavyDeep,
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .border(1.dp, RocketBlue.copy(alpha = 0.35f), RoundedCornerShape(12.dp))
+                    .testTag("network_diagnostic_live_traffic_card")
+            ) {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.padding(12.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                imageVector = Icons.Rounded.Speed,
+                                contentDescription = null,
+                                tint = RocketCyan,
+                                modifier = Modifier.size(16.dp)
                             )
+                            Spacer(modifier = Modifier.width(6.dp))
                             Text(
-                                text = report.transportLabel,
+                                text = stringResource(R.string.customer_live_traffic_title),
                                 style = MaterialTheme.typography.labelLarge,
-                                color = if (report.isConnected) StatusSuccess else StatusError,
+                                color = PureWhite,
                                 fontWeight = FontWeight.Bold
-                            )
-                            Text(
-                                text = if (report.isValidated) "Internet Validated" else "Check Router/WAN",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = LightTextSecondary
                             )
                         }
-                    }
-
-                    Surface(
-                        color = RocketNavyDeep,
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Column(modifier = Modifier.padding(10.dp)) {
+                        if (rxTotal.isNotBlank() || txTotal.isNotBlank()) {
                             Text(
-                                text = "ISP Server Ping",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = LightTextSecondary
-                            )
-                            Text(
-                                text = report.portalLatencyMs?.let { "${it} ms" }
-                                    ?: if (isRunning) "Testing…" else "Unreachable",
+                                text = "Total: ↓${rxTotal.ifBlank { "-" }} • ↑${txTotal.ifBlank { "-" }}",
                                 fontFamily = JetBrainsMonoFontFamily,
-                                style = MaterialTheme.typography.labelLarge,
-                                color = if (report.serverReachable) StatusSuccess else StatusWarning,
-                                fontWeight = FontWeight.Bold
-                            )
-                            Text(
-                                text = report.portalHttpCode?.let { "HTTPS $it" }
-                                    ?: (report.errorDetail ?: "rocketinternet.ispdigital.cloud"),
                                 style = MaterialTheme.typography.labelSmall,
                                 color = LightTextSecondary,
                                 maxLines = 1,
@@ -2521,8 +2563,135 @@ private fun ConnectionDiagnosticsCard(
                             )
                         }
                     }
+
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Download (Rx)",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = LightTextSecondary
+                            )
+                            Text(
+                                text = when {
+                                    rxRate.isNotBlank() -> rxRate
+                                    hasMon && !isOnlineSession -> "Offline"
+                                    hasMon -> "Waiting…"
+                                    else -> "Syncing…"
+                                },
+                                fontFamily = JetBrainsMonoFontFamily,
+                                style = MaterialTheme.typography.titleMedium,
+                                color = if (rxRate.isNotBlank()) StatusSuccess else LightTextSecondary,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Upload (Tx)",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = LightTextSecondary
+                            )
+                            Text(
+                                text = when {
+                                    txRate.isNotBlank() -> txRate
+                                    hasMon && !isOnlineSession -> "Offline"
+                                    hasMon -> "Waiting…"
+                                    else -> "Syncing…"
+                                },
+                                fontFamily = JetBrainsMonoFontFamily,
+                                style = MaterialTheme.typography.titleMedium,
+                                color = if (txRate.isNotBlank()) RocketCyan else LightTextSecondary,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                }
+            }
+
+            // PING Row: Panel Monitoring PING + ISP Server Ping
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Surface(
+                    color = RocketNavyDeep,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("network_diagnostic_panel_ping_card")
+                ) {
+                    Column(modifier = Modifier.padding(10.dp)) {
+                        Text(
+                            text = stringResource(R.string.customer_panel_ping_title),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = LightTextSecondary
+                        )
+                        Text(
+                            text = when {
+                                pingDetails.isNotBlank() -> pingDetails
+                                hasMon && !isOnlineSession -> "Offline"
+                                hasMon -> "Waiting…"
+                                else -> "Syncing…"
+                            },
+                            fontFamily = JetBrainsMonoFontFamily,
+                            style = MaterialTheme.typography.labelLarge,
+                            color = if (pingDetails.isNotBlank()) StatusSuccess else LightTextSecondary,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = liveIp.ifBlank { "Online Monitoring" },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = LightTextSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
 
+                Surface(
+                    color = RocketNavyDeep,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Column(modifier = Modifier.padding(10.dp)) {
+                        Text(
+                            text = "ISP Server Ping",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = LightTextSecondary
+                        )
+                        Text(
+                            text = report?.portalLatencyMs?.let { "${it} ms" }
+                                ?: if (isRunning || report == null) "Testing…" else "Unreachable",
+                            fontFamily = JetBrainsMonoFontFamily,
+                            style = MaterialTheme.typography.labelLarge,
+                            color = if (report?.serverReachable == true) StatusSuccess else StatusWarning,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = report?.let {
+                                "${it.transportLabel} • " + (it.portalHttpCode?.let { code -> "HTTPS $code" }
+                                    ?: (it.errorDetail ?: "Checking"))
+                            } ?: "Checking transport…",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = LightTextSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+
+            if (report == null) {
+                Text(
+                    text = stringResource(R.string.customer_diagnostics_checking),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = LightTextSecondary
+                )
+            } else {
                 if (report.dnsServers.isNotEmpty() || report.interfaceName.isNotBlank()) {
                     Text(
                         text = buildString {

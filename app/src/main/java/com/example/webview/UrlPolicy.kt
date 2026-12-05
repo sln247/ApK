@@ -77,7 +77,18 @@ object UrlPolicy {
 
     fun isLoginPageUrl(url: String?): Boolean {
         if (url.isNullOrBlank()) return false
-        val path = runCatching { Uri.parse(url).path?.lowercase().orEmpty() }.getOrDefault("")
-        return path.contains("/account/login") || path.endsWith("/login")
+        return runCatching {
+            val uri = Uri.parse(url)
+            val path = uri.path?.lowercase().orEmpty().trimEnd('/')
+            val query = uri.query?.lowercase().orEmpty()
+            path.contains("/account/login") ||
+                path.contains("/account/logon") ||
+                path.contains("/auth/login") ||
+                path.endsWith("/login") ||
+                path.endsWith("/logon") ||
+                path.endsWith("/signin") ||
+                path.contains("/login/") ||
+                ((path.isEmpty() || path == "/account") && query.contains("returnurl="))
+        }.getOrDefault(false)
     }
 }

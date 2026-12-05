@@ -169,8 +169,8 @@ object MainPanelDomBridge {
           return /invoice|billing|billpay|payment|ledger|voucher|expense|ticket|complain|audit|mikrotik.*log|salary|staff|employee|notice|sms|recharge|collection|history|statement|summary|dashboard/.test(textLower);
         };
         var isActiveMonitoringSignal = function(textLower) {
-          if (/inactive|disconn|offline/.test(textLower) && !/active.*monitor|online/.test(textLower)) return false;
-          return /active\s*client|active[-_\/ ]?client|client[-_\/ ]?monitor|active[-_\/ ]?monitor|active[-_\/ ]?user|active[-_\/ ]?pppoe|online[-_\/ ]?client|online[-_\/ ]?user|live[-_\/ ]?client/.test(textLower);
+          if (/inactive|disconn|offline/.test(textLower) && !/active.*monitor|macresellermonitoring|online/.test(textLower)) return false;
+          return /macresellermonitoring|active\s*client|active[-_\/ ]?client|client[-_\/ ]?monitor|active[-_\/ ]?monitor|active[-_\/ ]?user|active[-_\/ ]?pppoe|online[-_\/ ]?client|online[-_\/ ]?user|live[-_\/ ]?client/.test(textLower);
         };
         var isNonListClientAction = function(textLower) {
           return /\/(?:inactive|suspended|disabled|expired|pending|create|add|edit|delete|remove|renew|recharge)\b|\b(?:create\s*client|add\s*client|new\s*client|expired\s*client|inactive\s*client|suspend(?:ed)?\s*client)\b/.test(textLower);
@@ -249,8 +249,24 @@ object MainPanelDomBridge {
             }
             if (headers.length < 2) continue;
 
+            var scoreStatusCol = function(c) {
+              if (!c) return -1;
+              if (c === 'm. status' || c === 'm.status' || c === 'm status' || c.includes('mikrotik status')) return 100;
+              if (c === 'state' || c === 'm. state' || c === 'm.state') return 85;
+              if (c.includes('status') && !c.includes('conn') && !c.includes('online')) return 70;
+              if (c.includes('status') || c.includes('state')) return 50;
+              return -1;
+            };
+            var scoreExpiryCol = function(c) {
+              if (!c) return -1;
+              if (c === 'r.days' || c === 'r. days' || c === 'r days' || c === 'rdays' || c.includes('rem. days') || c.includes('remaining day')) return 100;
+              if (c.includes('r.day') || c.includes('r day')) return 95;
+              if (c.includes('expir') || c.includes('valid') || c.includes('bill date') || c.includes('due date')) return 70;
+              return -1;
+            };
+
             var idxId = -1, bestIdScore = -1, idxName = -1, idxPhone = -1, idxPkg = -1;
-            var idxFee = -1, idxDue = -1, idxStatus = -1, idxPass = -1, idxExpiry = -1;
+            var idxFee = -1, idxDue = -1, idxStatus = -1, bestStatusScore = -1, idxPass = -1, idxExpiry = -1, bestExpiryScore = -1;
             var idxZone = -1, idxBox = -1, idxConnType = -1, idxIp = -1, idxMac = -1;
             for (var i = 0; i < headers.length; i++) {
               var col = headers[i];
@@ -272,8 +288,16 @@ object MainPanelDomBridge {
               if (idxPkg < 0 && (hCol.includes('package') || hCol.includes('plan') || hCol.includes('bandwidth') || hCol.includes('profile'))) idxPkg = j;
               if (idxFee < 0 && (hCol.includes('monthly') || hCol.includes('m.bill') || hCol === 'bill' || hCol.includes('fee') || hCol.includes('amount') || hCol.includes('rate') || hCol.includes('tariff'))) idxFee = j;
               if (idxDue < 0 && (hCol.includes('due') || hCol.includes('balance') || hCol.includes('arrear'))) idxDue = j;
-              if (idxExpiry < 0 && (hCol.includes('expir') || hCol.includes('valid') || hCol.includes('bill date') || hCol.includes('due date'))) idxExpiry = j;
-              if (idxStatus < 0 && (hCol.includes('status') || hCol === 'state')) idxStatus = j;
+              var eScore = scoreExpiryCol(hCol);
+              if (eScore > bestExpiryScore) {
+                bestExpiryScore = eScore;
+                idxExpiry = j;
+              }
+              var sScore = scoreStatusCol(hCol);
+              if (sScore > bestStatusScore) {
+                bestStatusScore = sScore;
+                idxStatus = j;
+              }
               if (idxZone < 0 && (hCol.includes('zone') && !hCol.includes('sub'))) idxZone = j;
               if (idxBox < 0 && (hCol.includes('sub zone') || hCol.includes('subzone') || hCol.includes('box') || hCol.includes('tj') || hCol.includes('olt'))) idxBox = j;
               if (idxConnType < 0 && (hCol.includes('conn') || hCol.includes('service type') || hCol === 'type')) idxConnType = j;
@@ -337,31 +361,88 @@ object MainPanelDomBridge {
               var fee = idxFee >= 0 && cells[idxFee] ? parseNum(cells[idxFee].innerText || cells[idxFee].textContent) : 0;
               var due = idxDue >= 0 && cells[idxDue] ? parseNum(cells[idxDue].innerText || cells[idxDue].textContent) : 0;
               var expText = idxExpiry >= 0 && cells[idxExpiry] ? clean(cells[idxExpiry].innerText || cells[idxExpiry].textContent) : '';
-              var billingCycle = (expText && expText.length >= 3 && !/^[-n\/a]+$/i.test(expText)) ? ('Exp: ' + expText.slice(0, 32)) : '';
+              var billingCycle = '';
+              var expiredByDaysOrLabel = false;
+              if (expText && !/^[-n\/a]+$/i.test(expText)) {
+                if (/expire/i.test(expText)) {
+                  expiredByDaysOrLabel = true;
+                  billingCycle = expText.length <= 40 ? expText : 'Expired';
+                } else if (/\d{4}[-/]\d{1,2}[-/]\d{1,2}|\d{1,2}[-/]\d{1,2}[-/]\d{4}|\d{1,2}[-\s][A-Za-z]{3}[-\s]\d{4}/.test(expText)) {
+                  billingCycle = ('Exp: ' + expText).slice(0, 40);
+                } else {
+                  var rDaysMatch = expText.match(/^(-?\d+)\s*(?:days?|d)?$/i) || expText.match(/(-?\d+)\s*(?:days?|d)\b/i);
+                  if (rDaysMatch) {
+                    var remDays = parseInt(rDaysMatch[1], 10);
+                    var nowD = new Date();
+                    var expD = new Date(nowD.getFullYear(), nowD.getMonth(), nowD.getDate() + remDays);
+                    var p2 = function(n) { return n < 10 ? ('0' + n) : ('' + n); };
+                    var dateIso = expD.getFullYear() + '-' + p2(expD.getMonth() + 1) + '-' + p2(expD.getDate());
+                    if (remDays < 0) {
+                      expiredByDaysOrLabel = true;
+                      billingCycle = ('Expired (' + Math.abs(remDays) + 'd) • Exp: ' + dateIso).slice(0, 40);
+                    } else if (remDays === 0) {
+                      billingCycle = ('Today (0 Days) • Exp: ' + dateIso).slice(0, 40);
+                    } else {
+                      billingCycle = (remDays + ' Days • Exp: ' + dateIso).slice(0, 40);
+                    }
+                  } else if (expText.length >= 2) {
+                    billingCycle = ('Exp: ' + expText).slice(0, 40);
+                  }
+                }
+              }
+
               var statusCell = idxStatus >= 0 ? cells[idxStatus] : null;
-              var statusRawText = statusCell ? clean(statusCell.innerText || statusCell.textContent) : '';
-              if (!statusRawText && statusCell) {
-                var badgeEl = statusCell.querySelector('[title],[data-original-title],[aria-label],[data-status]');
-                if (badgeEl) {
-                  statusRawText = clean(
-                    badgeEl.getAttribute('data-status') ||
-                    badgeEl.getAttribute('title') ||
-                    badgeEl.getAttribute('data-original-title') ||
-                    badgeEl.getAttribute('aria-label') ||
-                    ''
-                  );
+              var statusRawText = '';
+              if (statusCell) {
+                var toggleChk = statusCell.querySelector('input[type="checkbox"], [role="switch"]');
+                var toggleOffEl = statusCell.querySelector('.toggle.off, .bootstrap-switch-off, .switch.off, .btn-off, [aria-checked="false"], [aria-pressed="false"], .fa-toggle-off');
+                var toggleOnEl = statusCell.querySelector('.toggle:not(.off), .bootstrap-switch-on, .switch.on, [aria-checked="true"], [aria-pressed="true"], .fa-toggle-on');
+                var knobEl = statusCell.querySelector('.switchery small, .switch-handle, .slider, .knob, .toggle-handle');
+                if (toggleOffEl) {
+                  statusRawText = 'Suspended';
+                } else if (toggleChk) {
+                  statusRawText = toggleChk.checked ? 'Active' : 'Suspended';
+                } else if (knobEl) {
+                  var knobStyle = (knobEl.getAttribute('style') || '').toLowerCase();
+                  if (/left\s*:\s*0(?:px|%|em|rem)?(?:\s|;|$)|translatex\(\s*0(?:px)?\s*\)|translate3d\(\s*0(?:px)?/i.test(knobStyle)) {
+                    statusRawText = 'Suspended';
+                  } else if (doc === document && knobEl.parentElement) {
+                    var kRect = knobEl.getBoundingClientRect();
+                    var pRect = knobEl.parentElement.getBoundingClientRect();
+                    if (kRect.width > 0 && pRect.width > kRect.width + 4) {
+                      var relCenter = (kRect.left + kRect.width / 2) - pRect.left;
+                      statusRawText = relCenter <= (pRect.width / 2) ? 'Suspended' : 'Active';
+                    }
+                  }
+                } else if (toggleOnEl) {
+                  statusRawText = 'Active';
+                }
+                if (!statusRawText) {
+                  statusRawText = clean(statusCell.innerText || statusCell.textContent);
+                }
+                if (!statusRawText) {
+                  var badgeEl = statusCell.querySelector('[title],[data-original-title],[aria-label],[data-status]');
+                  if (badgeEl) {
+                    statusRawText = clean(
+                      badgeEl.getAttribute('data-status') ||
+                      badgeEl.getAttribute('title') ||
+                      badgeEl.getAttribute('data-original-title') ||
+                      badgeEl.getAttribute('aria-label') ||
+                      ''
+                    );
+                  }
                 }
                 if (!statusRawText) {
                   var statusHtmlLower = (statusCell.innerHTML || '').toLowerCase();
-                  if (/inactive|suspend|disable|badge-danger|label-danger|text-danger|btn-danger|fa-times|fa-ban/.test(statusHtmlLower)) {
-                    statusRawText = 'Inactive';
-                  } else if (/badge-success|label-success|text-success|fa-check/.test(statusHtmlLower)) {
+                  if (/suspend|disable|inactive|toggle-off|switch-off|fa-toggle-off|badge-danger|label-danger|text-danger|btn-danger|fa-times|fa-ban/.test(statusHtmlLower)) {
+                    statusRawText = 'Suspended';
+                  } else if (/toggle-on|switch-on|fa-toggle-on|badge-success|label-success|text-success|fa-check/.test(statusHtmlLower)) {
                     statusRawText = 'Active';
                   }
                 }
               }
               var statusRaw = statusRawText.toUpperCase();
-              var isExpiredRow = statusRaw.includes('EXPIRE');
+              var isExpiredRow = expiredByDaysOrLabel || statusRaw.includes('EXPIRE');
               var isInactiveRow = statusRaw.includes('INACTIVE') || statusRaw.includes('DISABLE') || statusRaw.includes('SUSPEND') || statusRaw.includes('LOCK') || statusRaw === 'OFF';
               var status = 'ACTIVE';
               if (isInactiveRow) {
@@ -433,17 +514,28 @@ object MainPanelDomBridge {
         var extractActiveMonitoringFromDoc = function(doc) {
           var entries = [];
           var tables = doc.querySelectorAll('table');
+          var scoreMonStatus = function(c) {
+            if (!c) return -1;
+            if (c === 'status' || c === 'conn status' || c === 'conn. status' || c === 'online status' || c === 'monitoring status' || c === 'link status' || c.includes('conn status') || c.includes('online status')) return 100;
+            if (c === 'connection' || c === 'online' || c === 'connect' || c.includes('connection status')) return 85;
+            if (c === 'state' || c === 'm. status' || c === 'm.status' || c.includes('status')) return 50;
+            return -1;
+          };
           for (var t = 0; t < tables.length; t++) {
             var table = tables[t];
+            if (table.parentElement && table.parentElement.closest && table.parentElement.closest('table')) continue;
+            if (table.closest && table.closest('.dataTables_scrollHead')) continue;
             var headerCells = table.querySelectorAll('thead th, tr:first-child th');
             var headers = [];
             for (var h = 0; h < headerCells.length; h++) {
-              headers.push(clean(headerCells[h].innerText || headerCells[h].textContent).toLowerCase());
+              var th = headerCells[h];
+              if (th.closest && th.closest('table') !== table) continue;
+              headers.push(clean(th.innerText || th.textContent).toLowerCase());
             }
             if (headers.length < 2) continue;
 
-            var idxId = -1, bestIdScore = -1, idxName = -1, idxPkg = -1;
-            var idxIp = -1, idxUptime = -1, idxCaller = -1, idxRx = -1, idxTx = -1, idxRxTotal = -1, idxTxTotal = -1, idxNas = -1;
+            var idxId = -1, bestIdScore = -1, idxName = -1, idxPkg = -1, idxStatus = -1, bestMonStatusScore = -1;
+            var idxIp = -1, idxUptime = -1, idxCaller = -1, idxRx = -1, idxTx = -1, idxTraffic = -1, idxRxTotal = -1, idxTxTotal = -1, idxNas = -1, idxPing = -1, idxAction = -1;
             for (var i = 0; i < headers.length; i++) {
               var sScore = scoreIdHeader(headers[i]);
               if (sScore > bestIdScore) {
@@ -456,6 +548,11 @@ object MainPanelDomBridge {
               if (j === idxId || isSerialHeader(col)) continue;
               if (idxName < 0 && (col.includes('name') || col === 'client' || col === 'customer')) idxName = j;
               if (idxPkg < 0 && (col.includes('package') || col.includes('profile') || col.includes('plan'))) idxPkg = j;
+              var mScore = scoreMonStatus(col);
+              if (mScore > bestMonStatusScore) {
+                bestMonStatusScore = mScore;
+                idxStatus = j;
+              }
               if (idxIp < 0 && (col.includes('ip') || col.includes('address') || col.includes('remote'))) idxIp = j;
               if (idxUptime < 0 && (col.includes('uptime') || col.includes('duration') || col.includes('connected') || col.includes('session time'))) idxUptime = j;
               if (idxCaller < 0 && (col.includes('caller') || col.includes('mac'))) idxCaller = j;
@@ -463,9 +560,42 @@ object MainPanelDomBridge {
               if (idxTxTotal < 0 && (col.includes('total tx') || col.includes('tx byte') || col.includes('upload mb') || col.includes('upload gb') || col.includes('used tx'))) idxTxTotal = j;
               if (idxRx < 0 && (col.includes('rx') || col.includes('download') || col.includes('down speed'))) idxRx = j;
               if (idxTx < 0 && (col.includes('tx') || col.includes('upload') || col.includes('up speed'))) idxTx = j;
+              if (idxTraffic < 0 && (col.includes('traffic') || col.includes('bandwidth') || col.includes('throughput') || col === 'speed')) idxTraffic = j;
+              if (idxPing < 0 && (col.includes('ping') || col.includes('latency') || col.includes('rtt'))) idxPing = j;
               if (idxNas < 0 && (col.includes('nas') || col.includes('interface') || col.includes('router') || col.includes('mikrotik'))) idxNas = j;
+              if (idxAction < 0 && (col === 'action' || col === 'actions' || col.includes('action'))) idxAction = j;
             }
             if (idxId < 0) continue;
+
+            var unsafeActionRe = /reconnect|refresh|sync|reset|disconnect|kick|kill|delete|remove|edit|disable|suspend|toggle|restart|reboot|lock|logout|update/i;
+            var pingActionRe = /ping|fa-sitemap|sitemap|network-wired|project-diagram/i;
+            var trafficActionRe = /live\s*traffic|traffic|bar-chart|fa-bar-chart|chart-bar|analytics|bandwidth/i;
+            var resolveSafeRowActionUrl = function(el, fallbackBase) {
+              if (!el) return '';
+              var rawAttrs = [
+                el.getAttribute('data-url') || '',
+                el.getAttribute('data-href') || '',
+                el.getAttribute('data-action') || '',
+                el.getAttribute('href') || ''
+              ];
+              var onclickAttr = el.getAttribute('onclick') || '';
+              if (onclickAttr) {
+                var urlInOnclick = onclickAttr.match(/['"](\/[^'"]+|https:\/\/[^'"]+)['"]/i);
+                if (urlInOnclick && urlInOnclick[1]) rawAttrs.push(urlInOnclick[1]);
+              }
+              for (var a = 0; a < rawAttrs.length; a++) {
+                var candidate = (rawAttrs[a] || '').trim();
+                if (!candidate || candidate === '#' || candidate.toLowerCase().indexOf('javascript:') === 0) continue;
+                if (unsafeActionRe.test(candidate)) continue;
+                try {
+                  var resolved = new URL(candidate, fallbackBase || window.location.href);
+                  if (resolved.origin === window.location.origin) {
+                    return resolved.href;
+                  }
+                } catch (_) {}
+              }
+              return '';
+            };
 
             var bodyRows = getAllTableRows(doc, table);
             for (var r = 0; r < bodyRows.length; r++) {
@@ -478,14 +608,83 @@ object MainPanelDomBridge {
               var rawIdTxt = cells[idxId] ? (cells[idxId].innerText || cells[idxId].textContent || '') : '';
               var custName = idxName >= 0 && cells[idxName] ? clean(cells[idxName].innerText || cells[idxName].textContent) : '';
               var pkg = idxPkg >= 0 && cells[idxPkg] ? clean(cells[idxPkg].innerText || cells[idxPkg].textContent) : '';
+              var monStatusCell = idxStatus >= 0 ? cells[idxStatus] : null;
+              var monStatusTxt = monStatusCell ? clean(monStatusCell.innerText || monStatusCell.textContent) : '';
+              var monStatusHtml = monStatusCell ? (monStatusCell.innerHTML || '').toLowerCase() : '';
+              var monStatusAttr = '';
+              if (monStatusCell) {
+                var stBadge = monStatusCell.querySelector('[title],[data-original-title],[aria-label],[data-status]');
+                if (stBadge) {
+                  monStatusAttr = clean(
+                    stBadge.getAttribute('data-status') ||
+                    stBadge.getAttribute('title') ||
+                    stBadge.getAttribute('data-original-title') ||
+                    stBadge.getAttribute('aria-label') ||
+                    ''
+                  );
+                }
+              }
+              var monStatusCombined = clean(monStatusTxt + ' ' + monStatusAttr + ' ' + monStatusHtml).toLowerCase();
               var liveIp = idxIp >= 0 && cells[idxIp] ? (extractIpFromText(cells[idxIp].innerText || cells[idxIp].textContent) || clean(cells[idxIp].innerText || cells[idxIp].textContent)) : extractIpFromText(rawIdTxt);
               var uptime = idxUptime >= 0 && cells[idxUptime] ? clean(cells[idxUptime].innerText || cells[idxUptime].textContent) : '';
               var caller = idxCaller >= 0 && cells[idxCaller] ? clean(cells[idxCaller].innerText || cells[idxCaller].textContent) : '';
               var rxRate = idxRx >= 0 && cells[idxRx] ? clean(cells[idxRx].innerText || cells[idxRx].textContent) : '';
               var txRate = idxTx >= 0 && cells[idxTx] ? clean(cells[idxTx].innerText || cells[idxTx].textContent) : '';
+              var combinedTraffic = idxTraffic >= 0 && cells[idxTraffic] ? clean(cells[idxTraffic].innerText || cells[idxTraffic].textContent) : '';
+              if (combinedTraffic && (!rxRate || !txRate)) {
+                var splitTraffic = combinedTraffic.split(/\s*[\/|]\s*|\n+/);
+                if (splitTraffic.length >= 2) {
+                  if (!rxRate) rxRate = clean(splitTraffic[0].replace(/^(?:rx|down(?:load)?|↓)\s*:?\s*/i, ''));
+                  if (!txRate) txRate = clean(splitTraffic[1].replace(/^(?:tx|up(?:load)?|↑)\s*:?\s*/i, ''));
+                } else if (!rxRate) {
+                  rxRate = combinedTraffic;
+                }
+              }
+              var pingDetails = idxPing >= 0 && cells[idxPing] ? clean(cells[idxPing].innerText || cells[idxPing].textContent) : '';
+              var isConnected = false;
+              if (idxStatus >= 0) {
+                if (/not\s*connect|dis[\s-]*connect|offline|inactive|suspend|disable|expire|badge-danger|label-danger|text-danger|btn-danger|badge-warning|text-red|fa-times|fa-close|fa-ban|toggle-off|switch-off|\b(?:down|off|false|no)\b/.test(monStatusCombined)) {
+                  isConnected = false;
+                  if (!monStatusTxt) monStatusTxt = 'Disconnected';
+                } else if (/\b(?:connected|online|active|up|running|true|yes)\b|badge-success|label-success|text-success|btn-success|fa-check|fa-plug|fa-wifi|toggle-on|switch-on/.test(monStatusCombined)) {
+                  isConnected = true;
+                  if (!monStatusTxt) monStatusTxt = 'Connected';
+                } else {
+                  isConnected = false;
+                }
+              } else {
+                isConnected = !!(liveIp || uptime || rxRate || txRate);
+              }
               var rxTotal = idxRxTotal >= 0 && cells[idxRxTotal] ? clean(cells[idxRxTotal].innerText || cells[idxRxTotal].textContent) : '';
               var txTotal = idxTxTotal >= 0 && cells[idxTxTotal] ? clean(cells[idxTxTotal].innerText || cells[idxTxTotal].textContent) : '';
               var nas = idxNas >= 0 && cells[idxNas] ? clean(cells[idxNas].innerText || cells[idxNas].textContent) : '';
+
+              var rowPingUrl = '';
+              var rowTrafficUrl = '';
+              var actionContainer = (idxAction >= 0 && cells[idxAction]) ? cells[idxAction] : row;
+              var actionTriggers = actionContainer.querySelectorAll('a, button, [onclick], [data-url], [data-href]');
+              for (var ai = 0; ai < actionTriggers.length; ai++) {
+                var actEl = actionTriggers[ai];
+                var actMeta = [
+                  actEl.getAttribute('title') || '',
+                  actEl.getAttribute('data-original-title') || '',
+                  actEl.getAttribute('aria-label') || '',
+                  actEl.getAttribute('class') || '',
+                  actEl.getAttribute('href') || '',
+                  actEl.getAttribute('data-url') || '',
+                  actEl.getAttribute('onclick') || '',
+                  actEl.innerHTML || ''
+                ].join(' ').toLowerCase();
+                if (unsafeActionRe.test(actMeta)) continue;
+                var safeEndpoint = resolveSafeRowActionUrl(actEl, (doc.URL || window.location.href));
+                if (!safeEndpoint) continue;
+                if (!rowPingUrl && pingActionRe.test(actMeta)) {
+                  rowPingUrl = safeEndpoint;
+                } else if (!rowTrafficUrl && trafficActionRe.test(actMeta)) {
+                  rowTrafficUrl = safeEndpoint;
+                }
+              }
+
               entries.push({
                 subscriberId: subId.slice(0, 40),
                 customerName: custName.slice(0, 80),
@@ -497,7 +696,12 @@ object MainPanelDomBridge {
                 txRate: txRate.slice(0, 32),
                 rxTotal: rxTotal.slice(0, 32),
                 txTotal: txTotal.slice(0, 32),
-                nasInterface: nas.slice(0, 60)
+                nasInterface: nas.slice(0, 60),
+                isConnected: isConnected,
+                monitoringStatus: (monStatusTxt || (isConnected ? 'Connected' : 'Disconnected')).slice(0, 32),
+                pingDetails: pingDetails.slice(0, 120),
+                _pingUrl: rowPingUrl,
+                _trafficUrl: rowTrafficUrl
               });
               if (entries.length >= 600) break;
             }
@@ -656,7 +860,7 @@ object MainPanelDomBridge {
                   discoveredUrls.push(window.location.href);
                 }
 
-                if ($discoverFlag || $refetchFlag) {
+                if ($discoverFlag || $refetchFlag || $quotedPreferredMonitorUrl) {
                   var seen = {};
                   seen[window.location.href] = true;
                   var pushCandidateIfValid = function(rawTarget, bucket, requireClientList) {
@@ -673,36 +877,39 @@ object MainPanelDomBridge {
                     } catch (_) {}
                   };
 
-                  var prefClient = $quotedPreferredClientUrl;
-                  if (prefClient) pushCandidateIfValid(prefClient, clientListCandidateUrls, true);
-                  pushCandidateIfValid('/MACResellerClient/Index', clientListCandidateUrls, true);
-
                   var prefMon = $quotedPreferredMonitorUrl;
                   if (prefMon) pushCandidateIfValid(prefMon, activeMonitorCandidateUrls, false);
 
-                  var links = document.querySelectorAll('a[href]');
-                  for (var i = 0; i < links.length; i++) {
-                    var rawHref = links[i].getAttribute('href') || '';
-                    if (!rawHref || rawHref.startsWith('#') || rawHref.startsWith('javascript:')) continue;
-                    try {
-                      var u = new URL(rawHref, window.location.href);
-                      if (u.origin !== window.location.origin) continue;
-                      if (seen[u.href]) continue;
-                      var linkText = clean(links[i].innerText || links[i].textContent || '');
-                      var uPath = u.pathname.toLowerCase();
-                      var full = (uPath + ' ' + u.search + ' ' + linkText).toLowerCase();
-                      if (/logout|logoff|signout|delete|remove|print|pdf|export|download|add|create|edit/.test(full)) continue;
-                      if (isActiveMonitoringSignal(full)) {
-                        seen[u.href] = true;
-                        activeMonitorCandidateUrls.push(u.href);
-                      } else if (isStrictClientPath(uPath) && (isAuthoritativeClientListPath(uPath) || isClientListSignal(full))) {
-                        seen[u.href] = true;
-                        clientListCandidateUrls.push(u.href);
-                      } else if (/billpayment|bkash|nagad|rocket|wallet|merchant|setting/.test(full)) {
-                        seen[u.href] = true;
-                        walletCandidateUrls.push(u.href);
-                      }
-                    } catch (_) {}
+                  if ($discoverFlag || $refetchFlag) {
+                    var prefClient = $quotedPreferredClientUrl;
+                    if (prefClient) pushCandidateIfValid(prefClient, clientListCandidateUrls, true);
+                    pushCandidateIfValid('/MACResellerClient/Index', clientListCandidateUrls, true);
+                    pushCandidateIfValid('/MACResellerMonitoring/Index', activeMonitorCandidateUrls, false);
+
+                    var links = document.querySelectorAll('a[href]');
+                    for (var i = 0; i < links.length; i++) {
+                      var rawHref = links[i].getAttribute('href') || '';
+                      if (!rawHref || rawHref.startsWith('#') || rawHref.startsWith('javascript:')) continue;
+                      try {
+                        var u = new URL(rawHref, window.location.href);
+                        if (u.origin !== window.location.origin) continue;
+                        if (seen[u.href]) continue;
+                        var linkText = clean(links[i].innerText || links[i].textContent || '');
+                        var uPath = u.pathname.toLowerCase();
+                        var full = (uPath + ' ' + u.search + ' ' + linkText).toLowerCase();
+                        if (/logout|logoff|signout|delete|remove|print|pdf|export|download|add|create|edit/.test(full)) continue;
+                        if (isActiveMonitoringSignal(full)) {
+                          seen[u.href] = true;
+                          activeMonitorCandidateUrls.push(u.href);
+                        } else if (isStrictClientPath(uPath) && (isAuthoritativeClientListPath(uPath) || isClientListSignal(full))) {
+                          seen[u.href] = true;
+                          clientListCandidateUrls.push(u.href);
+                        } else if (/billpayment|bkash|nagad|rocket|wallet|merchant|setting/.test(full)) {
+                          seen[u.href] = true;
+                          walletCandidateUrls.push(u.href);
+                        }
+                      } catch (_) {}
+                    }
                   }
                 }
 
@@ -717,7 +924,7 @@ object MainPanelDomBridge {
                   walletCandidateUrls.slice(0, 2)
                 );
 
-                var emitSnapshot = function() {
+                var emitSnapshot = function(isFinal) {
                   var outRows = [];
                   for (var k in clientListMap) {
                     if (Object.prototype.hasOwnProperty.call(clientListMap, k)) {
@@ -727,10 +934,27 @@ object MainPanelDomBridge {
                   var outMonitoring = [];
                   for (var mk in monitoringMap) {
                     if (Object.prototype.hasOwnProperty.call(monitoringMap, mk)) {
-                      outMonitoring.push(monitoringMap[mk]);
+                      var mEntry = monitoringMap[mk];
+                      outMonitoring.push({
+                        subscriberId: mEntry.subscriberId || '',
+                        customerName: mEntry.customerName || '',
+                        packageName: mEntry.packageName || '',
+                        liveIp: mEntry.liveIp || '',
+                        uptime: mEntry.uptime || '',
+                        callerIdMac: mEntry.callerIdMac || '',
+                        rxRate: mEntry.rxRate || '',
+                        txRate: mEntry.txRate || '',
+                        rxTotal: mEntry.rxTotal || '',
+                        txTotal: mEntry.txTotal || '',
+                        nasInterface: mEntry.nasInterface || '',
+                        isConnected: !!mEntry.isConnected,
+                        monitoringStatus: mEntry.monitoringStatus || '',
+                        pingDetails: mEntry.pingDetails || ''
+                      });
                     }
                   }
                   var payload = JSON.stringify({
+                    isPartial: !isFinal,
                     ispName: wallets.ispName || '',
                     bkashNumber: wallets.bkash || '',
                     nagadNumber: wallets.nagad || '',
@@ -851,21 +1075,26 @@ object MainPanelDomBridge {
                     } catch (_) {}
                   }
 
+                  if (Object.keys(clientListMap).length > 0 || Object.keys(monitoringMap).length > 0) {
+                    emitSnapshot(false);
+                  }
+
                   // 4. Inspect Wallet / Merchant pages ONLY for ISP wallet numbers
+                  var extraDiscovered = false;
                   for (var wi = 0; wi < walletCandidateUrls.length && wi < 3; wi++) {
                     try {
                       var wRes = await fetchDoc(walletCandidateUrls[wi]);
                       if (!wRes || !wRes.doc) continue;
                       var w = extractWalletsFromDoc(wRes.doc);
-                      if (!wallets.bkash && w.bkash) wallets.bkash = w.bkash;
-                      if (!wallets.nagad && w.nagad) wallets.nagad = w.nagad;
-                      if (!wallets.rocket && w.rocket) wallets.rocket = w.rocket;
-                      if (!wallets.ispName && w.ispName) wallets.ispName = w.ispName;
+                      if (!wallets.bkash && w.bkash) { wallets.bkash = w.bkash; extraDiscovered = true; }
+                      if (!wallets.nagad && w.nagad) { wallets.nagad = w.nagad; extraDiscovered = true; }
+                      if (!wallets.rocket && w.rocket) { wallets.rocket = w.rocket; extraDiscovered = true; }
+                      if (!wallets.ispName && w.ispName) { wallets.ispName = w.ispName; extraDiscovered = true; }
                     } catch (_) {}
                   }
 
-                  // 5. Try detail password lookup up to 12 clients
-                  for (var d = 0; d < detailQueue.length; d++) {
+                  // 5. Try detail password lookup up to 6 clients quickly
+                  for (var d = 0; d < detailQueue.length && d < 6; d++) {
                     var item = detailQueue[d];
                     var key = (item.subscriberId || '').trim().toLowerCase();
                     if (!key || !clientListMap[key] || clientListMap[key].pppoePassword) continue;
@@ -878,27 +1107,130 @@ object MainPanelDomBridge {
                       var foundPass = validPass(pEl ? pEl.value : '');
                       if (foundPass) {
                         clientListMap[key].pppoePassword = foundPass;
+                        extraDiscovered = true;
                       }
                     } catch (_) {}
                   }
 
-                  emitSnapshot();
+                  var parseTelemetryResponse = async function(targetUrl) {
+                    if (!targetUrl || /reconnect|refresh|reset|disconnect|kick|kill|delete|remove|edit|disable|suspend|logout/i.test(targetUrl)) {
+                      return null;
+                    }
+                    try {
+                      var ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+                      var timer = ctrl ? setTimeout(function() { ctrl.abort(); }, 3500) : null;
+                      var resp = await fetch(targetUrl, {
+                        credentials: 'same-origin',
+                        cache: 'no-store',
+                        headers: { 'X-Requested-With': 'XMLHttpRequest' },
+                        signal: ctrl ? ctrl.signal : undefined
+                      });
+                      if (timer) clearTimeout(timer);
+                      if (!resp.ok) return null;
+                      var rawBody = await resp.text();
+                      var trimmed = (rawBody || '').trim();
+                      if (!trimmed) return null;
+                      var ctype = (resp.headers.get('content-type') || '').toLowerCase();
+                      if (ctype.includes('json') || trimmed.startsWith('{') || trimmed.startsWith('[')) {
+                        try {
+                          var j = JSON.parse(trimmed);
+                          var item = Array.isArray(j) ? (j[0] || {}) : (j.data && !Array.isArray(j.data) ? j.data : j);
+                          var rx = clean(item.rxRate || item.rx || item.rxSpeed || item.download || item.downloadSpeed || item.rx_rate || '');
+                          var tx = clean(item.txRate || item.tx || item.txSpeed || item.upload || item.uploadSpeed || item.tx_rate || '');
+                          var rxTot = clean(item.rxTotal || item.downloadTotal || item.rx_total || '');
+                          var txTot = clean(item.txTotal || item.uploadTotal || item.tx_total || '');
+                          var avgPing = clean(item.avgRtt || item.avg || item.rtt || item.latency || item.time || item.ping || '');
+                          var loss = clean(item.packetLoss || item.loss || '');
+                          var pingStr = clean(item.pingDetails || item.pingSummary || '');
+                          if (!pingStr && (avgPing || loss)) {
+                            pingStr = [avgPing ? (avgPing.includes('ms') ? avgPing : avgPing + ' ms') : '', loss ? ('Loss ' + loss) : ''].filter(Boolean).join(' • ');
+                          }
+                          if (!pingStr && item.message && /ms|ping|rtt|timeout|loss|alive|reply/i.test(String(item.message))) {
+                            pingStr = clean(String(item.message));
+                          }
+                          return { rxRate: rx, txRate: tx, rxTotal: rxTot, txTotal: txTot, pingDetails: pingStr };
+                        } catch (_) {}
+                      }
+                      var pDoc = new DOMParser().parseFromString(trimmed, 'text/html');
+                      var txt = clean(pDoc.body ? (pDoc.body.innerText || pDoc.body.textContent) : trimmed);
+                      var pingOut = '';
+                      var rttM = txt.match(/(?:avg(?:\s*rtt)?|time|rtt|latency)\s*[:=]?\s*(\d+(?:\.\d+)?\s*ms)/i)
+                        || txt.match(/(\d+(?:\.\d+)?\s*\/\s*\d+(?:\.\d+)?\s*\/\s*\d+(?:\.\d+)?\s*ms)/i);
+                      var lossM = txt.match(/(\d+(?:\.\d+)?%\s*(?:packet\s*)?loss)/i);
+                      if (rttM || lossM) {
+                        pingOut = [rttM ? rttM[1] : '', lossM ? lossM[1] : ''].filter(Boolean).join(' • ');
+                      } else if (/ping|timeout|unreachable|reply|alive/i.test(txt)) {
+                        pingOut = txt.slice(0, 120);
+                      }
+                      var rxM = txt.match(/(?:rx|download|down)\s*[:=]?\s*([\d.]+\s*(?:Gbps|Mbps|Kbps|bps|MB\/s|KB\/s))/i);
+                      var txM = txt.match(/(?:tx|upload|up)\s*[:=]?\s*([\d.]+\s*(?:Gbps|Mbps|Kbps|bps|MB\/s|KB\/s))/i);
+                      return {
+                        rxRate: rxM ? clean(rxM[1]) : '',
+                        txRate: txM ? clean(txM[1]) : '',
+                        rxTotal: '',
+                        txTotal: '',
+                        pingDetails: pingOut.slice(0, 120)
+                      };
+                    } catch (_) {
+                      return null;
+                    }
+                  };
+
+                  // 3.5 Probe safe read-only Ping & Live Traffic row actions for connected entries
+                  var probeKeys = Object.keys(monitoringMap).filter(function(mk) {
+                    var m = monitoringMap[mk];
+                    return m && m.isConnected && ((m._pingUrl && !m.pingDetails) || (m._trafficUrl && (!m.rxRate || !m.txRate)));
+                  }).slice(0, 20);
+                  for (var pi = 0; pi < probeKeys.length; pi += 4) {
+                    var batch = probeKeys.slice(pi, pi + 4);
+                    await Promise.all(batch.map(async function(mk) {
+                      var m = monitoringMap[mk];
+                      if (!m) return;
+                      if (m._pingUrl && !m.pingDetails) {
+                        var pRes = await parseTelemetryResponse(m._pingUrl);
+                        if (pRes && pRes.pingDetails) {
+                          m.pingDetails = pRes.pingDetails.slice(0, 120);
+                          extraDiscovered = true;
+                        }
+                      }
+                      if (m._trafficUrl && (!m.rxRate || !m.txRate)) {
+                        var tRes = await parseTelemetryResponse(m._trafficUrl);
+                        if (tRes) {
+                          if (!m.rxRate && tRes.rxRate) { m.rxRate = tRes.rxRate.slice(0, 32); extraDiscovered = true; }
+                          if (!m.txRate && tRes.txRate) { m.txRate = tRes.txRate.slice(0, 32); extraDiscovered = true; }
+                          if (!m.rxTotal && tRes.rxTotal) { m.rxTotal = tRes.rxTotal.slice(0, 32); extraDiscovered = true; }
+                          if (!m.txTotal && tRes.txTotal) { m.txTotal = tRes.txTotal.slice(0, 32); extraDiscovered = true; }
+                        }
+                      }
+                    }));
+                  }
+
+                  emitSnapshot(true);
                 };
+
+                var hasTelemetryProbes = false;
+                for (var mkCheck in monitoringMap) {
+                  if (Object.prototype.hasOwnProperty.call(monitoringMap, mkCheck)) {
+                    var mc = monitoringMap[mkCheck];
+                    if (mc && mc.isConnected && ((mc._pingUrl && !mc.pingDetails) || (mc._trafficUrl && (!mc.rxRate || !mc.txRate)))) {
+                      hasTelemetryProbes = true;
+                      break;
+                    }
+                  }
+                }
 
                 var needsAsync = currentPagination.length > 0 ||
                   clientListCandidateUrls.length > 0 ||
                   activeMonitorCandidateUrls.length > 0 ||
                   walletCandidateUrls.length > 0 ||
                   detailQueue.length > 0 ||
+                  hasTelemetryProbes ||
                   $refetchFlag;
 
                 if (needsAsync) {
-                  if (!$refetchFlag && (Object.keys(clientListMap).length > 0 || Object.keys(monitoringMap).length > 0)) {
-                    emitSnapshot();
-                  }
                   runAsync();
                 } else {
-                  emitSnapshot();
+                  emitSnapshot(true);
                 }
                 return 'started';
               } catch (e) {
@@ -1073,7 +1405,10 @@ object MainPanelDomBridge {
                 txRate = obj.optString("txRate").trim().take(32),
                 rxTotal = obj.optString("rxTotal").trim().take(32),
                 txTotal = obj.optString("txTotal").trim().take(32),
-                nasInterface = obj.optString("nasInterface").trim().take(60)
+                nasInterface = obj.optString("nasInterface").trim().take(60),
+                isConnected = obj.optBoolean("isConnected", true),
+                monitoringStatus = obj.optString("monitoringStatus").trim().take(32),
+                pingDetails = obj.optString("pingDetails").trim().take(120)
             )
         }
         return list.distinctBy { normalizeSubscriberKey(it.subscriberId) }

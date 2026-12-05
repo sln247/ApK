@@ -1,0 +1,203 @@
+package com.rocketisp.customer
+
+import android.content.Context
+import android.provider.Settings
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.test.core.app.ApplicationProvider
+import com.google.firebase.FirebaseApp
+import com.google.firebase.firestore.FirebaseFirestore
+import com.rocketisp.customer.ui.theme.RocketCareTheme
+import com.rocketisp.customer.updater.AppReleaseInfo
+import com.rocketisp.customer.updater.AppUpdateConstants
+import com.rocketisp.customer.updater.InAppUpdateDialog
+import com.rocketisp.customer.updater.InAppUpdateManager
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+
+import androidx.compose.ui.test.performClick
+import com.rocketisp.customer.ui.CustomerLoginContent
+import com.rocketisp.customer.ui.CustomerLoginUiState
+import com.rocketisp.customer.updater.GitHubReleaseUpdater
+
+@RunWith(RobolectricTestRunner::class)
+class CustomerInAppUpdateTest {
+
+    @get:Rule
+    val composeRule = createComposeRule()
+
+    @Test
+    fun shouldPromptUpdate_handlesOptionalAndMandatoryReleases() {
+        val release = AppReleaseInfo(
+            appId = AppUpdateConstants.APP_ID_CARE,
+            appName = "Rocket Care",
+            versionCode = 3,
+            versionName = "1.2",
+            isMandatory = false
+        )
+        assertTrue(InAppUpdateManager.shouldPromptUpdate(release, currentVersionCode = 1, dismissedVersionCode = 0))
+        assertFalse(InAppUpdateManager.shouldPromptUpdate(release, currentVersionCode = 3, dismissedVersionCode = 0))
+        assertFalse(InAppUpdateManager.shouldPromptUpdate(release, currentVersionCode = 2, dismissedVersionCode = 3))
+
+        val forced = release.copy(isMandatory = true)
+        assertTrue(InAppUpdateManager.shouldPromptUpdate(forced, currentVersionCode = 2, dismissedVersionCode = 3))
+    }
+
+    @Test
+    fun settingsIntentAndFormatting_matchCustomerPackage() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val intent = InAppUpdateManager.buildUnknownSourcesSettingsIntent(context)
+        assertEquals(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, intent.action)
+        assertEquals("package:${context.packageName}", intent.data?.toString())
+        assertEquals("chunk_0012", InAppUpdateManager.formatChunkDocId(12))
+    }
+
+    @Test
+    fun mandatoryUpdateDialog_hidesLaterButtonAndShowsInstallCta() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val app = FirebaseApp.initializeApp(context) ?: FirebaseApp.getInstance()
+        val db = FirebaseFirestore.getInstance(app)
+        val mandatory = AppReleaseInfo(
+            appId = AppUpdateConstants.APP_ID_CARE,
+            appName = "Rocket Care",
+            packageName = "com.rocketisp.customer",
+            versionCode = 3,
+            versionName = "1.2",
+            releaseNotes = "Important billing security update",
+            apkSizeBytes = 12_582_912L,
+            isMandatory = true
+        )
+
+        composeRule.setContent {
+            RocketCareTheme(darkTheme = true) {
+                InAppUpdateDialog(
+                    release = mandatory,
+                    currentVersionName = "1.1",
+                    currentVersionCode = 2,
+                    firestore = db,
+                    onShowMessage = {},
+                    onDismissLater = {}
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("in_app_update_dialog").assertIsDisplayed()
+        composeRule.onNodeWithTag("updater_download_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("updater_later_button").assertDoesNotExist()
+    }
+
+    @Test
+    fun v2InstalledApp_receivesPopupForNewlyBuiltV3Release() {
+        val release = AppReleaseInfo(
+            appId = AppUpdateConstants.APP_ID_CARE,
+            appName = "Rocket Care",
+            packageName = "com.rocketisp.customer",
+            versionCode = BuildConfig.VERSION_CODE,
+            versionName = BuildConfig.VERSION_NAME,
+            isMandatory = false
+        )
+        assertEquals(3, BuildConfig.VERSION_CODE)
+        assertEquals("1.2", BuildConfig.VERSION_NAME)
+        assertTrue(InAppUpdateManager.shouldPromptUpdate(release, currentVersionCode = 2, dismissedVersionCode = 0))
+    }
+
+    @Test
+    fun githubReleaseParser_extractsRocketCareManifestAndFallbackAssets() {
+        assertEquals("rocketisp/apps", GitHubReleaseUpdater.normalizeGitHubRepo("https://github.com/rocketisp/apps.git"))
+        assertEquals("rocketisp/apps", GitHubReleaseUpdater.normalizeGitHubRepo("gh:rocketisp/apps"))
+
+        val releaseJson = """
+            {
+              "tag_name": "v1.3",
+              "name": "Rocket ISP v1.3",
+              "draft": false,
+              "body": "Bug fixes and automatic diagnostics.",
+              "assets": [
+                {"name": "RocketISP-Manager.apk", "browser_download_url": "https://github.com/rocketisp/apps/releases/download/v1.3/RocketISP-Manager.apk", "size": 22000000},
+                {"name": "RocketCare.apk", "browser_download_url": "https://github.com/rocketisp/apps/releases/download/v1.3/RocketCare.apk", "size": 18000000},
+                {"name": "release-manifest.json", "browser_download_url": "https://github.com/rocketisp/apps/releases/download/v1.3/release-manifest.json", "size": 900}
+              ]
+            }
+        """.trimIndent()
+        val manifestJson = """
+            {
+              "apps": {
+                "rocket_care": {
+                  "appId": "rocket_care",
+                  "appName": "Rocket Care",
+                  "packageName": "com.rocketisp.customer",
+                  "versionCode": 14,
+                  "versionName": "1.3",
+                  "assetName": "RocketCare.apk",
+                  "sha256": "${"a".repeat(64)}",
+                  "sizeBytes": 18000123,
+                  "mandatory": true,
+                  "releaseNotes": "Auto GitHub update ready"
+                }
+              }
+            }
+        """.trimIndent()
+
+        val parsedManifest = GitHubReleaseUpdater.parseGitHubReleaseJson(
+            releaseJson = releaseJson,
+            manifestJson = manifestJson,
+            repo = "rocketisp/apps",
+            appId = AppUpdateConstants.APP_ID_CARE,
+            currentVersionCode = 3,
+            currentVersionName = "1.2"
+        )!!
+        assertEquals(14, parsedManifest.versionCode)
+        assertEquals("1.3", parsedManifest.versionName)
+        assertEquals(AppUpdateConstants.DELIVERY_MODE_DIRECT_HTTPS, parsedManifest.deliveryMode)
+        assertEquals("gh:rocketisp/apps", parsedManifest.packageBundleId)
+        assertEquals("https://github.com/rocketisp/apps/releases/download/v1.3/RocketCare.apk", parsedManifest.apkDownloadUrl)
+        assertTrue(parsedManifest.isMandatory)
+
+        // Fallback without release-manifest.json bumps above currentVersionCode when tag semver > currentVersionName
+        val parsedFallback = GitHubReleaseUpdater.parseGitHubReleaseJson(
+            releaseJson = releaseJson,
+            manifestJson = null,
+            repo = "rocketisp/apps",
+            appId = AppUpdateConstants.APP_ID_CARE,
+            currentVersionCode = 3,
+            currentVersionName = "1.2"
+        )!!
+        assertEquals(4, parsedFallback.versionCode)
+        assertEquals("1.3", parsedFallback.versionName)
+        assertEquals("https://github.com/rocketisp/apps/releases/download/v1.3/RocketCare.apk", parsedFallback.apkDownloadUrl)
+    }
+
+    @Test
+    fun loginScreen_exposesCheckUpdatesButtonBeforeSignIn() {
+        var clicked = false
+        composeRule.setContent {
+            RocketCareTheme(darkTheme = true) {
+                CustomerLoginContent(
+                    uiState = CustomerLoginUiState(),
+                    isAutoSigningIn = false,
+                    connectedEmail = null,
+                    isCloudConnected = false,
+                    ispName = "Rocket ISP",
+                    supportNotice = null,
+                    onUsernameChange = {},
+                    onClearUsername = {},
+                    onPasswordChange = {},
+                    onTogglePasswordVisibility = {},
+                    onSubmit = {},
+                    onGoogleSignInClick = {},
+                    onSwitchAccountClick = {},
+                    hasAppUpdateAvailable = true,
+                    onCheckAppUpdate = { clicked = true }
+                )
+            }
+        }
+        composeRule.onNodeWithTag("customer_login_check_update_button").assertIsDisplayed().performClick()
+        assertTrue(clicked)
+    }
+}

@@ -146,7 +146,8 @@ service cloud.firestore {
              (!('txRate' in data) || (data.txRate is string && data.txRate.size() <= 32)) &&
              (!('rxTotal' in data) || (data.rxTotal is string && data.rxTotal.size() <= 32)) &&
              (!('txTotal' in data) || (data.txTotal is string && data.txTotal.size() <= 32)) &&
-             (!('nasInterface' in data) || (data.nasInterface is string && data.nasInterface.size() <= 60));
+             (!('nasInterface' in data) || (data.nasInterface is string && data.nasInterface.size() <= 60)) &&
+             (!('pingDetails' in data) || (data.pingDetails is string && data.pingDetails.size() <= 120));
     }
 
     function isValidSubscriberClaim(data) {
@@ -223,6 +224,41 @@ service cloud.firestore {
              (!('macAddress' in data) || (data.macAddress is string && data.macAddress.size() <= 32)) &&
              data.syncedByAdminUid is string && data.syncedByAdminUid.size() >= 1 && data.syncedByAdminUid.size() <= 128 &&
              data.syncBatchId is string && data.syncBatchId.size() >= 1 && data.syncBatchId.size() <= 64;
+    }
+
+    function isValidAppId(appId) {
+      return appId in ['rocket_isp_manager', 'rocket_care'];
+    }
+
+    function isValidAppRelease(data, appId) {
+      return isValidAppId(appId) &&
+             data.appId is string && data.appId == appId &&
+             data.appName is string && data.appName.size() >= 2 && data.appName.size() <= 60 &&
+             data.packageName is string && data.packageName.size() >= 3 && data.packageName.size() <= 80 &&
+             data.versionCode is int && data.versionCode >= 1 && data.versionCode <= 1000000 &&
+             data.versionName is string && data.versionName.size() >= 1 && data.versionName.size() <= 32 &&
+             data.releaseNotes is string && data.releaseNotes.size() <= 2000 &&
+             data.deliveryMode in ['FIRESTORE_CHUNKS', 'DIRECT_HTTPS'] &&
+             data.packageBundleId is string && data.packageBundleId.size() <= 64 &&
+             data.chunkCount is int && data.chunkCount >= 0 && data.chunkCount <= 500 &&
+             data.apkSizeBytes is int && data.apkSizeBytes >= 0 && data.apkSizeBytes <= 104857600 &&
+             data.apkSha256 is string && (data.apkSha256 == '' || (data.apkSha256.size() == 64 && data.apkSha256.matches('^[a-f0-9]{64}$'))) &&
+             data.apkDownloadUrl is string && (data.apkDownloadUrl == '' || (data.apkDownloadUrl.size() >= 10 && data.apkDownloadUrl.size() <= 512 && data.apkDownloadUrl.matches('^https://.*'))) &&
+             data.isMandatory is bool &&
+             data.publishedByUid is string && data.publishedByUid.size() >= 1 && data.publishedByUid.size() <= 128 &&
+             (
+               (data.deliveryMode == 'FIRESTORE_CHUNKS' && data.chunkCount >= 1 && isValidId(data.packageBundleId) && data.packageBundleId.size() >= 2) ||
+               (data.deliveryMode == 'DIRECT_HTTPS' && data.apkDownloadUrl.size() >= 10 && data.apkDownloadUrl.matches('^https://.*'))
+             );
+    }
+
+    function isValidAppReleaseChunk(data, appId, bundleId) {
+      return isValidAppId(appId) &&
+             isValidId(bundleId) &&
+             data.appId is string && data.appId == appId &&
+             data.packageBundleId is string && data.packageBundleId == bundleId &&
+             data.chunkIndex is int && data.chunkIndex >= 0 && data.chunkIndex < 500 &&
+             data.dataBase64 is string && data.dataBase64.size() >= 1 && data.dataBase64.size() <= 800000;
     }
 
     // Admin registry (read own marker only)
@@ -334,7 +370,7 @@ service cloud.firestore {
                          'rawPanelStatus', 'zoneArea', 'subZoneBox', 'connectionType',
                          'ipAddress', 'macAddress', 'activeOnline', 'hasMonitoringSnapshot',
                          'liveIp', 'uptime', 'callerIdMac', 'rxRate', 'txRate',
-                         'rxTotal', 'txTotal', 'nasInterface',
+                         'rxTotal', 'txTotal', 'nasInterface', 'pingDetails',
                          'createdAt', 'updatedAt'
                        ]) &&
                        incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
@@ -356,7 +392,7 @@ service cloud.firestore {
                             'rawPanelStatus', 'zoneArea', 'subZoneBox', 'connectionType',
                             'ipAddress', 'macAddress', 'activeOnline', 'hasMonitoringSnapshot',
                             'liveIp', 'uptime', 'callerIdMac', 'rxRate', 'txRate',
-                            'rxTotal', 'txTotal', 'nasInterface', 'updatedAt'
+                            'rxTotal', 'txTotal', 'nasInterface', 'pingDetails', 'updatedAt'
                           ])) ||
                          (isSignedIn() &&
                           existing().linkedUserId == '' &&
@@ -408,6 +444,77 @@ service cloud.firestore {
                        isValidPppoeUser(incoming());
 
       allow delete: if isAdmin() && isValidId(subscriberKey);
+    }
+
+    // Cloud app releases & built-in chunked APK packages for Rocket ISP Manager and Rocket Care
+    match /app_releases/{appId} {
+      allow list: if isSignedIn();
+      allow get: if isSignedIn() && isValidAppId(appId);
+
+      allow create: if isAdmin() &&
+                       isValidAppId(appId) &&
+                       incoming().keys().hasAll([
+                         'appId', 'appName', 'packageName', 'versionCode', 'versionName',
+                         'releaseNotes', 'deliveryMode', 'packageBundleId', 'chunkCount',
+                         'apkSizeBytes', 'apkSha256', 'apkDownloadUrl', 'isMandatory',
+                         'publishedByUid', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'appId', 'appName', 'packageName', 'versionCode', 'versionName',
+                         'releaseNotes', 'deliveryMode', 'packageBundleId', 'chunkCount',
+                         'apkSizeBytes', 'apkSha256', 'apkDownloadUrl', 'isMandatory',
+                         'publishedByUid', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().publishedByUid == request.auth.uid &&
+                       incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                       incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                       isValidAppRelease(incoming(), appId);
+
+      allow update: if isAdmin() &&
+                       isValidAppId(appId) &&
+                       incoming().appId == existing().appId &&
+                       incoming().publishedByUid == request.auth.uid &&
+                       (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt) &&
+                       incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'appName', 'packageName', 'versionCode', 'versionName',
+                         'releaseNotes', 'deliveryMode', 'packageBundleId', 'chunkCount',
+                         'apkSizeBytes', 'apkSha256', 'apkDownloadUrl', 'isMandatory',
+                         'publishedByUid', 'updatedAt'
+                       ]) &&
+                       isValidAppRelease(incoming(), appId);
+
+      allow delete: if isAdmin() && isValidAppId(appId);
+
+      match /packages/{bundleId}/chunks/{chunkId} {
+        allow list: if isSignedIn() && isValidAppId(appId) && isValidId(bundleId);
+        allow get: if isSignedIn() && isValidAppId(appId) && isValidId(bundleId) && isValidId(chunkId);
+
+        allow create: if isAdmin() &&
+                         isValidAppId(appId) &&
+                         isValidId(bundleId) &&
+                         isValidId(chunkId) &&
+                         incoming().keys().hasAll([
+                           'appId', 'packageBundleId', 'chunkIndex', 'dataBase64', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'appId', 'packageBundleId', 'chunkIndex', 'dataBase64', 'updatedAt'
+                         ]) &&
+                         incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                         isValidAppReleaseChunk(incoming(), appId, bundleId);
+
+        allow update: if isAdmin() &&
+                         isValidAppId(appId) &&
+                         isValidId(bundleId) &&
+                         isValidId(chunkId) &&
+                         incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'appId', 'packageBundleId', 'chunkIndex', 'dataBase64', 'updatedAt'
+                         ]) &&
+                         isValidAppReleaseChunk(incoming(), appId, bundleId);
+
+        allow delete: if isAdmin() && isValidAppId(appId) && isValidId(bundleId) && isValidId(chunkId);
+      }
     }
 
     // Real-time online support chat between Customer Portal (Rocket Care) and Admin (Rocket ISP Manager)

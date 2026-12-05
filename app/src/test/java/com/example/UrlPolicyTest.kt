@@ -57,7 +57,11 @@ class UrlPolicyTest {
     fun `identifies login urls and keeps bill payment url https`() {
         assertTrue(UrlPolicy.isLoginPageUrl(UrlPolicy.USER_PORTAL_LOGIN_URL))
         assertTrue(UrlPolicy.isLoginPageUrl("https://rocketinternet.ispdigital.cloud/login"))
+        assertTrue(UrlPolicy.isLoginPageUrl("https://rocketinternet.ispdigital.cloud/Account/LogOn?ReturnUrl=%2FMACResellerClient%2FIndex"))
+        assertTrue(UrlPolicy.isLoginPageUrl("https://rocketinternet.ispdigital.cloud/Account?ReturnUrl=%2FMACResellerClient%2FIndex"))
+        assertTrue(UrlPolicy.isLoginPageUrl("https://rocketinternet.ispdigital.cloud/auth/signin"))
         assertFalse(UrlPolicy.isLoginPageUrl(UrlPolicy.BILL_PAYMENT_URL))
+        assertFalse(UrlPolicy.isLoginPageUrl(UrlPolicy.CLIENT_LIST_URL))
         assertTrue(UrlPolicy.isAllowedHttpsUrl(UrlPolicy.BILL_PAYMENT_URL))
     }
 }

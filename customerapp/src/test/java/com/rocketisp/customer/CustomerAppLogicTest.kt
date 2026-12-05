@@ -261,4 +261,26 @@ class CustomerAppLogicTest {
         assertEquals(0L, merged.dueAmountBdt)
         assertEquals(ConnectionStatus.ACTIVE.name, merged.connectionStatus)
     }
+
+    @Test
+    fun syncedSubscriber_preservesLiveTrafficAndPingDetails() {
+        val sub = SyncedSubscriber(
+            subscriberKey = "jt_102",
+            subscriberId = "JT_102",
+            activeOnline = true,
+            hasMonitoringSnapshot = true,
+            liveIp = "10.20.30.102",
+            uptime = "02:30:10",
+            rxRate = "15.6 Mbps",
+            txRate = "7.2 Mbps",
+            rxTotal = "4.8 GB",
+            txTotal = "1.1 GB",
+            pingDetails = "Avg 3 ms • 0% loss"
+        )
+        assertEquals("15.6 Mbps", sub.rxRate)
+        assertEquals("7.2 Mbps", sub.txRate)
+        assertEquals("4.8 GB", sub.rxTotal)
+        assertEquals("1.1 GB", sub.txTotal)
+        assertEquals("Avg 3 ms • 0% loss", sub.pingDetails)
+    }
 }

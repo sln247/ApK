@@ -228,6 +228,7 @@ data class SyncedSubscriber(
     val rxTotal: String = "",
     val txTotal: String = "",
     val nasInterface: String = "",
+    val pingDetails: String = "",
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 )

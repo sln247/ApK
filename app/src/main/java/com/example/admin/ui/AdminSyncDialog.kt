@@ -3,6 +3,7 @@ package com.example.admin.ui
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -118,9 +119,10 @@ import com.google.firebase.Firebase
 import com.google.firebase.auth.auth
 
 enum class AdminSyncTab(val label: String) {
-    SYNC("Sync Panel"),
+    SYNC("Sync"),
     WALLETS("Wallets"),
-    INBOX("Inbox")
+    INBOX("Inbox"),
+    UPDATES("Updates")
 }
 
 @Composable
@@ -158,6 +160,12 @@ fun AdminSyncDialog(
     val complaints by viewModel.customerComplaints.collectAsStateWithLifecycle()
     val supportChatThreads by viewModel.supportChatThreads.collectAsStateWithLifecycle()
     val screenShareSessions by viewModel.screenShareSessions.collectAsStateWithLifecycle()
+    val appReleases by viewModel.appReleases.collectAsStateWithLifecycle()
+    val apkUploadProgress by viewModel.apkUploadProgress.collectAsStateWithLifecycle()
+    val apkUploadError by viewModel.apkUploadError.collectAsStateWithLifecycle()
+    val apkUploadSuccess by viewModel.apkUploadSuccess.collectAsStateWithLifecycle()
+    val inspectedApk by viewModel.inspectedApk.collectAsStateWithLifecycle()
+    val githubSnapshot by viewModel.githubSnapshot.collectAsStateWithLifecycle()
     val activeChatThread by viewModel.activeChatThread.collectAsStateWithLifecycle()
     val isChatSending by viewModel.isChatSending.collectAsStateWithLifecycle()
     val activeChatMessages by viewModel.activeChatMessages.collectAsStateWithLifecycle()
@@ -186,9 +194,21 @@ fun AdminSyncDialog(
     var authBusy by remember { mutableStateOf(false) }
     var authError by remember { mutableStateOf<String?>(null) }
 
+    val isUploadingApk = apkUploadProgress != null
+    BackHandler(enabled = isUploadingApk) {
+        onShowMessage("Cloud APK upload in progress — please keep screen open until it finishes.")
+    }
+
     Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
+        onDismissRequest = {
+            if (!isUploadingApk) onDismiss()
+            else onShowMessage("Cloud APK upload in progress — please keep screen open until it finishes.")
+        },
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            dismissOnBackPress = !isUploadingApk,
+            dismissOnClickOutside = !isUploadingApk
+        )
     ) {
         ProvideSafeTextToolbar {
             Surface(
@@ -253,7 +273,11 @@ fun AdminSyncDialog(
                         }
                     }
                     IconButton(
-                        onClick = onDismiss,
+                        onClick = {
+                            if (!isUploadingApk) onDismiss()
+                            else onShowMessage("Please wait until cloud APK upload finishes.")
+                        },
+                        enabled = !isUploadingApk,
                         modifier = Modifier
                             .size(48.dp)
                             .testTag("admin_sync_close_button")
@@ -410,6 +434,32 @@ fun AdminSyncDialog(
                                     onOpenScreenViewer = viewModel::openScreenViewer,
                                     onRequestScreenShare = viewModel::requestScreenShareFromThread,
                                     onEndScreenShare = viewModel::endScreenShare
+                                )
+                            }
+
+                            AdminSyncTab.UPDATES -> {
+                                AdminUpdatesTab(
+                                    releases = appReleases,
+                                    isBusy = isBusy,
+                                    uploadProgress = apkUploadProgress,
+                                    uploadError = apkUploadError,
+                                    uploadSuccess = apkUploadSuccess,
+                                    inspectedApk = inspectedApk,
+                                    githubSnapshot = githubSnapshot,
+                                    onSetInspectedApk = viewModel::setInspectedApk,
+                                    onResetUploadCache = { viewModel.resetUploadQueueCache(context) },
+                                    onSyncGitHubReleases = { repo, pushToCloud, mandatory ->
+                                        viewModel.syncFromGitHubReleases(
+                                            context = context,
+                                            rawRepo = repo,
+                                            pushToCloud = pushToCloud,
+                                            forceMandatory = mandatory
+                                        )
+                                    },
+                                    onPublishChunkedApk = viewModel::publishChunkedApkRelease,
+                                    onPublishDirectHttps = viewModel::publishDirectHttpsRelease,
+                                    onDeleteRelease = viewModel::deleteAppRelease,
+                                    onShowMessage = onShowMessage
                                 )
                             }
                         }

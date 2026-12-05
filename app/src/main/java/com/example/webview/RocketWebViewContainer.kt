@@ -464,7 +464,8 @@ private fun configureWebView(
                             view.evaluateJavascript(
                                 MainPanelDomBridge.buildAutoSyncSnapshotJs(
                                     includeSameOriginDiscovery = discoverLinks,
-                                    preferredClientListUrl = if (discoverLinks) UrlPolicy.CLIENT_LIST_URL else ""
+                                    preferredClientListUrl = if (discoverLinks) UrlPolicy.CLIENT_LIST_URL else "",
+                                    preferredMonitoringUrl = if (discoverLinks) UrlPolicy.ACTIVE_MONITORING_URL else ""
                                 ),
                                 null
                             )
@@ -473,7 +474,8 @@ private fun configureWebView(
                             view.evaluateJavascript(
                                 MainPanelDomBridge.buildAutoSyncSnapshotJs(
                                     includeSameOriginDiscovery = false,
-                                    preferredClientListUrl = UrlPolicy.CLIENT_LIST_URL
+                                    preferredClientListUrl = UrlPolicy.CLIENT_LIST_URL,
+                                    preferredMonitoringUrl = UrlPolicy.ACTIVE_MONITORING_URL
                                 ),
                                 null
                             )

@@ -45,7 +45,9 @@ import androidx.compose.material.icons.rounded.AccountCircle
 import androidx.compose.material.icons.rounded.CastConnected
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.CloudOff
 import androidx.compose.material.icons.rounded.CloudSync
+import com.example.webview.UrlPolicy
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Key
@@ -65,6 +67,7 @@ import androidx.compose.material.icons.rounded.SearchOff
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.SupportAgent
+import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.AlertDialog
@@ -157,6 +160,8 @@ fun PppoeDashboardScreen(
     onOpenCloudPanelUrl: (String?) -> Unit = { onOpenCloudPanel() },
     onOpenAdminSync: () -> Unit,
     onOpenPaymentInbox: () -> Unit = onOpenAdminSync,
+    hasAppUpdateAvailable: Boolean = false,
+    onCheckAppUpdate: () -> Unit = {},
     onShowMessage: (String) -> Unit,
     onSyncLatestFromPanel: (suspend () -> PanelRefreshOutcome)? = null,
     modifier: Modifier = Modifier
@@ -216,6 +221,7 @@ fun PppoeDashboardScreen(
             uiState = uiState,
             pendingTxnCount = pendingTxnCount + unreadChatCount + activeScreenShareCount,
             isRefreshing = isRefreshing,
+            hasAppUpdateAvailable = hasAppUpdateAvailable,
             onSearchQueryChange = viewModel::onSearchQueryChanged,
             onClearSearch = {
                 focusManager.clearFocus(force = true)
@@ -227,6 +233,10 @@ fun PppoeDashboardScreen(
                 focusManager.clearFocus(force = true)
                 editingSubscriber = null
                 showCreateSubscriberDialog = true
+            },
+            onCheckAppUpdate = {
+                focusManager.clearFocus(force = true)
+                onCheckAppUpdate()
             },
             onOpenAdminSync = {
                 focusManager.clearFocus(force = true)
@@ -589,14 +599,42 @@ private fun DashboardUserListContent(
             )
         }
 
-        if (uiState.selectedFilter == PppoeAccountFilter.ACTIVE || uiState.selectedFilter == PppoeAccountFilter.SUSPENDED) {
+        if (uiState.selectedFilter == PppoeAccountFilter.ACTIVE ||
+            uiState.selectedFilter == PppoeAccountFilter.OFFLINE ||
+            uiState.selectedFilter == PppoeAccountFilter.SUSPENDED
+        ) {
             item(key = "section_panel_shortcut") {
-                val isActiveSection = uiState.selectedFilter == PppoeAccountFilter.ACTIVE
-                val sectionColor = if (isActiveSection) StatusSuccess else StatusError
-                val targetUrl = if (isActiveSection) {
-                    lastActiveMonitoringUrl.ifBlank { lastClientListUrl }.ifBlank { null }
-                } else {
-                    lastClientListUrl.ifBlank { null }
+                val filter = uiState.selectedFilter
+                val sectionColor = when (filter) {
+                    PppoeAccountFilter.ACTIVE -> StatusSuccess
+                    PppoeAccountFilter.OFFLINE -> StatusWarning
+                    else -> StatusError
+                }
+                val targetUrl = when (filter) {
+                    PppoeAccountFilter.ACTIVE,
+                    PppoeAccountFilter.OFFLINE -> lastActiveMonitoringUrl.ifBlank { UrlPolicy.ACTIVE_MONITORING_URL }
+                    else -> lastClientListUrl.ifBlank { UrlPolicy.CLIENT_LIST_URL }
+                }
+                val sectionIcon = when (filter) {
+                    PppoeAccountFilter.ACTIVE -> Icons.Rounded.Lan
+                    PppoeAccountFilter.OFFLINE -> Icons.Rounded.CloudOff
+                    else -> Icons.Rounded.PauseCircle
+                }
+                val sectionTitle = when (filter) {
+                    PppoeAccountFilter.ACTIVE -> "Active Clients • Online (${uiState.activeCount})"
+                    PppoeAccountFilter.OFFLINE -> "Offline Clients (${uiState.offlineCount})"
+                    else -> "Suspended Clients (${uiState.suspendedCount})"
+                }
+                val sectionSubtitle = when (filter) {
+                    PppoeAccountFilter.ACTIVE ->
+                        "Connected from MACResellerMonitoring • Tap to open Monitoring in Panel"
+                    PppoeAccountFilter.OFFLINE -> if (uiState.hasMonitoringData) {
+                        "Disconnected on MACResellerMonitoring • Tap to open Monitoring in Panel"
+                    } else {
+                        "Active package awaiting live Monitoring check • Tap to open Monitoring"
+                    }
+                    else ->
+                        "Synced from Client List M. Status / State • Tap to open Client List in Panel"
                 }
                 Surface(
                     color = sectionColor.copy(alpha = 0.12f),
@@ -618,7 +656,7 @@ private fun DashboardUserListContent(
                             modifier = Modifier.weight(1f)
                         ) {
                             Icon(
-                                imageVector = if (isActiveSection) Icons.Rounded.Lan else Icons.Rounded.PauseCircle,
+                                imageVector = sectionIcon,
                                 contentDescription = null,
                                 tint = sectionColor,
                                 modifier = Modifier.size(20.dp)
@@ -626,21 +664,13 @@ private fun DashboardUserListContent(
                             Spacer(modifier = Modifier.width(10.dp))
                             Column {
                                 Text(
-                                    text = if (isActiveSection) {
-                                        "Active Client Monitoring (${uiState.activeCount} Online)"
-                                    } else {
-                                        "Inactive / Suspended Clients (${uiState.suspendedCount})"
-                                    },
+                                    text = sectionTitle,
                                     style = MaterialTheme.typography.titleSmall,
                                     color = PureWhite,
                                     fontWeight = FontWeight.Bold
                                 )
                                 Text(
-                                    text = if (isActiveSection) {
-                                        "Showing Live IP, Uptime, MAC, Speed & Panel controls • Tap to open Monitoring"
-                                    } else {
-                                        "Synced from Client List Inactive IDs • Tap to open Client List in Panel"
-                                    },
+                                    text = sectionSubtitle,
                                     style = MaterialTheme.typography.labelSmall,
                                     color = sectionColor
                                 )
@@ -825,8 +855,9 @@ private fun DashboardUserListContent(
                     },
                     onOpenPanelPage = {
                         val targetUrl = when (uiState.selectedFilter) {
-                            PppoeAccountFilter.ACTIVE -> lastActiveMonitoringUrl.ifBlank { lastClientListUrl }.ifBlank { null }
-                            PppoeAccountFilter.SUSPENDED -> lastClientListUrl.ifBlank { null }
+                            PppoeAccountFilter.ACTIVE,
+                            PppoeAccountFilter.OFFLINE -> lastActiveMonitoringUrl.ifBlank { UrlPolicy.ACTIVE_MONITORING_URL }
+                            PppoeAccountFilter.SUSPENDED -> lastClientListUrl.ifBlank { UrlPolicy.CLIENT_LIST_URL }
                             else -> lastClientListUrl.ifBlank { lastActiveMonitoringUrl }.ifBlank { null }
                         }
                         onOpenCloudPanelUrl(targetUrl)
@@ -842,11 +873,13 @@ private fun DashboardHeaderWithSearch(
     uiState: PppoeDashboardUiState,
     pendingTxnCount: Int,
     isRefreshing: Boolean,
+    hasAppUpdateAvailable: Boolean,
     onSearchQueryChange: (String) -> Unit,
     onClearSearch: () -> Unit,
     onSelectFilter: (PppoeAccountFilter) -> Unit,
     onRefreshFromPanel: () -> Unit,
     onAddUser: () -> Unit,
+    onCheckAppUpdate: () -> Unit,
     onOpenAdminSync: () -> Unit,
     onSearchSubmitted: () -> Unit
 ) {
@@ -918,6 +951,30 @@ private fun DashboardHeaderWithSearch(
                         tint = if (isRefreshing) LightTextSecondary else RocketCyan,
                         modifier = Modifier.size(22.dp)
                     )
+                }
+                IconButton(
+                    onClick = onCheckAppUpdate,
+                    modifier = Modifier
+                        .size(48.dp)
+                        .testTag("dashboard_check_update_button")
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Rounded.SystemUpdate,
+                            contentDescription = stringResource(R.string.action_check_updates),
+                            tint = if (hasAppUpdateAvailable) StatusSuccess else PureWhite,
+                            modifier = Modifier.size(22.dp)
+                        )
+                        if (hasAppUpdateAvailable) {
+                            Box(
+                                modifier = Modifier
+                                    .size(8.dp)
+                                    .clip(CircleShape)
+                                    .background(StatusSuccess)
+                                    .align(Alignment.TopEnd)
+                            )
+                        }
+                    }
                 }
                 IconButton(
                     onClick = onAddUser,
@@ -1044,6 +1101,15 @@ private fun DashboardHeaderWithSearch(
                     accentColor = StatusSuccess,
                     onClick = { onSelectFilter(PppoeAccountFilter.ACTIVE) },
                     testTag = "dashboard_filter_active"
+                )
+            }
+            item {
+                DashboardFilterChip(
+                    label = stringResource(R.string.dashboard_filter_offline, uiState.offlineCount),
+                    selected = uiState.selectedFilter == PppoeAccountFilter.OFFLINE,
+                    accentColor = StatusWarning,
+                    onClick = { onSelectFilter(PppoeAccountFilter.OFFLINE) },
+                    testTag = "dashboard_filter_offline"
                 )
             }
             item {
@@ -1267,6 +1333,20 @@ private fun DashboardMetricsStrip(
                 modifier = Modifier.weight(1f)
             )
             DashboardKpiTile(
+                label = stringResource(R.string.dashboard_kpi_offline),
+                value = uiState.offlineCount.toString(),
+                accentColor = if (uiState.offlineCount > 0) StatusWarning else StatusSuccess,
+                selected = uiState.selectedFilter == PppoeAccountFilter.OFFLINE,
+                onClick = { onSelectFilter(PppoeAccountFilter.OFFLINE) },
+                testTag = "dashboard_kpi_offline_tile",
+                modifier = Modifier.weight(1f)
+            )
+        }
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            DashboardKpiTile(
                 label = stringResource(R.string.dashboard_kpi_suspended),
                 value = uiState.suspendedCount.toString(),
                 accentColor = if (uiState.suspendedCount > 0) StatusError else StatusSuccess,
@@ -1275,11 +1355,6 @@ private fun DashboardMetricsStrip(
                 testTag = "dashboard_kpi_suspended_tile",
                 modifier = Modifier.weight(1f)
             )
-        }
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-            modifier = Modifier.fillMaxWidth()
-        ) {
             DashboardKpiTile(
                 label = stringResource(R.string.dashboard_kpi_expired),
                 value = uiState.expiredCount.toString(),
@@ -1290,21 +1365,26 @@ private fun DashboardMetricsStrip(
                 modifier = Modifier.weight(1f)
             )
             DashboardKpiTile(
-                label = stringResource(R.string.dashboard_kpi_monthly_billing),
-                value = "৳${uiState.monthlyRecurringTotalBdt}",
-                accentColor = PureWhite,
-                selected = false,
-                onClick = null,
-                testTag = "dashboard_kpi_monthly_tile",
-                modifier = Modifier.weight(1f)
-            )
-            DashboardKpiTile(
                 label = stringResource(R.string.dashboard_kpi_total_due),
                 value = "৳${uiState.totalDueBdt}",
                 accentColor = if (uiState.totalDueBdt > 0L) StatusWarning else StatusSuccess,
                 selected = uiState.selectedFilter == PppoeAccountFilter.DUE,
                 onClick = { onSelectFilter(PppoeAccountFilter.DUE) },
                 testTag = "dashboard_kpi_due_tile",
+                modifier = Modifier.weight(1f)
+            )
+        }
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            DashboardKpiTile(
+                label = stringResource(R.string.dashboard_kpi_monthly_billing),
+                value = "৳${uiState.monthlyRecurringTotalBdt}",
+                accentColor = PureWhite,
+                selected = false,
+                onClick = null,
+                testTag = "dashboard_kpi_monthly_tile",
                 modifier = Modifier.weight(1f)
             )
         }
@@ -1592,14 +1672,17 @@ private fun PppoeUserAccountCard(
             HorizontalDivider(color = RocketNavyElevated)
 
             val showMonitoringSection = selectedFilter == PppoeAccountFilter.ACTIVE ||
-                (subscriber.hasMonitoringSnapshot && subscriber.activeOnline)
+                selectedFilter == PppoeAccountFilter.OFFLINE ||
+                subscriber.hasMonitoringSnapshot ||
+                subscriber.activeOnline
             if (showMonitoringSection) {
+                val monAccent = if (subscriber.activeOnline) StatusSuccess else StatusWarning
                 Surface(
-                    color = StatusSuccess.copy(alpha = 0.08f),
+                    color = monAccent.copy(alpha = 0.08f),
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .border(1.dp, StatusSuccess.copy(alpha = 0.35f), RoundedCornerShape(12.dp))
+                        .border(1.dp, monAccent.copy(alpha = 0.35f), RoundedCornerShape(12.dp))
                         .testTag("dashboard_card_monitoring_${subscriber.subscriberKey}")
                 ) {
                     Column(
@@ -1615,25 +1698,25 @@ private fun PppoeUserAccountCard(
                                 Icon(
                                     imageVector = Icons.Rounded.Lan,
                                     contentDescription = null,
-                                    tint = StatusSuccess,
+                                    tint = monAccent,
                                     modifier = Modifier.size(16.dp)
                                 )
                                 Spacer(modifier = Modifier.width(6.dp))
                                 Text(
                                     text = "Active Client Monitoring",
                                     style = MaterialTheme.typography.labelMedium,
-                                    color = StatusSuccess,
+                                    color = monAccent,
                                     fontWeight = FontWeight.Bold
                                 )
                             }
                             Surface(
-                                color = if (subscriber.activeOnline) StatusSuccess.copy(alpha = 0.2f) else RocketNavyElevated,
+                                color = if (subscriber.activeOnline) StatusSuccess.copy(alpha = 0.2f) else StatusWarning.copy(alpha = 0.2f),
                                 shape = CircleShape
                             ) {
                                 Text(
                                     text = if (subscriber.activeOnline) "ONLINE" else "OFFLINE",
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = if (subscriber.activeOnline) StatusSuccess else LightTextSecondary,
+                                    color = if (subscriber.activeOnline) StatusSuccess else StatusWarning,
                                     fontWeight = FontWeight.Bold,
                                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
                                 )
@@ -1708,7 +1791,11 @@ private fun PppoeUserAccountCard(
                                 subscriber.txRate.isBlank()
                             ) {
                                 Text(
-                                    text = "Connected session synced from Active Client Monitoring",
+                                    text = if (subscriber.activeOnline) {
+                                        "Connected session synced from Active Client Monitoring"
+                                    } else {
+                                        "Offline / Disconnected in Active Client Monitoring"
+                                    },
                                     style = MaterialTheme.typography.labelSmall,
                                     color = LightTextSecondary
                                 )

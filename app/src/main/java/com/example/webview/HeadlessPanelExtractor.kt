@@ -10,6 +10,7 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import com.example.customer.ActiveMonitoringEntry
 import com.example.customer.AutoSyncSnapshot
 import com.example.customer.MainPanelDomBridge
 import kotlinx.coroutines.CancellationException
@@ -18,11 +19,12 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import java.util.concurrent.atomic.AtomicReference
 
 /**
- * Loads a Main Panel URL (such as [UrlPolicy.CLIENT_LIST_URL]) in an offscreen WebView using the
- * authenticated [CookieManager] session so JS-rendered tables and DataTables AJAX endpoints
- * evaluate fully without disrupting the user's visible tab.
+ * Loads a Main Panel URL (such as [UrlPolicy.CLIENT_LIST_URL] or [UrlPolicy.ACTIVE_MONITORING_URL])
+ * in an offscreen WebView using the authenticated [CookieManager] session so JS-rendered tables
+ * and DataTables AJAX endpoints evaluate fully without disrupting the user's visible tab.
  */
 object HeadlessPanelExtractor {
 
@@ -31,8 +33,8 @@ object HeadlessPanelExtractor {
         context: Context,
         targetUrl: String,
         preferredClientListUrl: String = UrlPolicy.CLIENT_LIST_URL,
-        preferredMonitoringUrl: String = "",
-        timeoutMillis: Long = 14_000L
+        preferredMonitoringUrl: String = UrlPolicy.ACTIVE_MONITORING_URL,
+        timeoutMillis: Long = 16_000L
     ): AutoSyncSnapshot? {
         if (!UrlPolicy.isAllowedHttpsUrl(targetUrl)) return null
         val host = runCatching { Uri.parse(targetUrl).host.orEmpty() }.getOrDefault("")
@@ -41,10 +43,11 @@ object HeadlessPanelExtractor {
         val appContext = context.applicationContext
         val pageFinishedDeferred = CompletableDeferred<String>()
         val payloadDeferred = CompletableDeferred<String>()
+        val latestJsonRef = AtomicReference("")
         var offscreenWebView: WebView? = null
 
         return try {
-            withTimeoutOrNull(timeoutMillis) {
+            val resultSnapshot = withTimeoutOrNull(timeoutMillis) {
                 withContext(Dispatchers.Main) {
                     CookieManager.getInstance().setAcceptCookie(true)
                     val wv = WebView(appContext).apply {
@@ -61,7 +64,10 @@ object HeadlessPanelExtractor {
                         object {
                             @JavascriptInterface
                             fun onAutoSyncPayload(rawJson: String) {
-                                if (!payloadDeferred.isCompleted && rawJson.isNotBlank()) {
+                                if (rawJson.isBlank()) return
+                                latestJsonRef.set(rawJson)
+                                val isPartial = rawJson.contains("\"isPartial\":true")
+                                if (!isPartial && !payloadDeferred.isCompleted) {
                                     payloadDeferred.complete(rawJson)
                                 }
                             }
@@ -71,8 +77,10 @@ object HeadlessPanelExtractor {
 
                     wv.webViewClient = object : WebViewClient() {
                         override fun onPageFinished(view: WebView?, url: String?) {
+                            val current = url.orEmpty()
+                            if (current.isBlank() || current == "about:blank") return
                             if (!pageFinishedDeferred.isCompleted) {
-                                pageFinishedDeferred.complete(url.orEmpty())
+                                pageFinishedDeferred.complete(current)
                             }
                         }
 
@@ -102,7 +110,7 @@ object HeadlessPanelExtractor {
                 delay(900L)
 
                 var attempts = 0
-                while (attempts < 6) {
+                while (attempts < 7) {
                     val readyResult = withContext(Dispatchers.Main) {
                         val checkDeferred = CompletableDeferred<Boolean>()
                         val wv = offscreenWebView
@@ -120,11 +128,17 @@ object HeadlessPanelExtractor {
                     attempts++
                 }
 
+                // Re-apply DataTables expansion once table initialization finishes if length > 10.
+                withContext(Dispatchers.Main) {
+                    offscreenWebView?.evaluateJavascript(EXPAND_DATATABLES_JS, null)
+                }
+                delay(250L)
+
                 val extractJs = MainPanelDomBridge.buildAutoSyncSnapshotJs(
                     includeSameOriginDiscovery = false,
                     forceRefetchCurrentUrl = false,
                     preferredClientListUrl = preferredClientListUrl,
-                    preferredMonitoringUrl = preferredMonitoringUrl
+                    preferredMonitoringUrl = preferredMonitoringUrl.ifBlank { UrlPolicy.ACTIVE_MONITORING_URL }
                 )
                 withContext(Dispatchers.Main) {
                     offscreenWebView?.evaluateJavascript(extractJs) { result ->
@@ -137,12 +151,18 @@ object HeadlessPanelExtractor {
                 }
 
                 val rawJson = payloadDeferred.await()
+                CookieManager.getInstance().flush()
                 MainPanelDomBridge.parseAutoSyncSnapshotJson(rawJson)
+            }
+            resultSnapshot ?: latestJsonRef.get().takeIf { it.isNotBlank() }?.let { fallbackJson ->
+                MainPanelDomBridge.parseAutoSyncSnapshotJson(fallbackJson)
             }
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
-            null
+            latestJsonRef.get().takeIf { it.isNotBlank() }?.let { fallbackJson ->
+                runCatching { MainPanelDomBridge.parseAutoSyncSnapshotJson(fallbackJson) }.getOrNull()
+            }
         } finally {
             withContext(Dispatchers.Main) {
                 offscreenWebView?.run {
@@ -153,6 +173,22 @@ object HeadlessPanelExtractor {
                 offscreenWebView = null
             }
         }
+    }
+
+    suspend fun extractMonitoringEntries(
+        context: Context,
+        monitoringUrl: String = UrlPolicy.ACTIVE_MONITORING_URL,
+        timeoutMillis: Long = 24_000L
+    ): List<ActiveMonitoringEntry> {
+        val target = monitoringUrl.trim().ifBlank { UrlPolicy.ACTIVE_MONITORING_URL }
+        val snap = extractSnapshot(
+            context = context,
+            targetUrl = target,
+            preferredClientListUrl = "",
+            preferredMonitoringUrl = target,
+            timeoutMillis = timeoutMillis
+        ) ?: return emptyList()
+        return snap.activeMonitoringEntries
     }
 
     private val EXPAND_DATATABLES_JS = """
@@ -172,15 +208,23 @@ object HeadlessPanelExtractor {
             var selects = document.querySelectorAll('.dataTables_length select, select[name$="_length"]');
             for (var s = 0; s < selects.length; s++) {
               var sel = selects[s];
-              var hasAll = false;
+              var bestVal = '';
+              var bestNum = -1;
               for (var o = 0; o < sel.options.length; o++) {
-                if (sel.options[o].value === '-1') {
-                  sel.value = '-1';
-                  hasAll = true;
+                var val = (sel.options[o].value || '').trim();
+                var label = (sel.options[o].text || '').trim().toLowerCase();
+                if (val === '-1' || val.toLowerCase() === 'all' || label === 'all') {
+                  bestVal = val;
                   break;
                 }
+                var parsed = parseInt(val, 10);
+                if (!isNaN(parsed) && parsed > bestNum) {
+                  bestNum = parsed;
+                  bestVal = val;
+                }
               }
-              if (hasAll) {
+              if (bestVal && sel.value !== bestVal) {
+                sel.value = bestVal;
                 sel.dispatchEvent(new Event('change', { bubbles: true }));
               }
             }

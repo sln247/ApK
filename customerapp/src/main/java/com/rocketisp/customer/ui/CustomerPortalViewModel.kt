@@ -108,7 +108,7 @@ class CustomerPortalViewModel(
                 initialValue = normalizedFallbackKey
             )
 
-    private val syncedSubscriber: StateFlow<SyncedSubscriber?> =
+    val syncedSubscriber: StateFlow<SyncedSubscriber?> =
         combine(effectiveSubscriberKey, refreshTrigger) { linkedKey, _ -> linkedKey }
             .flatMapLatest { linkedKey ->
                 if (linkedKey.isBlank()) flowOf(null)

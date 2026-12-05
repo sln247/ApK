@@ -578,7 +578,7 @@ class CustomerPortalLogicTest {
         )
         assertTrue(script.contains("cache: 'no-store'"))
         assertTrue(script.contains("discoveredUrls.push(window.location.href)"))
-        assertTrue(script.contains("!true"))
+        assertTrue(script.contains("if (true && (currentIsClientList || currentIsMonitoring))"))
     }
 
     @Test
@@ -697,13 +697,39 @@ class CustomerPortalLogicTest {
 
         val initial = awaitState { it.totalCount == 4 }
         assertEquals(4, initial.totalCount)
-        assertEquals(1, initial.activeCount)
+        assertEquals(0, initial.activeCount)
+        assertEquals(1, initial.offlineCount)
         assertEquals(2, initial.suspendedCount)
         assertEquals(2, initial.expiredCount)
         assertEquals(1, initial.dueCount)
         assertEquals(4, initial.filteredSubscribers.size)
 
-        // Toggle Active
+        // Without live Monitoring data, non-expired ACTIVE users are shown under OFFLINE
+        viewModel.selectAccountFilter(com.example.admin.PppoeAccountFilter.OFFLINE)
+        val offlineState = awaitState {
+            it.selectedFilter == com.example.admin.PppoeAccountFilter.OFFLINE && it.filteredSubscribers.size == 1
+        }
+        assertEquals("active_user", offlineState.filteredSubscribers.first().subscriberId)
+
+        // Apply live Monitoring snapshot with active_user = Connected, suspended_user = Disconnected
+        store.applyAutoSyncSnapshot(
+            AutoSyncSnapshot(
+                hasActiveMonitoringSnapshot = true,
+                activeMonitoringEntries = listOf(
+                    ActiveMonitoringEntry(
+                        subscriberId = "active_user",
+                        liveIp = "10.10.20.5",
+                        isConnected = true,
+                        monitoringStatus = "Connected"
+                    )
+                )
+            )
+        )
+        val liveMonInitial = awaitState { it.hasMonitoringData && it.activeCount == 1 }
+        assertEquals(1, liveMonInitial.activeCount)
+        assertEquals(1, liveMonInitial.offlineCount) // expired_date_user is non-suspended & offline
+
+        // Toggle Active (Connected)
         viewModel.selectAccountFilter(com.example.admin.PppoeAccountFilter.ACTIVE)
         val activeState = awaitState {
             it.selectedFilter == com.example.admin.PppoeAccountFilter.ACTIVE && it.filteredSubscribers.size == 1
@@ -1750,5 +1776,462 @@ class CustomerPortalLogicTest {
             preferredClientListUrl = com.example.webview.UrlPolicy.CLIENT_LIST_URL
         )
         assertTrue(strictScript.contains("MACResellerClient/Index"))
+    }
+
+    @Test
+    fun clientListSyncService_parsesMStatusToggles_andRDaysExpiryRules() = runTest {
+        val html = """
+            <html><body>
+              <table>
+                <thead>
+                  <tr>
+                    <th>SL</th><th>ID/IP</th><th>Name</th><th>Package</th>
+                    <th>Bill</th><th>R.Days</th><th>M. Status</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td>1</td><td>SL@201</td><td>Active Toggle</td><td>50 Mbps</td>
+                    <td>1000</td><td>15</td>
+                    <td><div class="toggle btn btn-success"><input type="checkbox" checked><div class="toggle-group"><label class="toggle-on">ON</label><label class="toggle-off">OFF</label></div></div></td>
+                  </tr>
+                  <tr>
+                    <td>2</td><td>SL@202</td><td>Left Off Toggle</td><td>30 Mbps</td>
+                    <td>800</td><td>0</td>
+                    <td><div class="toggle btn btn-danger off"><input type="checkbox"><div class="toggle-group"><label class="toggle-on">ON</label><label class="toggle-off">OFF</label></div></div></td>
+                  </tr>
+                  <tr>
+                    <td>3</td><td>SL@203</td><td>Switchery Left</td><td>20 Mbps</td>
+                    <td>600</td><td>Expired</td>
+                    <td><span class="switchery"><small style="left: 0px;"></small></span></td>
+                  </tr>
+                  <tr>
+                    <td>4</td><td>SL@204</td><td>Negative RDays</td><td>20 Mbps</td>
+                    <td>600</td><td>-2</td>
+                    <td><span class="badge badge-success">Active</span></td>
+                  </tr>
+                </tbody>
+              </table>
+            </body></html>
+        """.trimIndent()
+
+        val parsed = PppoeClientListSyncService.parseClientListHtml(html, PppoeClientListSyncService.ENDPOINT_URL)
+        assertEquals(4, parsed.subscribers.size)
+
+        val u201 = parsed.subscribers.first { it.subscriberId == "SL@201" }
+        val u202 = parsed.subscribers.first { it.subscriberId == "SL@202" }
+        val u203 = parsed.subscribers.first { it.subscriberId == "SL@203" }
+        val u204 = parsed.subscribers.first { it.subscriberId == "SL@204" }
+
+        assertEquals(ConnectionStatus.ACTIVE, u201.connectionStatus)
+        assertTrue(u201.billingCycle.startsWith("15 Days"))
+
+        assertEquals(ConnectionStatus.SUSPENDED, u202.connectionStatus)
+        assertTrue(u202.billingCycle.startsWith("Today (0 Days)"))
+
+        assertEquals(ConnectionStatus.SUSPENDED, u203.connectionStatus)
+        assertEquals("Expired", u203.billingCycle)
+
+        assertEquals(ConnectionStatus.ACTIVE, u204.connectionStatus)
+        assertTrue(u204.billingCycle.startsWith("Expired (2d)"))
+
+        val todayFormat = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US)
+        val todayStr = todayFormat.format(java.util.Date())
+        assertTrue(u202.billingCycle.contains(todayStr))
+
+        // Verify ViewModel expiry rules: 0 days today is NOT expired; negative/Expired IS expired
+        val sub201 = SyncedSubscriber(
+            subscriberKey = "sl_201", subscriberId = "SL@201",
+            billingCycle = u201.billingCycle, connectionStatus = u201.connectionStatus.name, rawPanelStatus = u201.rawPanelStatus
+        )
+        val sub202 = SyncedSubscriber(
+            subscriberKey = "sl_202", subscriberId = "SL@202",
+            billingCycle = u202.billingCycle, connectionStatus = u202.connectionStatus.name, rawPanelStatus = u202.rawPanelStatus
+        )
+        val sub203 = SyncedSubscriber(
+            subscriberKey = "sl_203", subscriberId = "SL@203",
+            billingCycle = u203.billingCycle, connectionStatus = u203.connectionStatus.name, rawPanelStatus = u203.rawPanelStatus
+        )
+        val sub204 = SyncedSubscriber(
+            subscriberKey = "sl_204", subscriberId = "SL@204",
+            billingCycle = u204.billingCycle, connectionStatus = u204.connectionStatus.name, rawPanelStatus = u204.rawPanelStatus
+        )
+        assertFalse(PppoeDashboardViewModel.isSubscriberExpired(sub201))
+        assertFalse(PppoeDashboardViewModel.isSubscriberExpired(sub202))
+        assertTrue(PppoeDashboardViewModel.isSubscriberExpired(sub203))
+        assertTrue(PppoeDashboardViewModel.isSubscriberExpired(sub204))
+        assertTrue(PppoeDashboardViewModel.isSubscriberSuspended(sub202))
+        assertTrue(PppoeDashboardViewModel.isSubscriberSuspended(sub203))
+    }
+
+    @Test
+    fun monitoringSync_parsesConnectedVsDisconnected_andUpdatesActiveAndOfflineCounts() = runTest {
+        val clientHtml = """
+            <html><body>
+              <table>
+                <thead><tr><th>SL</th><th>ID/IP</th><th>Name</th><th>Package</th><th>Bill</th><th>R.Days</th><th>M. Status</th></tr></thead>
+                <tbody>
+                  <tr><td>1</td><td>SL@301</td><td>User One</td><td>50 Mbps</td><td>1000</td><td>20</td><td>Active</td></tr>
+                  <tr><td>2</td><td>SL@302</td><td>User Two</td><td>30 Mbps</td><td>800</td><td>10</td><td>Active</td></tr>
+                  <tr><td>3</td><td>SL@303</td><td>User Three</td><td>20 Mbps</td><td>600</td><td>5</td><td>Suspend</td></tr>
+                </tbody>
+              </table>
+            </body></html>
+        """.trimIndent()
+        val monitoringHtml = """
+            <html><body>
+              <table>
+                <thead><tr><th>SL</th><th>ID/IP</th><th>Status</th><th>IP Address</th><th>Uptime</th></tr></thead>
+                <tbody>
+                  <tr><td>1</td><td>SL@301</td><td><span class="badge badge-success">Connected</span></td><td>10.20.30.1</td><td>2h 10m</td></tr>
+                  <tr><td>2</td><td>SL@302</td><td><span class="badge badge-danger">Disconnected</span></td><td></td><td></td></tr>
+                </tbody>
+              </table>
+            </body></html>
+        """.trimIndent()
+
+        val tempFile = File.createTempFile("mon_sync_test_", ".json")
+        tempFile.deleteOnExit()
+        val store = CustomerLocalBridgeStore(tempFile)
+        val syncService = PppoeClientListSyncService(
+            localStore = store,
+            adminSyncRepository = null,
+            monitoringEndpointUrl = com.example.webview.UrlPolicy.ACTIVE_MONITORING_URL,
+            htmlFetcher = { url, _ ->
+                when {
+                    url.contains("MACResellerMonitoring", ignoreCase = true) ->
+                        HttpFetchOutcome(finalUrl = url, statusCode = 200, body = monitoringHtml)
+                    else ->
+                        HttpFetchOutcome(finalUrl = url, statusCode = 200, body = clientHtml)
+                }
+            }
+        )
+
+        val result = syncService.synchronizeFromEndpoint()
+        assertTrue(result.success)
+        assertEquals(3, result.syncedCount)
+
+        val subs = store.getLocalSubscribersSnapshot().associateBy { it.subscriberKey }
+        assertTrue(subs.getValue("sl_301").activeOnline)
+        assertFalse(subs.getValue("sl_302").activeOnline)
+        assertTrue(subs.getValue("sl_302").hasMonitoringSnapshot)
+
+        val viewModel = PppoeDashboardViewModel(localStore = store, adminSyncRepository = null)
+        val state = viewModel.uiState.first { it.totalCount == 3 && it.hasMonitoringData }
+        assertEquals(3, state.totalCount)
+        assertEquals(1, state.activeCount)
+        assertEquals(1, state.offlineCount)
+        assertEquals(1, state.suspendedCount)
+    }
+
+    @Test
+    fun httpRedirectWithSetCookie_preservesCookieAndSucceedsInsteadOfRedirectLoop() = runTest {
+        val targetUrl = com.example.webview.UrlPolicy.CLIENT_LIST_URL
+        val savedCookies = mutableListOf<Pair<String, String>>()
+        val observedCookies = mutableListOf<String?>()
+        var requestCount = 0
+
+        val outcome = PppoeClientListSyncService.executeHttpsGetWithRedirects(
+            url = targetUrl,
+            initialCookieHeader = "ASP.NET_SessionId=old123",
+            userAgent = "TestWebViewUA/1.0",
+            cookieProvider = { null },
+            cookieSaver = { u, cookie -> savedCookies += u to cookie },
+            openConnection = { urlStr ->
+                object : java.net.HttpURLConnection(java.net.URL(urlStr)) {
+                    private var hopIndex = 0
+                    override fun connect() {}
+                    override fun disconnect() {}
+                    override fun usingProxy(): Boolean = false
+
+                    override fun getResponseCode(): Int {
+                        observedCookies += getRequestProperty("Cookie")
+                        requestCount++
+                        hopIndex = requestCount
+                        return if (hopIndex == 1) 302 else 200
+                    }
+
+                    override fun getHeaderFields(): Map<String?, List<String>> =
+                        if (hopIndex == 1) {
+                            mapOf(
+                                "Set-Cookie" to listOf("ASP.NET_SessionId=fresh456; path=/; HttpOnly", "__RequestVerificationToken=tok789; path=/"),
+                                "Location" to listOf("/MACResellerClient/Index")
+                            )
+                        } else {
+                            emptyMap()
+                        }
+
+                    override fun getHeaderField(name: String?): String? =
+                        if (hopIndex == 1 && name.equals("Location", ignoreCase = true)) {
+                            "/MACResellerClient/Index"
+                        } else null
+
+                    override fun getContentType(): String = "text/html; charset=utf-8"
+
+                    override fun getInputStream() =
+                        "<html><body><table><thead><tr><th>ID/IP</th><th>Name</th></tr></thead><tbody><tr><td>JT_102</td><td>Ashraful</td></tr></tbody></table></body></html>"
+                            .toByteArray(Charsets.UTF_8)
+                            .inputStream()
+                }
+            }
+        )
+
+        assertEquals(2, requestCount)
+        assertEquals(200, outcome.statusCode)
+        assertFalse(outcome.hitRedirectLoop)
+        assertFalse(outcome.redirectedToLogin)
+        assertTrue(observedCookies[1].orEmpty().contains("ASP.NET_SessionId=fresh456"))
+        assertTrue(observedCookies[1].orEmpty().contains("__RequestVerificationToken=tok789"))
+        assertEquals(2, savedCookies.size)
+        assertTrue(outcome.body.contains("JT_102"))
+    }
+
+    @Test
+    fun redirectLoopWithIdenticalCookies_stopsGracefullyAndInvokesWebViewFallback() = runTest {
+        var openCalls = 0
+        val loopOutcome = PppoeClientListSyncService.executeHttpsGetWithRedirects(
+            url = com.example.webview.UrlPolicy.CLIENT_LIST_URL,
+            initialCookieHeader = "ASP.NET_SessionId=stuck",
+            cookieProvider = { null },
+            cookieSaver = { _, _ -> },
+            openConnection = { urlStr ->
+                object : java.net.HttpURLConnection(java.net.URL(urlStr)) {
+                    override fun connect() {}
+                    override fun disconnect() {}
+                    override fun usingProxy(): Boolean = false
+                    override fun getResponseCode(): Int {
+                        openCalls++
+                        return 302
+                    }
+                    override fun getHeaderFields(): Map<String?, List<String>> =
+                        mapOf("Location" to listOf(com.example.webview.UrlPolicy.CLIENT_LIST_URL))
+                    override fun getHeaderField(name: String?): String? =
+                        if (name.equals("Location", ignoreCase = true)) com.example.webview.UrlPolicy.CLIENT_LIST_URL else null
+                }
+            }
+        )
+        assertTrue(loopOutcome.hitRedirectLoop)
+        assertEquals(1, openCalls) // Stops immediately on repeated (url, cookie) pair before issuing a duplicate hop
+
+        val tempFile = File.createTempFile("loop_fallback_", ".json")
+        tempFile.deleteOnExit()
+        val store = CustomerLocalBridgeStore(tempFile)
+        val syncService = PppoeClientListSyncService(
+            localStore = store,
+            adminSyncRepository = null,
+            htmlFetcher = { _, _ -> loopOutcome }
+        )
+
+        val fallbackRes = syncService.synchronizeFromEndpoint(
+            webViewFallbackFetcher = {
+                AutoSyncSnapshot(
+                    subscribers = listOf(
+                        ExtractedMainPanelSubscriber(
+                            subscriberId = "JT_102",
+                            customerName = "Ashraful Islam",
+                            phoneNumber = "01711000102",
+                            packageName = "20 Mbps",
+                            monthlyFeeBdt = 500L,
+                            dueAmountBdt = 0L,
+                            connectionStatus = ConnectionStatus.ACTIVE
+                        )
+                    ),
+                    isAuthoritativeClientList = true,
+                    hasActiveMonitoringSnapshot = true,
+                    activeMonitoringEntries = listOf(
+                        ActiveMonitoringEntry(subscriberId = "JT_102", isConnected = false, monitoringStatus = "Disconnected")
+                    ),
+                    clientListUrl = com.example.webview.UrlPolicy.CLIENT_LIST_URL,
+                    sourceUrl = com.example.webview.UrlPolicy.CLIENT_LIST_URL
+                )
+            }
+        )
+        assertTrue(fallbackRes.success)
+        assertTrue(fallbackRes.usedWebViewFallback)
+        assertEquals(1, fallbackRes.syncedCount)
+        assertFalse(store.getLocalSubscribersSnapshot().first().activeOnline)
+    }
+
+    @Test
+    fun monitoringSync_handlesAmbiguousColumns_notConnected_blankStatus_andWebViewFallback() = runTest {
+        // Simulates 53 total users where monitoring table has both M. Status (Active) and Status (Disconnected/Not Connected/Blank/Connected)
+        // Ensures Active (Online) is NOT falsely equal to Total (53)!
+        val clientRowsHtml = (1..53).joinToString("\n") { idx ->
+            val mStatus = if (idx == 53) "Inactive" else "Active"
+            "<tr><td>$idx</td><td>JT_$idx</td><td>User $idx</td><td>20 Mbps</td><td>500</td><td>10</td><td>$mStatus</td></tr>"
+        }
+        val clientHtml = """
+            <html><body><table>
+              <thead><tr><th>SL</th><th>ID/IP</th><th>Name</th><th>Package</th><th>Bill</th><th>R.Days</th><th>M. Status</th></tr></thead>
+              <tbody>$clientRowsHtml</tbody>
+            </table></body></html>
+        """.trimIndent()
+
+        // First 20 are Connected; 21..40 Disconnected; 41..50 "Not Connected"; 51..52 blank status; 53 Suspended ("Connected" must still stay non-active!)
+        val monitoringRowsHtml = (1..53).joinToString("\n") { idx ->
+            val connStatusCell = when {
+                idx <= 20 -> "<span class='badge badge-success'>Connected</span>"
+                idx <= 40 -> "<span class='badge badge-danger'>Disconnected</span>"
+                idx <= 50 -> "Not Connected"
+                idx <= 52 -> "" // Blank status cell when Status column exists must NOT default to online
+                else -> "Connected"
+            }
+            "<tr><td>$idx</td><td>JT_$idx</td><td>Active</td><td>$connStatusCell</td><td>10.0.0.$idx</td></tr>"
+        }
+        val monitoringHtml = """
+            <html><body><table>
+              <thead><tr><th>SL</th><th>ID/IP</th><th>M. Status</th><th>Status</th><th>IP Address</th></tr></thead>
+              <tbody>$monitoringRowsHtml</tbody>
+            </table></body></html>
+        """.trimIndent()
+
+        val tempFile = File.createTempFile("mon_53_accuracy_", ".json")
+        tempFile.deleteOnExit()
+        val store = CustomerLocalBridgeStore(tempFile)
+
+        // Part A: Test HTTP monitoring parsing (empty HTTP response falls back to monitoringWebViewFallback)
+        var monFallbackCalled = false
+        val syncService = PppoeClientListSyncService(
+            localStore = store,
+            adminSyncRepository = null,
+            monitoringEndpointUrl = com.example.webview.UrlPolicy.ACTIVE_MONITORING_URL,
+            htmlFetcher = { url, _ ->
+                when {
+                    url.contains("MACResellerMonitoring", ignoreCase = true) ->
+                        // Force HTTP monitoring empty first so monitoringWebViewFallback is verified
+                        HttpFetchOutcome(finalUrl = url, statusCode = 200, body = "<html><body>Loading...</body></html>")
+                    else ->
+                        HttpFetchOutcome(finalUrl = url, statusCode = 200, body = clientHtml)
+                }
+            }
+        )
+
+        val result = syncService.synchronizeFromEndpoint(
+            monitoringWebViewFallback = {
+                monFallbackCalled = true
+                PppoeClientListSyncService.parseMonitoringHtml(monitoringHtml).entries
+            }
+        )
+
+        assertTrue(result.success)
+        assertTrue(monFallbackCalled)
+        assertEquals(53, result.syncedCount)
+
+        val viewModel = PppoeDashboardViewModel(localStore = store, adminSyncRepository = null)
+        val state = viewModel.uiState.first { it.totalCount == 53 && it.hasMonitoringData }
+        assertEquals(53, state.totalCount)
+        assertEquals(20, state.activeCount)
+        assertEquals(32, state.offlineCount)
+        assertEquals(1, state.suspendedCount)
+        assertFalse(store.getLocalSubscribersSnapshot().first { it.subscriberKey == "jt_53" }.activeOnline)
+    }
+
+    @Test
+    fun monitoringJsonAndHtml_parsePingDetailsAndTraffic_andStorePersistsOnDeltaChange() = runTest {
+        val monJson = """
+            {
+              "data": [
+                {
+                  "subscriberId": "JT_102",
+                  "customerName": "Ashraful Islam",
+                  "status": "Connected",
+                  "ipAddress": "10.20.30.102",
+                  "uptime": "1d 02:15:00",
+                  "rxRate": "14.2 Mbps",
+                  "txRate": "6.8 Mbps",
+                  "rxTotal": "18.5 GB",
+                  "txTotal": "3.1 GB",
+                  "pingDetails": "Avg 3 ms • 0% loss"
+                }
+              ]
+            }
+        """.trimIndent()
+        val parsedJson = PppoeClientListSyncService.parseMonitoringJson(monJson)
+        assertEquals(1, parsedJson.size)
+        assertEquals("14.2 Mbps", parsedJson.first().rxRate)
+        assertEquals("6.8 Mbps", parsedJson.first().txRate)
+        assertEquals("Avg 3 ms • 0% loss", parsedJson.first().pingDetails)
+
+        val monHtml = """
+            <html><body><table>
+              <thead><tr><th>ID/IP</th><th>Status</th><th>Traffic</th><th>Ping</th><th>Total Rx</th><th>Total Tx</th></tr></thead>
+              <tbody>
+                <tr><td>JT_105</td><td>Connected</td><td>↓ 22 Mbps / ↑ 9 Mbps</td><td>Avg 4 ms • 0% loss</td><td>5.4 GB</td><td>920 MB</td></tr>
+              </tbody>
+            </table></body></html>
+        """.trimIndent()
+        val parsedHtml = PppoeClientListSyncService.parseMonitoringHtml(monHtml).entries
+        assertEquals(1, parsedHtml.size)
+        assertEquals("22 Mbps", parsedHtml.first().rxRate)
+        assertEquals("9 Mbps", parsedHtml.first().txRate)
+        assertEquals("5.4 GB", parsedHtml.first().rxTotal)
+        assertEquals("920 MB", parsedHtml.first().txTotal)
+        assertEquals("Avg 4 ms • 0% loss", parsedHtml.first().pingDetails)
+
+        val snapshotPayload = """
+            {
+              "ispName": "Rocket ISP",
+              "hasActiveMonitoringSnapshot": true,
+              "activeMonitoringEntries": [
+                {
+                  "subscriberId": "JT_102",
+                  "isConnected": true,
+                  "monitoringStatus": "Connected",
+                  "liveIp": "10.20.30.102",
+                  "uptime": "01:10:00",
+                  "rxRate": "10 Mbps",
+                  "txRate": "4 Mbps",
+                  "rxTotal": "2.1 GB",
+                  "txTotal": "600 MB",
+                  "pingDetails": "Avg 2 ms • 0% loss"
+                }
+              ]
+            }
+        """.trimIndent()
+        val snap = MainPanelDomBridge.parseAutoSyncSnapshotJson(snapshotPayload)!!
+        assertEquals("Avg 2 ms • 0% loss", snap.activeMonitoringEntries.first().pingDetails)
+
+        val tempFile = File.createTempFile("mon_delta_ping_", ".json")
+        tempFile.deleteOnExit()
+        val store = CustomerLocalBridgeStore(tempFile)
+        store.upsertLocalSubscriber(
+            subscriberId = "JT_102",
+            pppoePassword = "1133",
+            customerName = "Ashraful Islam",
+            phoneNumber = "01711000102",
+            packageName = "30 Mbps",
+            monthlyFeeBdt = 800L,
+            dueAmountBdt = 0L,
+            billingCycle = "Monthly",
+            connectionStatus = ConnectionStatus.ACTIVE
+        )
+
+        store.applyAutoSyncSnapshot(snap)
+        val firstSub = store.getLocalSubscribersSnapshot().first { it.subscriberKey == "jt_102" }
+        assertEquals("10 Mbps", firstSub.rxRate)
+        assertEquals("4 Mbps", firstSub.txRate)
+        assertEquals("Avg 2 ms • 0% loss", firstSub.pingDetails)
+        val modAfterFirst = tempFile.lastModified()
+
+        // Re-applying identical monitoring values does NOT rewrite disk
+        Thread.sleep(15L)
+        store.applyAutoSyncSnapshot(snap)
+        assertEquals(modAfterFirst, tempFile.lastModified())
+
+        // Changing pingDetails/traffic DOES update disk & state
+        Thread.sleep(15L)
+        store.applyAutoSyncSnapshot(
+            snap.copy(
+                activeMonitoringEntries = listOf(
+                    snap.activeMonitoringEntries.first().copy(
+                        rxRate = "25 Mbps",
+                        pingDetails = "Avg 5 ms • 0% loss"
+                    )
+                )
+            )
+        )
+        val updatedSub = store.getLocalSubscribersSnapshot().first { it.subscriberKey == "jt_102" }
+        assertEquals("25 Mbps", updatedSub.rxRate)
+        assertEquals("Avg 5 ms • 0% loss", updatedSub.pingDetails)
     }
 }

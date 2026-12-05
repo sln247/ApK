@@ -1,10 +1,13 @@
 package com.example
 
+import android.Manifest
 import android.app.Activity
 import android.content.ActivityNotFoundException
 import android.content.BroadcastReceiver
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
@@ -12,9 +15,11 @@ import android.webkit.WebSettings
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -44,12 +49,16 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
+import androidx.credentials.CredentialManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import androidx.compose.ui.platform.testTag
@@ -69,10 +78,14 @@ import com.example.admin.ui.AdminSyncTab
 import com.example.admin.ui.PppoeDashboardScreen
 import com.example.customer.AdminSyncRepository
 import com.example.customer.AutoSyncSnapshot
+import com.example.customer.CustomerAuthHelper
 import com.example.customer.CustomerLocalBridgeStore
+import com.example.customer.FirestoreCacheManager
 import com.example.customer.MainPanelDomBridge
+import com.example.customer.MonitoringBackgroundSyncService
 import com.example.customer.PppoeClientListSyncService
 import com.example.customer.PppoeEndpointSyncResult
+import com.example.customer.authStateFlow
 import com.example.customer.ui.CustomerAuthScreen
 import com.example.customer.ui.CustomerPortalScreen
 import com.example.network.AndroidConnectivityObserver
@@ -96,6 +109,12 @@ import com.example.ui.theme.RocketCyan
 import com.example.ui.theme.RocketIspTheme
 import com.example.ui.theme.RocketNavy
 import com.example.ui.theme.RocketNavyDeep
+import com.example.updater.AppReleaseInfo
+import com.example.updater.AppUpdateConstants
+import com.example.updater.GitHubReleaseUpdater
+import com.example.updater.InAppUpdateDialog
+import com.example.updater.InAppUpdateManager
+import kotlinx.coroutines.async
 import com.example.webview.DownloadHelper
 import com.example.webview.HeadlessPanelExtractor
 import com.example.webview.RocketWebViewContainer
@@ -264,6 +283,49 @@ private fun RocketIspApp(
     val lifecycleOwner = LocalLifecycleOwner.current
     val appContext = LocalContext.current.applicationContext
     val focusManager = androidx.compose.ui.platform.LocalFocusManager.current
+    val scope = rememberCoroutineScope()
+    val credentialManager = remember(appContext) { CredentialManager.create(appContext) }
+    val firestore = remember(appContext) { FirestoreCacheManager.getFirestore(appContext) }
+    val currentCloudUser by remember { Firebase.auth.authStateFlow() }
+        .collectAsStateWithLifecycle(initialValue = Firebase.auth.currentUser)
+    val latestManagerRelease by remember(currentCloudUser?.uid) {
+        if (currentCloudUser != null) {
+            InAppUpdateManager.observeAppRelease(firestore, AppUpdateConstants.APP_ID_MANAGER)
+        } else {
+            flowOf(null)
+        }
+    }.collectAsStateWithLifecycle(initialValue = null)
+    var dismissedUpdateVersion by rememberSaveable { mutableStateOf(0) }
+    var forceShowUpdateDialog by remember { mutableStateOf(false) }
+    var manuallyFetchedRelease by remember { mutableStateOf<AppReleaseInfo?>(null) }
+    var githubManagerRelease by remember { mutableStateOf<AppReleaseInfo?>(null) }
+    val effectiveGitHubRepo = remember(latestManagerRelease, manuallyFetchedRelease) {
+        GitHubReleaseUpdater.resolveEffectiveGitHubRepo(
+            context = appContext,
+            builtInRepo = BuildConfig.GITHUB_RELEASES_REPO,
+            latestManagerRelease,
+            manuallyFetchedRelease
+        )
+    }
+
+    LaunchedEffect(effectiveGitHubRepo) {
+        val repo = effectiveGitHubRepo ?: return@LaunchedEffect
+        GitHubReleaseUpdater.fetchLatestReleaseForApp(
+            repo = repo,
+            appId = AppUpdateConstants.APP_ID_MANAGER,
+            currentVersionCode = BuildConfig.VERSION_CODE,
+            currentVersionName = BuildConfig.VERSION_NAME
+        ).onSuccess { fetched ->
+            if (fetched != null) {
+                githubManagerRelease = fetched
+            }
+        }
+    }
+
+    val effectiveManagerRelease = GitHubReleaseUpdater.pickBestRelease(
+        githubManagerRelease,
+        GitHubReleaseUpdater.pickBestRelease(latestManagerRelease, manuallyFetchedRelease)
+    )
     var activePortal by rememberSaveable { mutableStateOf(PortalTab.CLOUD_PANEL) }
     var showAdminSyncDialog by remember { mutableStateOf(false) }
     var adminSyncInitialTab by remember { mutableStateOf(AdminSyncTab.SYNC) }
@@ -274,12 +336,40 @@ private fun RocketIspApp(
     }
 
     LaunchedEffect(Unit) {
+        CustomerAuthHelper.attemptAutoSignIn(
+            context = appContext,
+            credentialManager = credentialManager,
+            scope = scope,
+            onAuthSuccess = {},
+            onUnauthenticated = {}
+        )
         withFrameNanos { }
         withContext(Dispatchers.IO) {
             runCatching { WebSettings.getDefaultUserAgent(appContext) }
         }
         delay(100L)
         isWebViewReadyToMount = true
+    }
+
+    var askedPostNotifications by rememberSaveable { mutableStateOf(false) }
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { _ ->
+        MonitoringBackgroundSyncService.start(appContext)
+    }
+
+    LaunchedEffect(uiState.autoSyncedCount, uiState.isAdminCloudConnected) {
+        if (uiState.autoSyncedCount > 0 || uiState.isAdminCloudConnected) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                ContextCompat.checkSelfPermission(appContext, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED &&
+                !askedPostNotifications
+            ) {
+                askedPostNotifications = true
+                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            } else {
+                MonitoringBackgroundSyncService.start(appContext)
+            }
+        }
     }
 
     DisposableEffect(lifecycleOwner) {
@@ -569,8 +659,14 @@ private fun RocketIspApp(
                             val isPanelReady = currentUrl.isNotBlank() &&
                                 UrlPolicy.isTrustedHost(currentHost) &&
                                 !UrlPolicy.isLoginPageUrl(currentUrl)
+                            val monUrl = uiState.lastActiveMonitoringUrl.ifBlank { UrlPolicy.ACTIVE_MONITORING_URL }
                             if (!isPanelReady) {
-                                null
+                                HeadlessPanelExtractor.extractSnapshot(
+                                    context = appContext,
+                                    targetUrl = UrlPolicy.CLIENT_LIST_URL,
+                                    preferredClientListUrl = UrlPolicy.CLIENT_LIST_URL,
+                                    preferredMonitoringUrl = monUrl
+                                )
                             } else {
                                 val waiter = viewModel.beginWebViewFallbackWaiter()
                                 val jsTriggered = withContext(Dispatchers.Main) {
@@ -583,10 +679,10 @@ private fun RocketIspApp(
                                                 includeSameOriginDiscovery = true,
                                                 forceRefetchCurrentUrl = true,
                                                 preferredClientListUrl = UrlPolicy.CLIENT_LIST_URL,
-                                                preferredMonitoringUrl = uiState.lastActiveMonitoringUrl
+                                                preferredMonitoringUrl = monUrl
                                             )
                                         ) { evalResult ->
-                                            if (evalResult == "\"error\"" || evalResult == "null") {
+                                            if (evalResult == "\"login_page\"" || evalResult == "\"error\"" || evalResult == "null") {
                                                 viewModel.cancelWebViewFallbackWaiter()
                                             }
                                         }
@@ -599,10 +695,10 @@ private fun RocketIspApp(
                                         context = appContext,
                                         targetUrl = UrlPolicy.CLIENT_LIST_URL,
                                         preferredClientListUrl = UrlPolicy.CLIENT_LIST_URL,
-                                        preferredMonitoringUrl = uiState.lastActiveMonitoringUrl
+                                        preferredMonitoringUrl = monUrl
                                     )
                                 } else {
-                                    val quickSnap = withTimeoutOrNull(6500L) {
+                                    val quickSnap = withTimeoutOrNull(9500L) {
                                         waiter.await()
                                     } ?: run {
                                         viewModel.cancelWebViewFallbackWaiter()
@@ -615,11 +711,20 @@ private fun RocketIspApp(
                                             context = appContext,
                                             targetUrl = UrlPolicy.CLIENT_LIST_URL,
                                             preferredClientListUrl = UrlPolicy.CLIENT_LIST_URL,
-                                            preferredMonitoringUrl = uiState.lastActiveMonitoringUrl
+                                            preferredMonitoringUrl = monUrl
                                         ) ?: quickSnap
                                     }
                                 }
                             }
+                        }
+                    }
+                    val buildMonitoringWebViewFallback: () -> (suspend () -> List<com.example.customer.ActiveMonitoringEntry>) = {
+                        suspend {
+                            val monUrl = uiState.lastActiveMonitoringUrl.ifBlank { UrlPolicy.ACTIVE_MONITORING_URL }
+                            HeadlessPanelExtractor.extractMonitoringEntries(
+                                context = appContext,
+                                monitoringUrl = monUrl
+                            )
                         }
                     }
 
@@ -644,6 +749,69 @@ private fun RocketIspApp(
                             adminSyncInitialTab = AdminSyncTab.INBOX
                             showAdminSyncDialog = true
                         },
+                        hasAppUpdateAvailable = (effectiveManagerRelease?.versionCode ?: 0) > BuildConfig.VERSION_CODE,
+                        onCheckAppUpdate = {
+                            val current = Firebase.auth.currentUser
+                            val repoNow = GitHubReleaseUpdater.resolveEffectiveGitHubRepo(
+                                context = appContext,
+                                builtInRepo = BuildConfig.GITHUB_RELEASES_REPO,
+                                latestManagerRelease,
+                                manuallyFetchedRelease
+                            )
+                            if (current == null && repoNow.isNullOrBlank()) {
+                                adminSyncInitialTab = AdminSyncTab.UPDATES
+                                showAdminSyncDialog = true
+                            } else {
+                                scope.launch {
+                                    val fsDeferred = if (current != null) {
+                                        async {
+                                            InAppUpdateManager.fetchLatestReleaseOnce(
+                                                db = firestore,
+                                                appId = AppUpdateConstants.APP_ID_MANAGER
+                                            )
+                                        }
+                                    } else null
+                                    val fsResult = fsDeferred?.await()
+                                    val fsFetched = fsResult?.getOrNull()
+                                    val refreshedRepo = GitHubReleaseUpdater.resolveEffectiveGitHubRepo(
+                                        context = appContext,
+                                        builtInRepo = BuildConfig.GITHUB_RELEASES_REPO,
+                                        fsFetched,
+                                        latestManagerRelease,
+                                        manuallyFetchedRelease
+                                    )
+                                    val ghResult = if (!refreshedRepo.isNullOrBlank()) {
+                                        GitHubReleaseUpdater.fetchLatestReleaseForApp(
+                                            repo = refreshedRepo,
+                                            appId = AppUpdateConstants.APP_ID_MANAGER,
+                                            currentVersionCode = BuildConfig.VERSION_CODE,
+                                            currentVersionName = BuildConfig.VERSION_NAME
+                                        )
+                                    } else null
+                                    val ghFetched = ghResult?.getOrNull()
+                                    if (ghFetched != null) {
+                                        githubManagerRelease = ghFetched
+                                    }
+                                    val resolved = GitHubReleaseUpdater.pickBestRelease(
+                                        ghFetched ?: githubManagerRelease,
+                                        fsFetched ?: latestManagerRelease
+                                    )
+                                    if (resolved != null && resolved.versionCode > BuildConfig.VERSION_CODE) {
+                                        manuallyFetchedRelease = resolved
+                                        forceShowUpdateDialog = true
+                                    } else {
+                                        val ghErr = ghResult?.exceptionOrNull()?.message
+                                        val fsErr = fsResult?.exceptionOrNull()?.message
+                                        val message = when {
+                                            !ghErr.isNullOrBlank() && fsFetched == null && latestManagerRelease == null -> ghErr
+                                            !fsErr.isNullOrBlank() && ghResult == null -> fsErr
+                                            else -> appContext.getString(R.string.updater_up_to_date, BuildConfig.VERSION_NAME)
+                                        }
+                                        viewModel.emitSnackbar(message)
+                                    }
+                                }
+                            }
+                        },
                         onShowMessage = { msg -> viewModel.emitSnackbar(msg) },
                         onSyncLatestFromPanel = {
                             if (!uiState.isOnline) {
@@ -653,7 +821,8 @@ private fun RocketIspApp(
                                 )
                             } else {
                                 val syncResult = viewModel.synchronizeClientListEndpoint(
-                                    webViewFallbackFetcher = buildClientListWebViewFallback()
+                                    webViewFallbackFetcher = buildClientListWebViewFallback(),
+                                    monitoringWebViewFallback = buildMonitoringWebViewFallback()
                                 )
                                 when {
                                     syncResult.success -> PanelRefreshOutcome(
@@ -716,6 +885,7 @@ private fun RocketIspApp(
                             errorMessage = appContext.getString(R.string.dashboard_refresh_offline)
                         )
                     } else {
+                        val monUrl = uiState.lastActiveMonitoringUrl.ifBlank { UrlPolicy.ACTIVE_MONITORING_URL }
                         viewModel.synchronizeClientListEndpoint(
                             webViewFallbackFetcher = suspend {
                                 val currentUrl = withContext(Dispatchers.Main) {
@@ -728,7 +898,12 @@ private fun RocketIspApp(
                                     UrlPolicy.isTrustedHost(currentHost) &&
                                     !UrlPolicy.isLoginPageUrl(currentUrl)
                                 if (!isPanelReady) {
-                                    null
+                                    HeadlessPanelExtractor.extractSnapshot(
+                                        context = appContext,
+                                        targetUrl = UrlPolicy.CLIENT_LIST_URL,
+                                        preferredClientListUrl = UrlPolicy.CLIENT_LIST_URL,
+                                        preferredMonitoringUrl = monUrl
+                                    )
                                 } else {
                                     val waiter = viewModel.beginWebViewFallbackWaiter()
                                     val jsTriggered = withContext(Dispatchers.Main) {
@@ -741,10 +916,10 @@ private fun RocketIspApp(
                                                     includeSameOriginDiscovery = true,
                                                     forceRefetchCurrentUrl = true,
                                                     preferredClientListUrl = UrlPolicy.CLIENT_LIST_URL,
-                                                    preferredMonitoringUrl = uiState.lastActiveMonitoringUrl
+                                                    preferredMonitoringUrl = monUrl
                                                 )
                                             ) { evalResult ->
-                                                if (evalResult == "\"error\"" || evalResult == "null") {
+                                                if (evalResult == "\"login_page\"" || evalResult == "\"error\"" || evalResult == "null") {
                                                     viewModel.cancelWebViewFallbackWaiter()
                                                 }
                                             }
@@ -757,10 +932,10 @@ private fun RocketIspApp(
                                             context = appContext,
                                             targetUrl = UrlPolicy.CLIENT_LIST_URL,
                                             preferredClientListUrl = UrlPolicy.CLIENT_LIST_URL,
-                                            preferredMonitoringUrl = uiState.lastActiveMonitoringUrl
+                                            preferredMonitoringUrl = monUrl
                                         )
                                     } else {
-                                        val quickSnap = withTimeoutOrNull(6500L) {
+                                        val quickSnap = withTimeoutOrNull(9500L) {
                                             waiter.await()
                                         } ?: run {
                                             viewModel.cancelWebViewFallbackWaiter()
@@ -773,11 +948,17 @@ private fun RocketIspApp(
                                                 context = appContext,
                                                 targetUrl = UrlPolicy.CLIENT_LIST_URL,
                                                 preferredClientListUrl = UrlPolicy.CLIENT_LIST_URL,
-                                                preferredMonitoringUrl = uiState.lastActiveMonitoringUrl
+                                                preferredMonitoringUrl = monUrl
                                             ) ?: quickSnap
                                         }
                                     }
                                 }
+                            },
+                            monitoringWebViewFallback = suspend {
+                                HeadlessPanelExtractor.extractMonitoringEntries(
+                                    context = appContext,
+                                    monitoringUrl = monUrl
+                                )
                             }
                         )
                     }
@@ -794,6 +975,30 @@ private fun RocketIspApp(
                     onExitApp()
                 },
                 onDismiss = viewModel::dismissExitConfirmation
+            )
+        }
+
+        val pendingManagerUpdate = effectiveManagerRelease
+        if (!uiState.isSplashVisible &&
+            pendingManagerUpdate != null &&
+            (
+                InAppUpdateManager.shouldPromptUpdate(
+                    release = pendingManagerUpdate,
+                    currentVersionCode = BuildConfig.VERSION_CODE,
+                    dismissedVersionCode = dismissedUpdateVersion
+                ) || (forceShowUpdateDialog && pendingManagerUpdate.versionCode > BuildConfig.VERSION_CODE)
+            )
+        ) {
+            InAppUpdateDialog(
+                release = pendingManagerUpdate,
+                currentVersionName = BuildConfig.VERSION_NAME,
+                currentVersionCode = BuildConfig.VERSION_CODE,
+                firestore = firestore,
+                onShowMessage = { msg -> viewModel.emitSnackbar(msg) },
+                onDismissLater = {
+                    dismissedUpdateVersion = pendingManagerUpdate.versionCode
+                    forceShowUpdateDialog = false
+                }
             )
         }
     }

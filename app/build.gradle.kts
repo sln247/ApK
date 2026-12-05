@@ -16,11 +16,22 @@ android {
     applicationId = "com.rocketisp.manager"
     minSdk = 24
     targetSdk = 36
-    versionCode = 1
-    versionName = "1.0"
+    val resolvedVersionCode = (project.findProperty("appVersionCode") as? String)?.toIntOrNull() ?: 3
+    val resolvedVersionName = (project.findProperty("appVersionName") as? String)?.takeIf { it.isNotBlank() } ?: "1.2"
+    val envRepo = rootProject.file(".env").takeIf { it.exists() }?.readLines()
+      ?.firstOrNull { it.trim().startsWith("GITHUB_RELEASES_REPO=") }
+      ?.substringAfter("=")?.trim()?.removeSurrounding("\"")?.orEmpty().orEmpty()
+    val resolvedGitHubRepo = (
+      (project.findProperty("githubRepo") as? String)?.takeIf { it.isNotBlank() }
+        ?: System.getenv("GITHUB_RELEASES_REPO")?.takeIf { it.isNotBlank() }
+        ?: envRepo
+    ).replace("\"", "")
+    versionCode = resolvedVersionCode
+    versionName = resolvedVersionName
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     buildConfigField("String", "CUSTOMER_AUTH_URL", "\"\"")
+    buildConfigField("String", "GITHUB_RELEASES_REPO", "\"$resolvedGitHubRepo\"")
   }
 
   // Do not remove or modify these signingConfigs. They are necessary for building, installing,

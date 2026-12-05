@@ -984,6 +984,7 @@ class CustomerPortalRepository(
             rxTotal = safeStr("rxTotal"),
             txTotal = safeStr("txTotal"),
             nasInterface = safeStr("nasInterface"),
+            pingDetails = safeStr("pingDetails"),
             createdAt = safeTs("createdAt"),
             updatedAt = safeTs("updatedAt")
         )

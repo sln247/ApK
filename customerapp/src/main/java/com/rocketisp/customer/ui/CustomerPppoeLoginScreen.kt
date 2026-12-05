@@ -40,6 +40,7 @@ import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Login
 import androidx.compose.material.icons.rounded.Person
+import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
@@ -105,6 +106,8 @@ fun CustomerPppoeLoginScreen(
     credentialManager: CredentialManager,
     isAutoSigningIn: Boolean,
     onLoginSuccess: (subscriberId: String) -> Unit,
+    hasAppUpdateAvailable: Boolean = false,
+    onCheckAppUpdate: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
     viewModel: CustomerLoginViewModel = viewModel()
 ) {
@@ -214,6 +217,8 @@ fun CustomerPppoeLoginScreen(
         onSubmit = submitCredentialsLogin,
         onGoogleSignInClick = connectGoogleFirebaseAuth,
         onSwitchAccountClick = switchFirebaseAuthAccount,
+        hasAppUpdateAvailable = hasAppUpdateAvailable,
+        onCheckAppUpdate = onCheckAppUpdate,
         modifier = modifier
     )
 }
@@ -233,6 +238,8 @@ fun CustomerLoginContent(
     onSubmit: () -> Unit,
     onGoogleSignInClick: () -> Unit,
     onSwitchAccountClick: () -> Unit,
+    hasAppUpdateAvailable: Boolean = false,
+    onCheckAppUpdate: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val colorScheme = MaterialTheme.colorScheme
@@ -284,14 +291,43 @@ fun CustomerLoginContent(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     modifier = Modifier.padding(horizontal = 24.dp, vertical = 28.dp)
                 ) {
-                    Image(
-                        painter = painterResource(id = R.drawable.img_rocket_logo),
-                        contentDescription = stringResource(R.string.cd_brand_logo),
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier
-                            .size(56.dp)
-                            .clip(RoundedCornerShape(16.dp))
-                    )
+                    Box(modifier = Modifier.fillMaxWidth()) {
+                        Image(
+                            painter = painterResource(id = R.drawable.img_rocket_logo),
+                            contentDescription = stringResource(R.string.cd_brand_logo),
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .size(56.dp)
+                                .clip(RoundedCornerShape(16.dp))
+                                .align(Alignment.Center)
+                        )
+                        if (onCheckAppUpdate != null) {
+                            IconButton(
+                                onClick = onCheckAppUpdate,
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .align(Alignment.TopEnd)
+                                    .testTag("customer_login_check_update_button")
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.SystemUpdate,
+                                        contentDescription = stringResource(R.string.action_check_updates),
+                                        tint = if (hasAppUpdateAvailable) StatusSuccess else colorScheme.onSurfaceVariant
+                                    )
+                                    if (hasAppUpdateAvailable) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(8.dp)
+                                                .clip(CircleShape)
+                                                .background(StatusSuccess)
+                                                .align(Alignment.TopEnd)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
 
                     if (!ispName.isNullOrBlank()) {
                         Spacer(modifier = Modifier.height(12.dp))

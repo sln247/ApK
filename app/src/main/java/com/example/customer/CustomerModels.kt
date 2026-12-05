@@ -228,6 +228,7 @@ data class SyncedSubscriber(
     val rxTotal: String = "",
     val txTotal: String = "",
     val nasInterface: String = "",
+    val pingDetails: String = "",
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 )
@@ -321,7 +322,8 @@ data class ActiveMonitoringEntry(
     val txTotal: String = "",
     val nasInterface: String = "",
     val isConnected: Boolean = true,
-    val monitoringStatus: String = ""
+    val monitoringStatus: String = "",
+    val pingDetails: String = ""
 )
 
 data class AutoSyncSnapshot(

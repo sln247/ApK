@@ -1,7 +1,12 @@
 package com.example.customer
 
 import android.content.Context
+import android.util.Base64
 import com.example.R
+import com.example.updater.ApkUploadProgress
+import com.example.updater.AppReleaseInfo
+import com.example.updater.AppUpdateConstants
+import com.example.updater.InAppUpdateManager
 import com.google.firebase.Firebase
 import com.google.firebase.Timestamp
 import com.google.firebase.auth.FirebaseAuth
@@ -14,7 +19,10 @@ import com.google.firebase.firestore.FirebaseFirestoreException
 import com.google.firebase.firestore.Source
 import com.google.firebase.firestore.snapshots
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
@@ -25,7 +33,14 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
+import java.io.File
+import java.io.RandomAccessFile
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 
 class AdminSyncRepository(
     private val db: FirebaseFirestore,
@@ -145,7 +160,8 @@ class AdminSyncRepository(
                         txRate = c.txRate.ifBlank { existing.txRate },
                         rxTotal = c.rxTotal.ifBlank { existing.rxTotal },
                         txTotal = c.txTotal.ifBlank { existing.txTotal },
-                        nasInterface = c.nasInterface.ifBlank { existing.nasInterface }
+                        nasInterface = c.nasInterface.ifBlank { existing.nasInterface },
+                        pingDetails = c.pingDetails.ifBlank { existing.pingDetails }
                     )
                 } else {
                     c
@@ -377,6 +393,7 @@ class AdminSyncRepository(
             val existingRxTotal = existingSnap.getString("rxTotal").orEmpty().take(32)
             val existingTxTotal = existingSnap.getString("txTotal").orEmpty().take(32)
             val existingNas = existingSnap.getString("nasInterface").orEmpty().take(60)
+            val existingPingDetails = existingSnap.getString("pingDetails").orEmpty().take(120)
 
             val claimRef = currentDb().collection("subscriber_claims").document(claimToken)
             val existingClaimSnap = claimRef.get().await()
@@ -443,6 +460,7 @@ class AdminSyncRepository(
                         "rxTotal" to "",
                         "txTotal" to "",
                         "nasInterface" to "",
+                        "pingDetails" to "",
                         "createdAt" to FieldValue.serverTimestamp(),
                         "updatedAt" to FieldValue.serverTimestamp()
                     )
@@ -503,7 +521,8 @@ class AdminSyncRepository(
                     txRate = existingTxRate,
                     rxTotal = existingRxTotal,
                     txTotal = existingTxTotal,
-                    nasInterface = existingNas
+                    nasInterface = existingNas,
+                    pingDetails = existingPingDetails
                 )
             )
             Result.success(Unit)
@@ -727,32 +746,86 @@ class AdminSyncRepository(
                             MainPanelDomBridge.normalizeSubscriberKey(entry.subscriberId).length >= 2
                     }
                     .associateBy { MainPanelDomBridge.normalizeSubscriberKey(it.subscriberId) }
+                val validRowByKey = validRows.associateBy {
+                    MainPanelDomBridge.normalizeSubscriberKey(it.subscriberId)
+                }
+                val targetKeys = (existingSubsByKey.keys + validRowByKey.keys).toSet()
 
-                existingSubsByKey.values.forEach { doc ->
-                    val entry = monitoringByKey[doc.id]
-                    val monUpdates = mutableMapOf<String, Any>(
-                        "hasMonitoringSnapshot" to true,
-                        "activeOnline" to (entry != null),
-                        "liveIp" to (entry?.liveIp?.trim()?.take(64) ?: ""),
-                        "uptime" to (entry?.uptime?.trim()?.take(40) ?: ""),
-                        "callerIdMac" to (entry?.callerIdMac?.trim()?.take(40) ?: ""),
-                        "rxRate" to (entry?.rxRate?.trim()?.take(32) ?: ""),
-                        "txRate" to (entry?.txRate?.trim()?.take(32) ?: ""),
-                        "rxTotal" to (entry?.rxTotal?.trim()?.take(32) ?: ""),
-                        "txTotal" to (entry?.txTotal?.trim()?.take(32) ?: ""),
-                        "nasInterface" to (entry?.nasInterface?.trim()?.take(60) ?: ""),
-                        "syncedByAdminUid" to currentUser.uid,
-                        "updatedAt" to FieldValue.serverTimestamp()
+                targetKeys.forEach { subKey ->
+                    val doc = existingSubsByKey[subKey]
+                    val row = validRowByKey[subKey]
+                    if (doc == null && row == null) return@forEach
+
+                    val effectiveConnStatus = row?.connectionStatus?.name
+                        ?: doc?.getString("connectionStatus").orEmpty()
+                    val effectiveRawStatus = row?.rawPanelStatus?.ifBlank {
+                        doc?.getString("rawPanelStatus").orEmpty()
+                    } ?: doc?.getString("rawPanelStatus").orEmpty()
+                    val isSuspended = com.example.admin.PppoeDashboardViewModel.isSubscriberSuspendedRaw(
+                        connectionStatus = effectiveConnStatus,
+                        rawPanelStatus = effectiveRawStatus
                     )
-                    if (entry != null) {
-                        if (doc.getString("ipAddress").isNullOrBlank() && entry.liveIp.isNotBlank()) {
-                            monUpdates["ipAddress"] = entry.liveIp.trim().take(64)
-                        }
-                        if (doc.getString("macAddress").isNullOrBlank() && entry.callerIdMac.isNotBlank()) {
-                            monUpdates["macAddress"] = entry.callerIdMac.trim().take(32)
-                        }
+
+                    val entry = monitoringByKey[subKey]
+                    val isOnlineNow = (entry?.isConnected == true) && !isSuspended
+                    val nextLiveIp = if (isOnlineNow) entry?.liveIp?.trim()?.take(64).orEmpty() else ""
+                    val nextUptime = if (isOnlineNow) entry?.uptime?.trim()?.take(40).orEmpty() else ""
+                    val nextCallerMac = entry?.callerIdMac?.trim()?.take(40).orEmpty()
+                    val nextRxRate = if (isOnlineNow) entry?.rxRate?.trim()?.take(32).orEmpty() else ""
+                    val nextTxRate = if (isOnlineNow) entry?.txRate?.trim()?.take(32).orEmpty() else ""
+                    val nextRxTotal = entry?.rxTotal?.trim()?.take(32).orEmpty()
+                    val nextTxTotal = entry?.txTotal?.trim()?.take(32).orEmpty()
+                    val nextNas = entry?.nasInterface?.trim()?.take(60).orEmpty()
+                    val nextPingDetails = if (isOnlineNow) entry?.pingDetails?.trim()?.take(120).orEmpty() else ""
+
+                    val backfillIp = if (entry != null) {
+                        val existingIp = row?.ipAddress?.ifBlank { doc?.getString("ipAddress").orEmpty() }
+                            ?: doc?.getString("ipAddress").orEmpty()
+                        if (existingIp.isBlank() && entry.liveIp.isNotBlank()) entry.liveIp.trim().take(64) else null
+                    } else null
+                    val backfillMac = if (entry != null) {
+                        val existingMac = row?.macAddress?.ifBlank { doc?.getString("macAddress").orEmpty() }
+                            ?: doc?.getString("macAddress").orEmpty()
+                        if (existingMac.isBlank() && entry.callerIdMac.isNotBlank()) entry.callerIdMac.trim().take(32) else null
+                    } else null
+
+                    val monChanged = doc == null ||
+                        (doc.getBoolean("hasMonitoringSnapshot") ?: false) != true ||
+                        (doc.getBoolean("activeOnline") ?: false) != isOnlineNow ||
+                        doc.getString("liveIp").orEmpty() != nextLiveIp ||
+                        doc.getString("uptime").orEmpty() != nextUptime ||
+                        doc.getString("callerIdMac").orEmpty() != nextCallerMac ||
+                        doc.getString("rxRate").orEmpty() != nextRxRate ||
+                        doc.getString("txRate").orEmpty() != nextTxRate ||
+                        doc.getString("rxTotal").orEmpty() != nextRxTotal ||
+                        doc.getString("txTotal").orEmpty() != nextTxTotal ||
+                        doc.getString("nasInterface").orEmpty() != nextNas ||
+                        doc.getString("pingDetails").orEmpty() != nextPingDetails ||
+                        backfillIp != null ||
+                        backfillMac != null
+
+                    if (monChanged) {
+                        val monUpdates = mutableMapOf<String, Any>(
+                            "hasMonitoringSnapshot" to true,
+                            "activeOnline" to isOnlineNow,
+                            "liveIp" to nextLiveIp,
+                            "uptime" to nextUptime,
+                            "callerIdMac" to nextCallerMac,
+                            "rxRate" to nextRxRate,
+                            "txRate" to nextTxRate,
+                            "rxTotal" to nextRxTotal,
+                            "txTotal" to nextTxTotal,
+                            "nasInterface" to nextNas,
+                            "pingDetails" to nextPingDetails,
+                            "syncedByAdminUid" to currentUser.uid,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                        if (backfillIp != null) monUpdates["ipAddress"] = backfillIp
+                        if (backfillMac != null) monUpdates["macAddress"] = backfillMac
+                        val targetRef = doc?.reference ?: currentDb().collection("subscribers").document(subKey)
+                        ops += { batch -> batch.update(targetRef, monUpdates) }
+                        uploadedCount++
                     }
-                    ops += { batch -> batch.update(doc.reference, monUpdates) }
                 }
             }
 
@@ -893,6 +966,7 @@ class AdminSyncRepository(
                                 "rxTotal" to sub.rxTotal.trim().take(32),
                                 "txTotal" to sub.txTotal.trim().take(32),
                                 "nasInterface" to sub.nasInterface.trim().take(60),
+                                "pingDetails" to sub.pingDetails.trim().take(120),
                                 "createdAt" to FieldValue.serverTimestamp(),
                                 "updatedAt" to FieldValue.serverTimestamp()
                             )
@@ -910,12 +984,30 @@ class AdminSyncRepository(
                     val localSeconds = sub.updatedAt?.seconds ?: 0L
                     val cloudSeconds = existingSnap.getTimestamp("updatedAt")?.seconds ?: 0L
                     val localIsNewer = localSeconds > cloudSeconds
+                    val isLocalSuspended = com.example.admin.PppoeDashboardViewModel.isSubscriberSuspendedRaw(
+                        connectionStatus = safeStatus.name,
+                        rawPanelStatus = sub.rawPanelStatus
+                    )
+                    val effectiveOnline = sub.activeOnline && !isLocalSuspended
                     val fieldChanged = existingSnap.getString("customerName").orEmpty() != safeName ||
                         existingSnap.getString("packageName").orEmpty() != safePkg ||
                         (existingSnap.getLong("monthlyFeeBdt") ?: 0L) != safeMonthly ||
                         (existingSnap.getLong("dueAmountBdt") ?: 0L) != safeDue ||
                         existingSnap.getString("connectionStatus").orEmpty() != safeStatus.name ||
-                        existingSnap.getString("phoneNumber").orEmpty() != safePhone
+                        existingSnap.getString("phoneNumber").orEmpty() != safePhone ||
+                        existingSnap.getString("billingCycle").orEmpty() != safeCycle ||
+                        existingSnap.getString("rawPanelStatus").orEmpty() != sub.rawPanelStatus.trim().take(40) ||
+                        (sub.hasMonitoringSnapshot && (
+                            (existingSnap.getBoolean("hasMonitoringSnapshot") ?: false) != true ||
+                                (existingSnap.getBoolean("activeOnline") ?: false) != effectiveOnline ||
+                                existingSnap.getString("liveIp").orEmpty() != (if (effectiveOnline) sub.liveIp.trim().take(64) else "") ||
+                                existingSnap.getString("uptime").orEmpty() != (if (effectiveOnline) sub.uptime.trim().take(40) else "") ||
+                                existingSnap.getString("rxRate").orEmpty() != (if (effectiveOnline) sub.rxRate.trim().take(32) else "") ||
+                                existingSnap.getString("txRate").orEmpty() != (if (effectiveOnline) sub.txRate.trim().take(32) else "") ||
+                                existingSnap.getString("rxTotal").orEmpty() != sub.rxTotal.trim().take(32) ||
+                                existingSnap.getString("txTotal").orEmpty() != sub.txTotal.trim().take(32) ||
+                                existingSnap.getString("pingDetails").orEmpty() != (if (effectiveOnline) sub.pingDetails.trim().take(120) else "")
+                            ))
                     val shouldUpdateFields = localIsNewer || fieldChanged
                     val needsSubUpdate = !existingClaim.matches(CLAIM_TOKEN_REGEX) ||
                         existingClaim != claimToken ||
@@ -960,15 +1052,16 @@ class AdminSyncRepository(
                                 subUpdates["macAddress"] = sub.macAddress.trim().take(32)
                                 if (sub.hasMonitoringSnapshot) {
                                     subUpdates["hasMonitoringSnapshot"] = true
-                                    subUpdates["activeOnline"] = sub.activeOnline
-                                    subUpdates["liveIp"] = sub.liveIp.trim().take(64)
-                                    subUpdates["uptime"] = sub.uptime.trim().take(40)
+                                    subUpdates["activeOnline"] = effectiveOnline
+                                    subUpdates["liveIp"] = if (effectiveOnline) sub.liveIp.trim().take(64) else ""
+                                    subUpdates["uptime"] = if (effectiveOnline) sub.uptime.trim().take(40) else ""
                                     subUpdates["callerIdMac"] = sub.callerIdMac.trim().take(40)
-                                    subUpdates["rxRate"] = sub.rxRate.trim().take(32)
-                                    subUpdates["txRate"] = sub.txRate.trim().take(32)
+                                    subUpdates["rxRate"] = if (effectiveOnline) sub.rxRate.trim().take(32) else ""
+                                    subUpdates["txRate"] = if (effectiveOnline) sub.txRate.trim().take(32) else ""
                                     subUpdates["rxTotal"] = sub.rxTotal.trim().take(32)
                                     subUpdates["txTotal"] = sub.txTotal.trim().take(32)
                                     subUpdates["nasInterface"] = sub.nasInterface.trim().take(60)
+                                    subUpdates["pingDetails"] = if (effectiveOnline) sub.pingDetails.trim().take(120) else ""
                                 }
                             }
                             ops += { batch -> batch.update(subRef, subUpdates) }
@@ -1136,6 +1229,7 @@ class AdminSyncRepository(
                         "rxTotal" to "",
                         "txTotal" to "",
                         "nasInterface" to "",
+                        "pingDetails" to "",
                         "createdAt" to FieldValue.serverTimestamp(),
                         "updatedAt" to FieldValue.serverTimestamp()
                     )
@@ -1197,7 +1291,8 @@ class AdminSyncRepository(
             txRate = existingSubSnap?.getString("txRate").orEmpty(),
             rxTotal = existingSubSnap?.getString("rxTotal").orEmpty(),
             txTotal = existingSubSnap?.getString("txTotal").orEmpty(),
-            nasInterface = existingSubSnap?.getString("nasInterface").orEmpty()
+            nasInterface = existingSubSnap?.getString("nasInterface").orEmpty(),
+            pingDetails = existingSubSnap?.getString("pingDetails").orEmpty()
         )
         return ops to syncedSub
     }
@@ -2108,6 +2203,385 @@ class AdminSyncRepository(
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun observeAppReleases(): Flow<List<AppReleaseInfo>> =
+        FirestoreCacheManager.cacheEpoch.flatMapLatest {
+            InAppUpdateManager.observeAllReleases(currentDb())
+        }
+
+    suspend fun publishChunkedApkRelease(
+        appId: String,
+        appName: String,
+        packageName: String,
+        versionCode: Int,
+        versionName: String,
+        releaseNotes: String,
+        isMandatory: Boolean,
+        apkFile: File,
+        apkSha256: String,
+        onProgress: (ApkUploadProgress) -> Unit
+    ): Result<AppReleaseInfo> = withContext(Dispatchers.IO) {
+        val path = "${AppUpdateConstants.APP_RELEASES_COLLECTION}/$appId"
+        try {
+            val adminUid = requireAdminUid()
+            val isVerifiedAdmin = verifyAdminStatus(auth.currentUser)
+            require(isVerifiedAdmin) {
+                "Signed-in Google account (${auth.currentUser?.email ?: adminUid}) is not authorized as ISP Admin."
+            }
+            require(appId == AppUpdateConstants.APP_ID_MANAGER || appId == AppUpdateConstants.APP_ID_CARE) {
+                "Unsupported app release ID."
+            }
+            require(versionCode in 1..1_000_000) { "Version code must be between 1 and 1,000,000." }
+            require(versionName.trim().isNotEmpty()) { "Version name is required." }
+            require(apkFile.exists() && apkFile.length() in 1024L..AppUpdateConstants.MAX_APK_BYTES) {
+                "Selected APK file is missing or exceeds 100 MB limit."
+            }
+
+            val totalBytes = apkFile.length()
+            val chunkSize = AppUpdateConstants.CHUNK_RAW_BYTES
+            val totalChunks = ((totalBytes + chunkSize - 1L) / chunkSize).toInt()
+            require(totalChunks in 1..500) { "APK chunk count ($totalChunks) exceeds allowed limit (500)." }
+
+            val cleanName = appName.trim().take(60).ifBlank {
+                if (appId == AppUpdateConstants.APP_ID_CARE) "Rocket Care" else "Rocket ISP Manager"
+            }
+            val cleanPkg = packageName.trim().take(80).ifBlank {
+                if (appId == AppUpdateConstants.APP_ID_CARE) "com.rocketisp.customer" else "com.rocketisp.manager"
+            }
+            val cleanVersionName = versionName.trim().take(32)
+            val cleanNotes = releaseNotes.trim().take(2000)
+            val cleanSha = apkSha256.trim().lowercase()
+
+            onProgress(
+                ApkUploadProgress(
+                    currentChunk = 0,
+                    totalChunks = totalChunks,
+                    stageLabel = "Checking Cloud server (${totalChunks} parts, ${InAppUpdateManager.formatBytes(totalBytes)})…"
+                )
+            )
+
+            val bundleId = "b_v${versionCode}_${System.currentTimeMillis()}"
+            val firestore = currentDb()
+            val releaseRef = firestore.collection(AppUpdateConstants.APP_RELEASES_COLLECTION).document(appId)
+            val existingSnap = withTimeout(20_000L) {
+                runCatching { releaseRef.get(Source.SERVER).await() }
+                    .getOrElse { releaseRef.get().await() }
+            }
+            val previousBundleId = existingSnap.getString("packageBundleId").orEmpty()
+
+            val chunksCol = releaseRef.collection("packages").document(bundleId).collection("chunks")
+            val nextChunkIdx = AtomicInteger(0)
+            val completedChunks = AtomicInteger(0)
+            val uploadedBytes = AtomicLong(0L)
+            val fileReadLock = Any()
+
+            onProgress(
+                ApkUploadProgress(
+                    currentChunk = 0,
+                    totalChunks = totalChunks,
+                    stageLabel = "Uploading part 1 of $totalChunks (0 B / ${InAppUpdateManager.formatBytes(totalBytes)})…"
+                )
+            )
+
+            RandomAccessFile(apkFile, "r").use { raf ->
+                val workerCount = minOf(3, totalChunks)
+                coroutineScope {
+                    repeat(workerCount) {
+                        launch {
+                            val localBuffer = ByteArray(chunkSize)
+                            while (true) {
+                                val index = nextChunkIdx.getAndIncrement()
+                                if (index >= totalChunks) break
+
+                                val offset = index.toLong() * chunkSize.toLong()
+                                val expectedLen = minOf(chunkSize.toLong(), totalBytes - offset).toInt()
+                                var readTotal = 0
+                                synchronized(fileReadLock) {
+                                    raf.seek(offset)
+                                    while (readTotal < expectedLen) {
+                                        val r = raf.read(localBuffer, readTotal, expectedLen - readTotal)
+                                        if (r == -1) break
+                                        readTotal += r
+                                    }
+                                }
+                                if (readTotal <= 0) {
+                                    throw IllegalStateException("Unexpected EOF while reading APK part ${index + 1}/$totalChunks.")
+                                }
+
+                                val encoded = Base64.encodeToString(localBuffer, 0, readTotal, Base64.NO_WRAP)
+                                val docId = InAppUpdateManager.formatChunkDocId(index)
+                                val payload = mapOf<String, Any>(
+                                    "appId" to appId,
+                                    "packageBundleId" to bundleId,
+                                    "chunkIndex" to index,
+                                    "dataBase64" to encoded,
+                                    "updatedAt" to FieldValue.serverTimestamp()
+                                )
+
+                                uploadChunkWithRetry(chunksCol.document(docId), payload, index, totalChunks)
+
+                                val done = completedChunks.incrementAndGet()
+                                val doneBytes = uploadedBytes.addAndGet(readTotal.toLong()).coerceAtMost(totalBytes)
+                                onProgress(
+                                    ApkUploadProgress(
+                                        currentChunk = done,
+                                        totalChunks = totalChunks,
+                                        stageLabel = "Uploading part $done/$totalChunks (${InAppUpdateManager.formatBytes(doneBytes)} / ${InAppUpdateManager.formatBytes(totalBytes)})"
+                                    )
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            onProgress(
+                ApkUploadProgress(
+                    currentChunk = totalChunks,
+                    totalChunks = totalChunks,
+                    stageLabel = "Publishing cloud release notice to installed apps…"
+                )
+            )
+
+            val latestServerSnap = runCatching {
+                withTimeout(15_000L) { releaseRef.get(Source.SERVER).await() }
+            }.getOrDefault(existingSnap)
+
+            val updatePayload = mapOf(
+                "appName" to cleanName,
+                "packageName" to cleanPkg,
+                "versionCode" to versionCode,
+                "versionName" to cleanVersionName,
+                "releaseNotes" to cleanNotes,
+                "deliveryMode" to AppUpdateConstants.DELIVERY_MODE_FIRESTORE_CHUNKS,
+                "packageBundleId" to bundleId,
+                "chunkCount" to totalChunks,
+                "apkSizeBytes" to totalBytes,
+                "apkSha256" to cleanSha,
+                "apkDownloadUrl" to "",
+                "isMandatory" to isMandatory,
+                "publishedByUid" to adminUid,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+
+            if (!latestServerSnap.exists()) {
+                val createPayload = updatePayload + mapOf(
+                    "appId" to appId,
+                    "createdAt" to FieldValue.serverTimestamp()
+                )
+                try {
+                    withTimeout(25_000L) { releaseRef.set(createPayload).await() }
+                } catch (e: FirebaseFirestoreException) {
+                    if (e.code == FirebaseFirestoreException.Code.ALREADY_EXISTS ||
+                        e.code == FirebaseFirestoreException.Code.PERMISSION_DENIED
+                    ) {
+                        withTimeout(25_000L) { releaseRef.update(updatePayload).await() }
+                    } else {
+                        throw e
+                    }
+                }
+            } else {
+                withTimeout(25_000L) { releaseRef.update(updatePayload).await() }
+            }
+
+            if (previousBundleId.isNotBlank() && previousBundleId != bundleId) {
+                runCatching { deleteBundleChunksBestEffort(releaseRef, previousBundleId) }
+            }
+
+            Result.success(
+                AppReleaseInfo(
+                    appId = appId,
+                    appName = cleanName,
+                    packageName = cleanPkg,
+                    versionCode = versionCode,
+                    versionName = cleanVersionName,
+                    releaseNotes = cleanNotes,
+                    deliveryMode = AppUpdateConstants.DELIVERY_MODE_FIRESTORE_CHUNKS,
+                    packageBundleId = bundleId,
+                    chunkCount = totalChunks,
+                    apkSizeBytes = totalBytes,
+                    apkSha256 = cleanSha,
+                    apkDownloadUrl = "",
+                    isMandatory = isMandatory,
+                    publishedByUid = adminUid
+                )
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
+    private suspend fun uploadChunkWithRetry(
+        docRef: com.google.firebase.firestore.DocumentReference,
+        payload: Map<String, Any>,
+        index: Int,
+        totalChunks: Int
+    ) {
+        var attempt = 0
+        var lastError: Exception? = null
+        while (attempt < 3) {
+            try {
+                withTimeout(75_000L) {
+                    docRef.set(payload).await()
+                }
+                return
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                lastError = e
+                val fsCode = (e as? FirebaseFirestoreException)?.code
+                val isRetryable = fsCode == null ||
+                    fsCode == FirebaseFirestoreException.Code.UNAVAILABLE ||
+                    fsCode == FirebaseFirestoreException.Code.DEADLINE_EXCEEDED ||
+                    fsCode == FirebaseFirestoreException.Code.ABORTED ||
+                    fsCode == FirebaseFirestoreException.Code.RESOURCE_EXHAUSTED ||
+                    fsCode == FirebaseFirestoreException.Code.INTERNAL ||
+                    fsCode == FirebaseFirestoreException.Code.UNKNOWN
+                if (!isRetryable || attempt >= 2) break
+                attempt += 1
+                delay(1200L * attempt)
+            }
+        }
+        val detail = lastError?.message ?: "network error"
+        throw IllegalStateException("Upload failed on part ${index + 1}/$totalChunks: $detail", lastError)
+    }
+
+    private suspend fun deleteBundleChunksBestEffort(
+        releaseRef: com.google.firebase.firestore.DocumentReference,
+        bundleId: String
+    ) {
+        val oldChunks = releaseRef.collection("packages").document(bundleId).collection("chunks").get().await()
+        if (oldChunks.isEmpty) return
+        oldChunks.documents.chunked(200).forEach { group ->
+            val batch = releaseRef.firestore.batch()
+            group.forEach { doc -> batch.delete(doc.reference) }
+            batch.commit().await()
+        }
+    }
+
+    suspend fun publishDirectHttpsRelease(
+        appId: String,
+        appName: String,
+        packageName: String,
+        versionCode: Int,
+        versionName: String,
+        releaseNotes: String,
+        apkDownloadUrl: String,
+        apkSizeBytes: Long,
+        apkSha256: String,
+        isMandatory: Boolean,
+        packageBundleId: String = ""
+    ): Result<AppReleaseInfo> = withContext(Dispatchers.IO) {
+        val path = "${AppUpdateConstants.APP_RELEASES_COLLECTION}/$appId"
+        try {
+            val adminUid = requireAdminUid()
+            require(verifyAdminStatus(auth.currentUser)) {
+                "Signed-in Google account (${auth.currentUser?.email ?: adminUid}) is not authorized as ISP Admin."
+            }
+            require(appId == AppUpdateConstants.APP_ID_MANAGER || appId == AppUpdateConstants.APP_ID_CARE) {
+                "Unsupported app release ID."
+            }
+            val cleanUrl = apkDownloadUrl.trim().take(512)
+            require(cleanUrl.startsWith("https://", ignoreCase = true) && cleanUrl.length >= 10) {
+                "Enter a direct HTTPS .apk link (e.g., https://.../app.apk)."
+            }
+            require(versionCode in 1..1_000_000) { "Version code must be between 1 and 1,000,000." }
+            val cleanVersionName = versionName.trim().take(32)
+            require(cleanVersionName.isNotEmpty()) { "Version name is required." }
+
+            val cleanName = appName.trim().take(60).ifBlank {
+                if (appId == AppUpdateConstants.APP_ID_CARE) "Rocket Care" else "Rocket ISP Manager"
+            }
+            val cleanPkg = packageName.trim().take(80).ifBlank {
+                if (appId == AppUpdateConstants.APP_ID_CARE) "com.rocketisp.customer" else "com.rocketisp.manager"
+            }
+            val cleanNotes = releaseNotes.trim().take(2000)
+            val cleanSha = apkSha256.trim().lowercase()
+            require(cleanSha.isEmpty() || (cleanSha.length == 64 && cleanSha.matches(Regex("^[a-f0-9]{64}$")))) {
+                "SHA-256 must be blank or 64 lowercase hex characters."
+            }
+            val cleanBundleId = packageBundleId.trim().take(64)
+
+            val releaseRef = currentDb().collection(AppUpdateConstants.APP_RELEASES_COLLECTION).document(appId)
+            val existingSnap = withTimeout(20_000L) {
+                runCatching { releaseRef.get(Source.SERVER).await() }
+                    .getOrElse { releaseRef.get().await() }
+            }
+            val updatePayload = mapOf(
+                "appName" to cleanName,
+                "packageName" to cleanPkg,
+                "versionCode" to versionCode,
+                "versionName" to cleanVersionName,
+                "releaseNotes" to cleanNotes,
+                "deliveryMode" to AppUpdateConstants.DELIVERY_MODE_DIRECT_HTTPS,
+                "packageBundleId" to cleanBundleId,
+                "chunkCount" to 0,
+                "apkSizeBytes" to apkSizeBytes.coerceIn(0L, AppUpdateConstants.MAX_APK_BYTES),
+                "apkSha256" to cleanSha,
+                "apkDownloadUrl" to cleanUrl,
+                "isMandatory" to isMandatory,
+                "publishedByUid" to adminUid,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            if (!existingSnap.exists()) {
+                val createPayload = updatePayload + mapOf(
+                    "appId" to appId,
+                    "createdAt" to FieldValue.serverTimestamp()
+                )
+                releaseRef.set(createPayload).await()
+            } else {
+                releaseRef.update(updatePayload).await()
+            }
+
+            Result.success(
+                AppReleaseInfo(
+                    appId = appId,
+                    appName = cleanName,
+                    packageName = cleanPkg,
+                    versionCode = versionCode,
+                    versionName = cleanVersionName,
+                    releaseNotes = cleanNotes,
+                    deliveryMode = AppUpdateConstants.DELIVERY_MODE_DIRECT_HTTPS,
+                    packageBundleId = cleanBundleId,
+                    chunkCount = 0,
+                    apkSizeBytes = apkSizeBytes,
+                    apkSha256 = cleanSha,
+                    apkDownloadUrl = cleanUrl,
+                    isMandatory = isMandatory,
+                    publishedByUid = adminUid
+                )
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteAppRelease(appId: String): Result<Unit> = withContext(Dispatchers.IO) {
+        val path = "${AppUpdateConstants.APP_RELEASES_COLLECTION}/$appId"
+        try {
+            requireAdminUid()
+            val releaseRef = currentDb().collection(AppUpdateConstants.APP_RELEASES_COLLECTION).document(appId)
+            val snap = runCatching { releaseRef.get(Source.SERVER).await() }.getOrNull()
+            val bundleId = snap?.getString("packageBundleId").orEmpty()
+            releaseRef.delete().await()
+            if (bundleId.isNotBlank()) {
+                runCatching { deleteBundleChunksBestEffort(releaseRef, bundleId) }
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, path)
             Result.failure(e)
         }
     }

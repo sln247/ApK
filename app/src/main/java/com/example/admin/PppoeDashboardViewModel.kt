@@ -37,6 +37,7 @@ import java.util.Locale
 enum class PppoeAccountFilter(val label: String) {
     ALL("All"),
     ACTIVE("Active"),
+    OFFLINE("Offline"),
     SUSPENDED("Suspended"),
     EXPIRED("Expired"),
     DUE("Bill Due")
@@ -55,6 +56,7 @@ data class PppoeDashboardUiState(
     val filteredSubscribers: List<SyncedSubscriber> = emptyList(),
     val totalCount: Int = 0,
     val activeCount: Int = 0,
+    val offlineCount: Int = 0,
     val dueCount: Int = 0,
     val suspendedCount: Int = 0,
     val expiredCount: Int = 0,
@@ -134,7 +136,8 @@ class PppoeDashboardViewModel(
                         txRate = c.txRate.ifBlank { existing.txRate },
                         rxTotal = c.rxTotal.ifBlank { existing.rxTotal },
                         txTotal = c.txTotal.ifBlank { existing.txTotal },
-                        nasInterface = c.nasInterface.ifBlank { existing.nasInterface }
+                        nasInterface = c.nasInterface.ifBlank { existing.nasInterface },
+                        pingDetails = c.pingDetails.ifBlank { existing.pingDetails }
                     )
                 } else {
                     c
@@ -159,6 +162,7 @@ class PppoeDashboardViewModel(
             hasMonitoringData = hasMonitoringData
         )
         var active = 0
+        var offline = 0
         var due = 0
         var suspended = 0
         var expired = 0
@@ -171,6 +175,9 @@ class PppoeDashboardViewModel(
             }
             if (isSubscriberActiveForDashboard(sub, hasMonitoringData, nowMillis)) {
                 active++
+            }
+            if (isSubscriberOfflineForDashboard(sub, hasMonitoringData, nowMillis)) {
+                offline++
             }
             if (isSubscriberSuspended(sub)) {
                 suspended++
@@ -188,6 +195,7 @@ class PppoeDashboardViewModel(
             filteredSubscribers = filtered,
             totalCount = subscribers.size,
             activeCount = active,
+            offlineCount = offline,
             dueCount = due,
             suspendedCount = suspended,
             expiredCount = expired,
@@ -517,6 +525,8 @@ class PppoeDashboardViewModel(
 
     companion object {
         private val EXPLICIT_EXPIRED_REGEX = Regex("\\bexpired\\b", RegexOption.IGNORE_CASE)
+        private val NEGATIVE_DAYS_REGEX = Regex("(?:^|\\s)(-\\d+)\\s*(?:days?|d)?\\b", RegexOption.IGNORE_CASE)
+        private val REMAINING_DAYS_REGEX = Regex("^(\\d+)\\s*(?:days?|d)?$", RegexOption.IGNORE_CASE)
         private val DATE_CANDIDATE_REGEXES = listOf(
             Regex("\\b\\d{4}[-/]\\d{1,2}[-/]\\d{1,2}\\b") to listOf("yyyy-MM-dd", "yyyy/MM/dd"),
             Regex("\\b\\d{1,2}[-/]\\d{1,2}[-/]\\d{4}\\b") to listOf("dd-MM-yyyy", "dd/MM/yyyy"),
@@ -528,7 +538,9 @@ class PppoeDashboardViewModel(
             subscriber: SyncedSubscriber,
             nowMillis: Long = System.currentTimeMillis()
         ): Boolean {
-            if (subscriber.connectionStatus.equals("EXPIRED", ignoreCase = true)) {
+            if (subscriber.connectionStatus.equals("EXPIRED", ignoreCase = true) ||
+                EXPLICIT_EXPIRED_REGEX.containsMatchIn(subscriber.rawPanelStatus)
+            ) {
                 return true
             }
             val cycle = subscriber.billingCycle.trim()
@@ -536,8 +548,20 @@ class PppoeDashboardViewModel(
             if (EXPLICIT_EXPIRED_REGEX.containsMatchIn(cycle)) {
                 return true
             }
-            val parsedDateMillis = parseExpiryDateStartMillis(cycle) ?: return false
-            return parsedDateMillis < startOfDayMillis(nowMillis)
+            if (NEGATIVE_DAYS_REGEX.containsMatchIn(cycle)) {
+                return true
+            }
+            val parsedDateMillis = parseExpiryDateStartMillis(cycle)
+            if (parsedDateMillis != null) {
+                return parsedDateMillis < startOfDayMillis(nowMillis)
+            }
+            // If R.Days was stored raw (e.g. "0" or "5" without date suffix):
+            // 0 = valid through today (NOT expired), > 0 = future days (NOT expired)
+            val bareDays = REMAINING_DAYS_REGEX.find(cycle)?.groupValues?.getOrNull(1)?.toIntOrNull()
+            if (bareDays != null) {
+                return bareDays < 0
+            }
+            return false
         }
 
         private fun parseExpiryDateStartMillis(text: String): Long? {
@@ -566,16 +590,20 @@ class PppoeDashboardViewModel(
             return cal.timeInMillis
         }
 
-        fun isSubscriberSuspended(subscriber: SyncedSubscriber): Boolean {
-            val raw = subscriber.rawPanelStatus.trim()
+        fun isSubscriberSuspendedRaw(connectionStatus: String, rawPanelStatus: String): Boolean {
+            val raw = rawPanelStatus.trim()
             if (raw.contains("inactive", ignoreCase = true) ||
                 raw.contains("suspend", ignoreCase = true) ||
-                raw.contains("disable", ignoreCase = true)
+                raw.contains("disable", ignoreCase = true) ||
+                raw.contains("lock", ignoreCase = true)
             ) {
                 return true
             }
-            return ConnectionStatus.fromRaw(subscriber.connectionStatus) == ConnectionStatus.SUSPENDED
+            return ConnectionStatus.fromRaw(connectionStatus) == ConnectionStatus.SUSPENDED
         }
+
+        fun isSubscriberSuspended(subscriber: SyncedSubscriber): Boolean =
+            isSubscriberSuspendedRaw(subscriber.connectionStatus, subscriber.rawPanelStatus)
 
         fun isSubscriberActiveForDashboard(
             subscriber: SyncedSubscriber,
@@ -583,7 +611,22 @@ class PppoeDashboardViewModel(
             nowMillis: Long = System.currentTimeMillis()
         ): Boolean {
             return if (hasMonitoringData) {
-                subscriber.activeOnline
+                subscriber.activeOnline && !isSubscriberSuspended(subscriber)
+            } else {
+                // Without live Monitoring data, Active (Online) cannot be confirmed yet;
+                // non-expired ACTIVE users are counted under Offline instead.
+                false
+            }
+        }
+
+        fun isSubscriberOfflineForDashboard(
+            subscriber: SyncedSubscriber,
+            hasMonitoringData: Boolean,
+            nowMillis: Long = System.currentTimeMillis()
+        ): Boolean {
+            if (isSubscriberSuspended(subscriber)) return false
+            return if (hasMonitoringData) {
+                !subscriber.activeOnline
             } else {
                 ConnectionStatus.fromRaw(subscriber.connectionStatus) == ConnectionStatus.ACTIVE &&
                     !isSubscriberExpired(subscriber, nowMillis)
@@ -618,6 +661,8 @@ class PppoeDashboardViewModel(
                     PppoeAccountFilter.ALL -> true
                     PppoeAccountFilter.ACTIVE ->
                         isSubscriberActiveForDashboard(sub, hasMonitoringData, nowMillis)
+                    PppoeAccountFilter.OFFLINE ->
+                        isSubscriberOfflineForDashboard(sub, hasMonitoringData, nowMillis)
                     PppoeAccountFilter.SUSPENDED ->
                         isSubscriberSuspended(sub)
                     PppoeAccountFilter.EXPIRED ->

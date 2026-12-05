@@ -667,15 +667,44 @@ test("Verified Admin syncs extended Client List & Active Monitoring fields, whil
         rxTotal: "3.2 GB",
         txTotal: "1.1 GB",
         nasInterface: "ether2-pppoe",
+        pingDetails: "3.4 ms • 0% loss",
+        linkedUserId: ALICE_UID,
       })
     )
+  );
+
+  // Admin can update live traffic & pingDetails
+  await assertSucceeds(
+    adminDb.collection("subscribers").doc(subKey).update({
+      rxRate: "28.0 Mbps",
+      pingDetails: "2.9 ms • 0% loss",
+      syncedByAdminUid: ADMIN_UID,
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+
+  // Oversized pingDetails (> 120 chars) is rejected
+  await assertFails(
+    adminDb.collection("subscribers").doc(subKey).update({
+      pingDetails: "x".repeat(121),
+      syncedByAdminUid: ADMIN_UID,
+      updatedAt: new Date(Date.now() - 400),
+    })
+  );
+
+  // Linked customer cannot tamper with pingDetails or monitoring fields
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  await assertFails(
+    aliceDb.collection("subscribers").doc(subKey).update({
+      pingDetails: "1.0 ms • tampered",
+      updatedAt: new Date(Date.now() - 300),
+    })
   );
 
   // Admin can prune stale subscribers
   await assertSucceeds(adminDb.collection("subscribers").doc(subKey).delete());
 
   // Customer cannot delete subscribers
-  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
   await assertFails(aliceDb.collection("subscribers").doc(subKey).delete());
 });
 
@@ -982,4 +1011,123 @@ test("pppoe_users collection enforces admin-only atomic clear + batch-write and 
     })
   );
 });
+
+test("app_releases and APK chunks allow admin publish, signed-in read-only, and block unauth/customer tamper/insecure HTTP URLs", async () => {
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const adminDb = testEnv
+    .authenticatedContext(ADMIN_UID, {
+      email: ADMIN_EMAIL,
+      email_verified: true,
+    })
+    .firestore();
+
+  const now = new Date(Date.now() - 2000);
+  const bundleId = "bundle_v2_001";
+  const releaseDoc = {
+    appId: "rocket_care",
+    appName: "Rocket Care",
+    packageName: "com.rocketisp.customer",
+    versionCode: 2,
+    versionName: "1.1",
+    releaseNotes: "Built-in live self-updater and bug fixes",
+    deliveryMode: "FIRESTORE_CHUNKS",
+    packageBundleId: bundleId,
+    chunkCount: 1,
+    apkSizeBytes: 12,
+    apkSha256: sha256Hex("fake-apk-bin"),
+    apkDownloadUrl: "",
+    isMandatory: false,
+    publishedByUid: ADMIN_UID,
+    createdAt: now,
+    updatedAt: now,
+  };
+  const chunkDoc = {
+    appId: "rocket_care",
+    packageBundleId: bundleId,
+    chunkIndex: 0,
+    dataBase64: Buffer.from("fake-apk-bin").toString("base64"),
+    updatedAt: now,
+  };
+
+  // Unauthenticated reads & writes must fail
+  await assertFails(unauthDb.collection("app_releases").doc("rocket_care").get());
+  await assertFails(unauthDb.collection("app_releases").doc("rocket_care").set(releaseDoc));
+
+  // Customer cannot publish or tamper releases or chunks
+  await assertFails(aliceDb.collection("app_releases").doc("rocket_care").set(releaseDoc));
+  await assertFails(
+    aliceDb
+      .collection("app_releases")
+      .doc("rocket_care")
+      .collection("packages")
+      .doc(bundleId)
+      .collection("chunks")
+      .doc("chunk_0000")
+      .set(chunkDoc)
+  );
+
+  // Admin publishes chunk and release doc
+  await assertSucceeds(
+    adminDb
+      .collection("app_releases")
+      .doc("rocket_care")
+      .collection("packages")
+      .doc(bundleId)
+      .collection("chunks")
+      .doc("chunk_0000")
+      .set(chunkDoc)
+  );
+  await assertSucceeds(
+    adminDb.collection("app_releases").doc("rocket_care").set(releaseDoc)
+  );
+
+  // Signed-in Customer can read release manifest & chunks
+  await assertSucceeds(aliceDb.collection("app_releases").doc("rocket_care").get());
+  await assertSucceeds(
+    aliceDb
+      .collection("app_releases")
+      .doc("rocket_care")
+      .collection("packages")
+      .doc(bundleId)
+      .collection("chunks")
+      .get()
+  );
+
+  // Customer cannot update or delete release
+  await assertFails(
+    aliceDb.collection("app_releases").doc("rocket_care").update({
+      versionCode: 99,
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+  await assertFails(aliceDb.collection("app_releases").doc("rocket_care").delete());
+
+  // Admin can push DIRECT_HTTPS update, but non-HTTPS URL or invalid appId is rejected
+  await assertFails(
+    adminDb.collection("app_releases").doc("rocket_care").update({
+      deliveryMode: "DIRECT_HTTPS",
+      apkDownloadUrl: "http://insecure.example.com/app.apk",
+      updatedAt: new Date(Date.now() - 400),
+    })
+  );
+  await assertFails(
+    adminDb.collection("app_releases").doc("unknown_app").set({
+      ...releaseDoc,
+      appId: "unknown_app",
+    })
+  );
+  await assertSucceeds(
+    adminDb.collection("app_releases").doc("rocket_care").update({
+      versionCode: 3,
+      versionName: "1.2",
+      deliveryMode: "DIRECT_HTTPS",
+      apkDownloadUrl: "https://updates.rocketisp.example/RocketCare-1.2.apk",
+      chunkCount: 0,
+      packageBundleId: "",
+      updatedAt: new Date(Date.now() - 300),
+    })
+  );
+});
+
 

@@ -154,4 +154,20 @@
     <string name="status_dashboard_sync_ready">Ready</string>
     <string name="cd_status_network_indicator">Real-time network connectivity status indicator</string>
     <string name="cd_status_cloud_sync_indicator">Cloud panel synchronization status indicator</string>
+    <string name="action_check_updates">Check for App Updates</string>
+    <string name="updater_dialog_title">App Update Available</string>
+    <string name="updater_mandatory_badge">Required Update</string>
+    <string name="updater_optional_badge">New Release</string>
+    <string name="updater_install_now">Update Now</string>
+    <string name="updater_later">Later</string>
+    <string name="updater_install_apk">Install Update</string>
+    <string name="updater_allow_install_permission">Allow App Installs</string>
+    <string name="updater_permission_hint">Allow this app to install APK updates directly on your phone without any browser.</string>
+    <string name="updater_downloading_progress">Downloading in-app update… %1$d%%</string>
+    <string name="updater_verifying">Verifying package integrity (SHA-256)…</string>
+    <string name="updater_up_to_date">You are running the latest version (%1$s).</string>
+    <string name="monitoring_sync_channel_name">Live Monitoring &amp; Ping Sync</string>
+    <string name="monitoring_sync_notification_title">Rocket ISP Live Sync Active</string>
+    <string name="monitoring_sync_notification_text">Syncing Online Monitoring, Live Traffic &amp; Ping telemetry to cloud…</string>
+    <string name="monitoring_sync_action_stop">Pause Sync</string>
 </resources>

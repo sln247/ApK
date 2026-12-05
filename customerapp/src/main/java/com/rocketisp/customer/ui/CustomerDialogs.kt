@@ -85,133 +85,6 @@ import java.util.Date
 import java.util.Locale
 
 @Composable
-fun LinkPppoeAccountDialog(
-    isBusy: Boolean,
-    initialUsername: String = "",
-    onLink: (pppoeUsername: String, pppoePassword: String) -> Unit,
-    onDismiss: () -> Unit
-) {
-    var username by remember(initialUsername) { mutableStateOf(initialUsername) }
-    var password by remember { mutableStateOf("") }
-    var passwordVisible by remember { mutableStateOf(false) }
-
-    val focusManager = LocalFocusManager.current
-
-    AlertDialog(
-        onDismissRequest = {
-            if (!isBusy) {
-                focusManager.clearFocus(force = true)
-                onDismiss()
-            }
-        },
-        containerColor = RocketNavySurface,
-        titleContentColor = PureWhite,
-        textContentColor = PureWhite,
-        title = {
-            Text(
-                text = "Connect PPPoE Account",
-                style = MaterialTheme.typography.titleLarge,
-                fontWeight = FontWeight.Bold
-            )
-        },
-        text = {
-            ProvideSafeTextToolbar {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(
-                        text = "Enter your ID/IP (PPPoE Username) and Portal Password to sync your live package, due bill, and Send Money wallets from Admin Panel.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = LightTextSecondary
-                    )
-                    PortalTextField(
-                        value = username,
-                        onValueChange = { username = it },
-                        label = "ID/IP (PPPoE Username) *",
-                        tag = "link_pppoe_username_input"
-                    )
-                    OutlinedTextField(
-                        value = password,
-                        onValueChange = { password = it },
-                        label = { Text("PPPoE / Portal Password *") },
-                        singleLine = true,
-                        visualTransformation = if (passwordVisible) {
-                            VisualTransformation.None
-                        } else {
-                            PasswordVisualTransformation()
-                        },
-                        trailingIcon = {
-                            IconButton(
-                                onClick = { passwordVisible = !passwordVisible },
-                                modifier = Modifier.size(48.dp)
-                            ) {
-                                Icon(
-                                    imageVector = if (passwordVisible) {
-                                        Icons.Rounded.VisibilityOff
-                                    } else {
-                                        Icons.Rounded.Visibility
-                                    },
-                                    contentDescription = stringResource(
-                                        if (passwordVisible) R.string.cd_hide_password else R.string.cd_show_password
-                                    ),
-                                    tint = LightTextSecondary
-                                )
-                            }
-                        },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = RocketCyan,
-                            unfocusedBorderColor = RocketNavyElevated,
-                            focusedLabelColor = RocketCyan,
-                            unfocusedLabelColor = LightTextSecondary,
-                            focusedTextColor = PureWhite,
-                            unfocusedTextColor = PureWhite,
-                            cursorColor = RocketCyan
-                        ),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("link_pppoe_password_input")
-                    )
-                }
-            }
-        },
-        confirmButton = {
-            Button(
-                onClick = {
-                    focusManager.clearFocus(force = true)
-                    onLink(username, password)
-                },
-                enabled = !isBusy,
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = RocketBlue,
-                    contentColor = PureWhite
-                ),
-                modifier = Modifier.testTag("confirm_link_pppoe_button")
-            ) {
-                if (isBusy) {
-                    CircularProgressIndicator(
-                        color = PureWhite,
-                        strokeWidth = 2.dp,
-                        modifier = Modifier.size(18.dp)
-                    )
-                } else {
-                    Text("Connect Account")
-                }
-            }
-        },
-        dismissButton = {
-            TextButton(
-                onClick = {
-                    focusManager.clearFocus(force = true)
-                    onDismiss()
-                },
-                enabled = !isBusy
-            ) {
-                Text("Cancel", color = RocketCyan)
-            }
-        }
-    )
-}
-
-@Composable
 fun ContactProfileDialog(
     existingProfile: BillingProfile,
     isBusy: Boolean,
@@ -243,7 +116,7 @@ fun ContactProfileDialog(
             ProvideSafeTextToolbar {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
-                        text = "Package, Monthly Tariff, and Due Balance are synced directly from Rocket ISP Admin Panel.",
+                        text = "Package, Monthly Tariff, and Due Balance stay synchronized automatically with Rocket Care.",
                         style = MaterialTheme.typography.bodySmall,
                         color = LightTextSecondary
                     )

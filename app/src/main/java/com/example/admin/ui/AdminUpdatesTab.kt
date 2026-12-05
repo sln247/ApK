@@ -1,0 +1,999 @@
+package com.example.admin.ui
+
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Android
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.CloudSync
+import androidx.compose.material.icons.rounded.CloudUpload
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.FileOpen
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.SystemUpdate
+import androidx.compose.material.icons.rounded.WarningAmber
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.example.BuildConfig
+import com.example.ui.theme.LightTextSecondary
+import com.example.ui.theme.PureWhite
+import com.example.ui.theme.RocketBlue
+import com.example.ui.theme.RocketCyan
+import com.example.ui.theme.RocketNavyDeep
+import com.example.ui.theme.RocketNavyElevated
+import com.example.ui.theme.RocketNavySurface
+import com.example.ui.theme.StatusError
+import com.example.ui.theme.StatusSuccess
+import com.example.ui.theme.StatusWarning
+import com.example.updater.ApkFileInspection
+import com.example.updater.ApkUploadProgress
+import com.example.updater.AppReleaseInfo
+import com.example.updater.AppUpdateConstants
+import com.example.updater.GitHubReleaseSnapshot
+import com.example.updater.GitHubReleaseUpdater
+import com.example.updater.InAppUpdateManager
+import kotlinx.coroutines.launch
+import java.io.File
+
+private const val MODE_GITHUB_AUTO = "GITHUB_AUTO"
+
+@Composable
+fun AdminUpdatesTab(
+    releases: List<AppReleaseInfo>,
+    isBusy: Boolean,
+    uploadProgress: ApkUploadProgress?,
+    uploadError: String? = null,
+    uploadSuccess: String? = null,
+    inspectedApk: ApkFileInspection? = null,
+    githubSnapshot: GitHubReleaseSnapshot? = null,
+    onSetInspectedApk: (ApkFileInspection?) -> Unit = {},
+    onResetUploadCache: () -> Unit = {},
+    onSyncGitHubReleases: (repo: String, pushToCloud: Boolean, isMandatory: Boolean) -> Unit = { _, _, _ -> },
+    onPublishChunkedApk: (
+        appId: String,
+        appName: String,
+        packageName: String,
+        versionCodeText: String,
+        versionName: String,
+        releaseNotes: String,
+        isMandatory: Boolean,
+        apkFile: File,
+        apkSha256: String,
+        onSuccess: () -> Unit
+    ) -> Unit,
+    onPublishDirectHttps: (
+        appId: String,
+        appName: String,
+        packageName: String,
+        versionCodeText: String,
+        versionName: String,
+        releaseNotes: String,
+        apkDownloadUrl: String,
+        apkSizeMbText: String,
+        apkSha256: String,
+        isMandatory: Boolean,
+        onSuccess: () -> Unit
+    ) -> Unit,
+    onDeleteRelease: (String) -> Unit,
+    onShowMessage: (String) -> Unit
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+
+    val managerRelease = remember(releases) {
+        releases.firstOrNull { it.appId == AppUpdateConstants.APP_ID_MANAGER }
+    }
+    val careRelease = remember(releases) {
+        releases.firstOrNull { it.appId == AppUpdateConstants.APP_ID_CARE }
+    }
+    val detectedRepo = remember(releases) {
+        GitHubReleaseUpdater.resolveEffectiveGitHubRepo(
+            context = context,
+            builtInRepo = BuildConfig.GITHUB_RELEASES_REPO,
+            careRelease,
+            managerRelease
+        ).orEmpty()
+    }
+
+    var selectedAppId by rememberSaveable { mutableStateOf(AppUpdateConstants.APP_ID_CARE) }
+    var deliveryMode by rememberSaveable { mutableStateOf(MODE_GITHUB_AUTO) }
+    var githubRepoInput by rememberSaveable(detectedRepo) {
+        mutableStateOf(detectedRepo)
+    }
+    var versionCodeText by rememberSaveable { mutableStateOf(BuildConfig.VERSION_CODE.toString()) }
+    var versionName by rememberSaveable { mutableStateOf(BuildConfig.VERSION_NAME) }
+    var releaseNotes by rememberSaveable {
+        mutableStateOf("Performance improvements, cloud sync enhancements, and bug fixes.")
+    }
+    var apkUrl by rememberSaveable { mutableStateOf("") }
+    var sizeMbText by rememberSaveable { mutableStateOf("25.0") }
+    var customSha256 by rememberSaveable { mutableStateOf("") }
+    var isMandatory by rememberSaveable { mutableStateOf(false) }
+
+    var isInspectingApk by remember { mutableStateOf(false) }
+    var localInspectionError by remember { mutableStateOf<String?>(null) }
+
+    val apkPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        isInspectingApk = true
+        localInspectionError = null
+        scope.launch {
+            val res = InAppUpdateManager.inspectApkUri(context, uri)
+            isInspectingApk = false
+            res.fold(
+                onSuccess = { info ->
+                    onSetInspectedApk(info)
+                    selectedAppId = info.suggestedAppId
+                    versionCodeText = info.versionCode.toString()
+                    versionName = info.versionName
+                    customSha256 = info.sha256Hex
+                    onShowMessage("Loaded APK: ${info.displayFileName} (${InAppUpdateManager.formatBytes(info.sizeBytes)})")
+                },
+                onFailure = { err ->
+                    val errMsg = err.message ?: "Failed to read selected APK."
+                    localInspectionError = errMsg
+                    onShowMessage(errMsg)
+                }
+            )
+        }
+    }
+
+    val selectedExistingRelease = if (selectedAppId == AppUpdateConstants.APP_ID_CARE) careRelease else managerRelease
+    val parsedVersionCode = versionCodeText.trim().toIntOrNull()
+
+    val fieldColors = OutlinedTextFieldDefaults.colors(
+        focusedBorderColor = RocketCyan,
+        unfocusedBorderColor = RocketNavyElevated,
+        focusedTextColor = PureWhite,
+        unfocusedTextColor = PureWhite,
+        focusedLabelColor = RocketCyan,
+        unfocusedLabelColor = LightTextSecondary,
+        cursorColor = RocketCyan
+    )
+
+    Column(
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(16.dp)
+            .testTag("admin_updates_tab")
+    ) {
+        Surface(
+            color = RocketNavySurface,
+            shape = RoundedCornerShape(16.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .border(1.dp, RocketBlue.copy(alpha = 0.4f), RoundedCornerShape(16.dp))
+        ) {
+            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        imageVector = Icons.Rounded.SystemUpdate,
+                        contentDescription = null,
+                        tint = RocketCyan,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = "Live Cloud Releases (Installed App Popups)",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = PureWhite,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+
+                PublishedReleaseStatusRow(
+                    title = "Rocket ISP Manager",
+                    subtitle = "Installed version: v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
+                    release = managerRelease,
+                    isBusy = isBusy,
+                    onDelete = { onDeleteRelease(AppUpdateConstants.APP_ID_MANAGER) }
+                )
+
+                PublishedReleaseStatusRow(
+                    title = "Rocket Care",
+                    subtitle = "Package: com.rocketisp.customer",
+                    release = careRelease,
+                    isBusy = isBusy,
+                    onDelete = { onDeleteRelease(AppUpdateConstants.APP_ID_CARE) }
+                )
+            }
+        }
+
+        val combinedError = localInspectionError ?: uploadError
+        if (!combinedError.isNullOrBlank()) {
+            Surface(
+                color = StatusError.copy(alpha = 0.14f),
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .border(1.dp, StatusError.copy(alpha = 0.55f), RoundedCornerShape(14.dp))
+                    .testTag("admin_upload_error_banner")
+            ) {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.padding(12.dp)
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            imageVector = Icons.Rounded.ErrorOutline,
+                            contentDescription = null,
+                            tint = StatusError,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "Cloud Update Push Failed",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = PureWhite,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                    Text(
+                        text = combinedError,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = PureWhite
+                    )
+                    OutlinedButton(
+                        onClick = onResetUploadCache,
+                        enabled = !isBusy && uploadProgress == null,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("admin_reset_upload_cache_button")
+                    ) {
+                        Text("Reset Stuck Cloud Upload Queue & Retry", color = RocketCyan)
+                    }
+                }
+            }
+        }
+
+        if (!uploadSuccess.isNullOrBlank()) {
+            Surface(
+                color = StatusSuccess.copy(alpha = 0.14f),
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .border(1.dp, StatusSuccess.copy(alpha = 0.55f), RoundedCornerShape(14.dp))
+                    .testTag("admin_upload_success_banner")
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.padding(12.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.CheckCircle,
+                        contentDescription = null,
+                        tint = StatusSuccess,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Spacer(modifier = Modifier.width(10.dp))
+                    Text(
+                        text = uploadSuccess,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = PureWhite
+                    )
+                }
+            }
+        }
+
+        Surface(
+            color = RocketNavySurface,
+            shape = RoundedCornerShape(16.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .border(1.dp, RocketNavyElevated, RoundedCornerShape(16.dp))
+        ) {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.padding(14.dp)
+            ) {
+                Text(
+                    text = "Push Built-In Cloud Update",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = PureWhite,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = "Installed apps check GitHub Releases & Cloud automatically, show the popup, and install inside the app — zero third-party sites.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = LightTextSecondary
+                )
+
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                    FilterChip(
+                        selected = deliveryMode == MODE_GITHUB_AUTO,
+                        onClick = { deliveryMode = MODE_GITHUB_AUTO },
+                        label = { Text("GitHub Auto", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = RocketCyan.copy(alpha = 0.22f),
+                            selectedLabelColor = RocketCyan
+                        ),
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("admin_mode_github_auto")
+                    )
+                    FilterChip(
+                        selected = deliveryMode == AppUpdateConstants.DELIVERY_MODE_DIRECT_HTTPS,
+                        onClick = { deliveryMode = AppUpdateConstants.DELIVERY_MODE_DIRECT_HTTPS },
+                        label = { Text("Direct URL", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = RocketCyan.copy(alpha = 0.22f),
+                            selectedLabelColor = RocketCyan
+                        ),
+                        modifier = Modifier.weight(1f)
+                    )
+                    FilterChip(
+                        selected = deliveryMode == AppUpdateConstants.DELIVERY_MODE_FIRESTORE_CHUNKS,
+                        onClick = { deliveryMode = AppUpdateConstants.DELIVERY_MODE_FIRESTORE_CHUNKS },
+                        label = { Text("APK File", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = RocketCyan.copy(alpha = 0.22f),
+                            selectedLabelColor = RocketCyan
+                        ),
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+
+                if (deliveryMode == MODE_GITHUB_AUTO) {
+                    Surface(
+                        color = RocketNavyDeep,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(1.dp, RocketCyan.copy(alpha = 0.35f), RoundedCornerShape(12.dp))
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.padding(10.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.AutoAwesome,
+                                contentDescription = null,
+                                tint = RocketCyan,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = "Push code to your public GitHub repo -> GitHub Actions builds RocketCare.apk & RocketISP-Manager.apk automatically. Sync once here so all installed phones remember your GitHub repo.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = LightTextSecondary
+                            )
+                        }
+                    }
+
+                    OutlinedTextField(
+                        value = githubRepoInput,
+                        onValueChange = { githubRepoInput = it },
+                        label = { Text("GitHub Repository (username/repo)") },
+                        placeholder = { Text("e.g. yourname/rocket-isp-apps", color = LightTextSecondary) },
+                        singleLine = true,
+                        colors = fieldColors,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("admin_github_repo_input")
+                    )
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(RocketNavyDeep, RoundedCornerShape(12.dp))
+                            .padding(horizontal = 12.dp, vertical = 8.dp)
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Force Mandatory Update",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = PureWhite,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = "Hide 'Later' button until user installs this release",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = LightTextSecondary
+                            )
+                        }
+                        Switch(
+                            checked = isMandatory,
+                            onCheckedChange = { isMandatory = it },
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = RocketNavyDeep,
+                                checkedTrackColor = RocketCyan
+                            )
+                        )
+                    }
+
+                    githubSnapshot?.let { snap ->
+                        Surface(
+                            color = RocketNavyDeep,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .border(1.dp, StatusSuccess.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
+                                .testTag("admin_github_snapshot_card")
+                        ) {
+                            Column(
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                                modifier = Modifier.padding(10.dp)
+                            ) {
+                                Text(
+                                    text = "Latest on GitHub (${snap.repo} • ${snap.tagName})",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = RocketCyan,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                snap.careRelease?.let { care ->
+                                    Text(
+                                        text = "Rocket Care: v${care.versionName} (${care.versionCode}) • ${InAppUpdateManager.formatBytes(care.apkSizeBytes)}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = StatusSuccess
+                                    )
+                                } ?: Text(
+                                    text = "Rocket Care APK not found in this release",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = StatusWarning
+                                )
+                                snap.managerRelease?.let { mgr ->
+                                    Text(
+                                        text = "Rocket ISP Manager: v${mgr.versionName} (${mgr.versionCode}) • ${InAppUpdateManager.formatBytes(mgr.apkSizeBytes)}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = StatusSuccess
+                                    )
+                                } ?: Text(
+                                    text = "Rocket ISP Manager APK not found in this release",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = StatusWarning
+                                )
+                            }
+                        }
+                    }
+
+                    Button(
+                        onClick = {
+                            localInspectionError = null
+                            onSyncGitHubReleases(githubRepoInput, true, isMandatory)
+                        },
+                        enabled = !isBusy,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = RocketBlue,
+                            contentColor = PureWhite
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("admin_github_sync_push_button")
+                    ) {
+                        if (isBusy) {
+                            CircularProgressIndicator(
+                                color = PureWhite,
+                                strokeWidth = 2.dp,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("Syncing GitHub Release…", fontWeight = FontWeight.Bold)
+                        } else {
+                            Icon(
+                                imageVector = Icons.Rounded.CloudSync,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("Fetch & Push GitHub Update Now", fontWeight = FontWeight.Bold)
+                        }
+                    }
+
+                    OutlinedButton(
+                        onClick = {
+                            localInspectionError = null
+                            onSyncGitHubReleases(githubRepoInput, false, isMandatory)
+                        },
+                        enabled = !isBusy,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("admin_github_preview_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Refresh,
+                            contentDescription = null,
+                            tint = RocketCyan,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Check Latest GitHub Release", color = RocketCyan)
+                    }
+                } else {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        FilterChip(
+                            selected = selectedAppId == AppUpdateConstants.APP_ID_CARE,
+                            onClick = { selectedAppId = AppUpdateConstants.APP_ID_CARE },
+                            label = { Text("Rocket Care", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = RocketBlue,
+                                selectedLabelColor = PureWhite
+                            ),
+                            modifier = Modifier.weight(1f)
+                        )
+                        FilterChip(
+                            selected = selectedAppId == AppUpdateConstants.APP_ID_MANAGER,
+                            onClick = { selectedAppId = AppUpdateConstants.APP_ID_MANAGER },
+                            label = { Text("Rocket ISP Manager", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = RocketBlue,
+                                selectedLabelColor = PureWhite
+                            ),
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+
+                    if (deliveryMode == AppUpdateConstants.DELIVERY_MODE_FIRESTORE_CHUNKS) {
+                        OutlinedButton(
+                            onClick = {
+                                apkPickerLauncher.launch(
+                                    arrayOf(
+                                        "application/vnd.android.package-archive",
+                                        "application/octet-stream",
+                                        "*/*"
+                                    )
+                                )
+                            },
+                            enabled = !isBusy && !isInspectingApk,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("admin_select_apk_button")
+                        ) {
+                            if (isInspectingApk) {
+                                CircularProgressIndicator(
+                                    color = RocketCyan,
+                                    strokeWidth = 2.dp,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text("Reading APK package…", color = RocketCyan)
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Rounded.FileOpen,
+                                    contentDescription = null,
+                                    tint = RocketCyan,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = inspectedApk?.displayFileName ?: "Choose .apk File from Device",
+                                    color = RocketCyan,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+
+                        inspectedApk?.let { apk ->
+                            Surface(
+                                color = RocketNavyDeep,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .border(1.dp, StatusSuccess.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.padding(10.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.CheckCircle,
+                                        contentDescription = null,
+                                        tint = StatusSuccess,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(10.dp))
+                                    Column {
+                                        Text(
+                                            text = "${apk.packageName} • v${apk.versionName} (${apk.versionCode})",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = PureWhite,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                        Text(
+                                            text = "Size: ${InAppUpdateManager.formatBytes(apk.sizeBytes)} • SHA-256: ${apk.sha256Hex.take(16)}…",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = LightTextSecondary
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        OutlinedTextField(
+                            value = apkUrl,
+                            onValueChange = { apkUrl = it },
+                            label = { Text("Direct HTTPS APK File URL (https://.../app.apk)") },
+                            singleLine = true,
+                            colors = fieldColors,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                            OutlinedTextField(
+                                value = sizeMbText,
+                                onValueChange = { sizeMbText = it },
+                                label = { Text("Size (MB)") },
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                singleLine = true,
+                                colors = fieldColors,
+                                modifier = Modifier.weight(1f)
+                            )
+                            OutlinedTextField(
+                                value = customSha256,
+                                onValueChange = { customSha256 = it },
+                                label = { Text("SHA-256 (optional)") },
+                                singleLine = true,
+                                colors = fieldColors,
+                                modifier = Modifier.weight(1.5f)
+                            )
+                        }
+                    }
+
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        OutlinedTextField(
+                            value = versionCodeText,
+                            onValueChange = { versionCodeText = it.filter { ch -> ch.isDigit() } },
+                            label = { Text("Version Code") },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            singleLine = true,
+                            colors = fieldColors,
+                            modifier = Modifier.weight(1f)
+                        )
+                        OutlinedTextField(
+                            value = versionName,
+                            onValueChange = { versionName = it },
+                            label = { Text("Version Name") },
+                            singleLine = true,
+                            colors = fieldColors,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+
+                    val versionWarningText = when {
+                        parsedVersionCode == null -> null
+                        parsedVersionCode < BuildConfig.VERSION_CODE ->
+                            "Version Code $parsedVersionCode will NOT trigger the popup on installed v${BuildConfig.VERSION_NAME} apps! Use a Version Code higher than what users currently have installed."
+                        selectedExistingRelease != null && parsedVersionCode <= selectedExistingRelease.versionCode ->
+                            "Live cloud release already has Code ${selectedExistingRelease.versionCode}. Bump appVersionCode above ${selectedExistingRelease.versionCode} when releasing updates."
+                        else -> null
+                    }
+
+                    if (versionWarningText != null) {
+                        Surface(
+                            color = StatusWarning.copy(alpha = 0.14f),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .border(1.dp, StatusWarning.copy(alpha = 0.55f), RoundedCornerShape(12.dp))
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.padding(10.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.WarningAmber,
+                                    contentDescription = null,
+                                    tint = StatusWarning,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = versionWarningText,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = PureWhite
+                                )
+                            }
+                        }
+                    }
+
+                    OutlinedTextField(
+                        value = releaseNotes,
+                        onValueChange = { releaseNotes = it },
+                        label = { Text("What's New / Release Notes") },
+                        minLines = 2,
+                        maxLines = 4,
+                        colors = fieldColors,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(RocketNavyDeep, RoundedCornerShape(12.dp))
+                            .padding(horizontal = 12.dp, vertical = 8.dp)
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Force Mandatory Update",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = PureWhite,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = "Hide 'Later' button until user installs this release",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = LightTextSecondary
+                            )
+                        }
+                        Switch(
+                            checked = isMandatory,
+                            onCheckedChange = { isMandatory = it },
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = RocketNavyDeep,
+                                checkedTrackColor = RocketCyan
+                            )
+                        )
+                    }
+
+                    uploadProgress?.let { prog ->
+                        val frac = if (prog.totalChunks > 0) {
+                            (prog.currentChunk.toFloat() / prog.totalChunks.toFloat()).coerceIn(0f, 1f)
+                        } else 0f
+                        val pct = (frac * 100f).toInt().coerceIn(0, 100)
+                        Surface(
+                            color = RocketNavyDeep,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .border(1.dp, RocketCyan.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
+                        ) {
+                            Column(
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier.padding(10.dp)
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text(
+                                        text = prog.stageLabel,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = RocketCyan,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text(
+                                        text = "$pct%",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = PureWhite,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                                LinearProgressIndicator(
+                                    progress = { frac },
+                                    color = RocketCyan,
+                                    trackColor = RocketNavySurface,
+                                    strokeCap = StrokeCap.Round,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(7.dp)
+                                        .clip(RoundedCornerShape(999.dp))
+                                )
+                                Text(
+                                    text = "Uploading 3 parts at a time — keep this dialog open.",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = LightTextSecondary
+                                )
+                            }
+                        }
+                    }
+
+                    val targetName = if (selectedAppId == AppUpdateConstants.APP_ID_CARE) {
+                        "Rocket Care"
+                    } else {
+                        "Rocket ISP Manager"
+                    }
+                    val targetPkg = if (selectedAppId == AppUpdateConstants.APP_ID_CARE) {
+                        "com.rocketisp.customer"
+                    } else {
+                        "com.rocketisp.manager"
+                    }
+
+                    Button(
+                        onClick = {
+                            localInspectionError = null
+                            if (deliveryMode == AppUpdateConstants.DELIVERY_MODE_FIRESTORE_CHUNKS) {
+                                val apk = inspectedApk
+                                val staged = InAppUpdateManager.getStagedUploadApkFile(context)
+                                if (apk == null || !staged.exists()) {
+                                    val msg = "Select an .apk file first using 'Choose .apk File from Device'."
+                                    localInspectionError = msg
+                                    onShowMessage(msg)
+                                } else {
+                                    onPublishChunkedApk(
+                                        selectedAppId,
+                                        targetName,
+                                        apk.packageName.ifBlank { targetPkg },
+                                        versionCodeText,
+                                        versionName,
+                                        releaseNotes,
+                                        isMandatory,
+                                        staged,
+                                        apk.sha256Hex
+                                    ) {
+                                        onSetInspectedApk(null)
+                                    }
+                                }
+                            } else {
+                                onPublishDirectHttps(
+                                    selectedAppId,
+                                    targetName,
+                                    targetPkg,
+                                    versionCodeText,
+                                    versionName,
+                                    releaseNotes,
+                                    apkUrl,
+                                    sizeMbText,
+                                    customSha256,
+                                    isMandatory
+                                ) {
+                                    apkUrl = ""
+                                }
+                            }
+                        },
+                        enabled = !isBusy && !isInspectingApk,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = RocketBlue,
+                            contentColor = PureWhite
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("admin_push_update_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.CloudUpload,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = if (uploadProgress != null) "Uploading $targetName…" else "Push Cloud Update for $targetName",
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PublishedReleaseStatusRow(
+    title: String,
+    subtitle: String,
+    release: AppReleaseInfo?,
+    isBusy: Boolean,
+    onDelete: () -> Unit
+) {
+    Surface(
+        color = RocketNavyDeep,
+        shape = RoundedCornerShape(12.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .border(1.dp, RocketNavyElevated, RoundedCornerShape(12.dp))
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.weight(1f)
+            ) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .size(36.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(RocketBlue.copy(alpha = 0.2f))
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Android,
+                        contentDescription = null,
+                        tint = RocketCyan,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+                Spacer(modifier = Modifier.width(10.dp))
+                Column {
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.labelLarge,
+                        color = PureWhite,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        text = if (release != null) {
+                            "Cloud: v${release.versionName} (${release.versionCode}) • ${if (release.isMandatory) "Required" else "Optional"} • ${InAppUpdateManager.formatBytes(release.apkSizeBytes)}"
+                        } else {
+                            "No cloud update pushed • $subtitle"
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (release != null) StatusSuccess else LightTextSecondary,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+
+            if (release != null) {
+                IconButton(
+                    onClick = onDelete,
+                    enabled = !isBusy,
+                    modifier = Modifier.size(48.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.DeleteOutline,
+                        contentDescription = "Remove cloud update notice for $title",
+                        tint = StatusWarning
+                    )
+                }
+            }
+        }
+    }
+}

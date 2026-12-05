@@ -383,6 +383,10 @@
           "type": "string",
           "description": "MikroTik NAS / Router interface name"
         },
+        "pingDetails": {
+          "type": "string",
+          "description": "Online Monitoring ping latency and packet loss telemetry"
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time",
@@ -553,6 +557,48 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "AppRelease": {
+      "title": "AppRelease",
+      "description": "Cloud release manifest for In-App Self-Updater across Rocket ISP Manager and Rocket Care",
+      "type": "object",
+      "properties": {
+        "appId": { "type": "string", "enum": ["rocket_isp_manager", "rocket_care"] },
+        "appName": { "type": "string" },
+        "packageName": { "type": "string" },
+        "versionCode": { "type": "integer" },
+        "versionName": { "type": "string" },
+        "releaseNotes": { "type": "string" },
+        "deliveryMode": { "type": "string", "enum": ["FIRESTORE_CHUNKS", "DIRECT_HTTPS"] },
+        "packageBundleId": { "type": "string" },
+        "chunkCount": { "type": "integer" },
+        "apkSizeBytes": { "type": "integer" },
+        "apkSha256": { "type": "string" },
+        "apkDownloadUrl": { "type": "string" },
+        "isMandatory": { "type": "boolean" },
+        "publishedByUid": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "appId", "appName", "packageName", "versionCode", "versionName",
+        "releaseNotes", "deliveryMode", "packageBundleId", "chunkCount",
+        "apkSizeBytes", "apkSha256", "apkDownloadUrl", "isMandatory",
+        "publishedByUid", "createdAt", "updatedAt"
+      ]
+    },
+    "AppReleaseChunk": {
+      "title": "AppReleaseChunk",
+      "description": "Base64-encoded 500 KB APK binary chunk stored directly in Firestore for zero third-party in-app updates",
+      "type": "object",
+      "properties": {
+        "appId": { "type": "string", "enum": ["rocket_isp_manager", "rocket_care"] },
+        "packageBundleId": { "type": "string" },
+        "chunkIndex": { "type": "integer" },
+        "dataBase64": { "type": "string" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["appId", "packageBundleId", "chunkIndex", "dataBase64", "updatedAt"]
     }
   },
   "firestore": {
@@ -595,6 +641,14 @@
     "/pppoe_users/{subscriberKey}": {
       "schema": { "$ref": "#/entities/PppoeUser" },
       "description": "Authoritative PPPoE users collection atomically cleared and batch-written from the Main Panel API endpoint"
+    },
+    "/app_releases/{appId}": {
+      "schema": { "$ref": "#/entities/AppRelease" },
+      "description": "Active cloud release metadata for Rocket ISP Manager and Rocket Care in-app self-updater"
+    },
+    "/app_releases/{appId}/packages/{bundleId}/chunks/{chunkId}": {
+      "schema": { "$ref": "#/entities/AppReleaseChunk" },
+      "description": "Chunked APK binary segments for built-in in-app updates without third-party websites"
     }
   }
 }
