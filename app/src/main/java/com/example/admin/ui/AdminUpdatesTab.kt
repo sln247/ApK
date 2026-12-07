@@ -66,13 +66,8 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.BuildConfig
-import com.example.ui.theme.LightTextSecondary
 import com.example.ui.theme.PureWhite
-import com.example.ui.theme.RocketBlue
-import com.example.ui.theme.RocketCyan
-import com.example.ui.theme.RocketNavyDeep
-import com.example.ui.theme.RocketNavyElevated
-import com.example.ui.theme.RocketNavySurface
+import com.example.ui.theme.RoyalBlue
 import com.example.ui.theme.StatusError
 import com.example.ui.theme.StatusSuccess
 import com.example.ui.theme.StatusWarning
@@ -195,13 +190,15 @@ fun AdminUpdatesTab(
     val parsedVersionCode = versionCodeText.trim().toIntOrNull()
 
     val fieldColors = OutlinedTextFieldDefaults.colors(
-        focusedBorderColor = RocketCyan,
-        unfocusedBorderColor = RocketNavyElevated,
-        focusedTextColor = PureWhite,
-        unfocusedTextColor = PureWhite,
-        focusedLabelColor = RocketCyan,
-        unfocusedLabelColor = LightTextSecondary,
-        cursorColor = RocketCyan
+        focusedContainerColor = MaterialTheme.colorScheme.background,
+        unfocusedContainerColor = MaterialTheme.colorScheme.background,
+        focusedBorderColor = RoyalBlue,
+        unfocusedBorderColor = MaterialTheme.colorScheme.outline,
+        focusedTextColor = MaterialTheme.colorScheme.onSurface,
+        unfocusedTextColor = MaterialTheme.colorScheme.onSurface,
+        focusedLabelColor = RoyalBlue,
+        unfocusedLabelColor = MaterialTheme.colorScheme.onSurfaceVariant,
+        cursorColor = RoyalBlue
     )
 
     Column(
@@ -213,25 +210,26 @@ fun AdminUpdatesTab(
             .testTag("admin_updates_tab")
     ) {
         Surface(
-            color = RocketNavySurface,
-            shape = RoundedCornerShape(16.dp),
+            color = MaterialTheme.colorScheme.surface,
+            shape = RoundedCornerShape(18.dp),
+            shadowElevation = 2.dp,
             modifier = Modifier
                 .fillMaxWidth()
-                .border(1.dp, RocketBlue.copy(alpha = 0.4f), RoundedCornerShape(16.dp))
+                .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(18.dp))
         ) {
             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(
                         imageVector = Icons.Rounded.SystemUpdate,
                         contentDescription = null,
-                        tint = RocketCyan,
+                        tint = RoyalBlue,
                         modifier = Modifier.size(20.dp)
                     )
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
                         text = "Live Cloud Releases (Installed App Popups)",
                         style = MaterialTheme.typography.titleSmall,
-                        color = PureWhite,
+                        color = MaterialTheme.colorScheme.onSurface,
                         fontWeight = FontWeight.Bold
                     )
                 }
@@ -257,11 +255,11 @@ fun AdminUpdatesTab(
         val combinedError = localInspectionError ?: uploadError
         if (!combinedError.isNullOrBlank()) {
             Surface(
-                color = StatusError.copy(alpha = 0.14f),
-                shape = RoundedCornerShape(14.dp),
+                color = StatusError.copy(alpha = 0.12f),
+                shape = RoundedCornerShape(16.dp),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .border(1.dp, StatusError.copy(alpha = 0.55f), RoundedCornerShape(14.dp))
+                    .border(1.dp, StatusError.copy(alpha = 0.55f), RoundedCornerShape(16.dp))
                     .testTag("admin_upload_error_banner")
             ) {
                 Column(
@@ -279,24 +277,25 @@ fun AdminUpdatesTab(
                         Text(
                             text = "Cloud Update Push Failed",
                             style = MaterialTheme.typography.labelLarge,
-                            color = PureWhite,
+                            color = MaterialTheme.colorScheme.onSurface,
                             fontWeight = FontWeight.Bold
                         )
                     }
                     Text(
                         text = combinedError,
                         style = MaterialTheme.typography.bodySmall,
-                        color = PureWhite
+                        color = MaterialTheme.colorScheme.onSurface
                     )
                     OutlinedButton(
                         onClick = onResetUploadCache,
                         enabled = !isBusy && uploadProgress == null,
+                        shape = RoundedCornerShape(12.dp),
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(48.dp)
                             .testTag("admin_reset_upload_cache_button")
                     ) {
-                        Text("Reset Stuck Cloud Upload Queue & Retry", color = RocketCyan)
+                        Text("Reset Stuck Cloud Upload Queue & Retry")
                     }
                 }
             }
@@ -304,11 +303,11 @@ fun AdminUpdatesTab(
 
         if (!uploadSuccess.isNullOrBlank()) {
             Surface(
-                color = StatusSuccess.copy(alpha = 0.14f),
-                shape = RoundedCornerShape(14.dp),
+                color = StatusSuccess.copy(alpha = 0.12f),
+                shape = RoundedCornerShape(16.dp),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .border(1.dp, StatusSuccess.copy(alpha = 0.55f), RoundedCornerShape(14.dp))
+                    .border(1.dp, StatusSuccess.copy(alpha = 0.55f), RoundedCornerShape(16.dp))
                     .testTag("admin_upload_success_banner")
             ) {
                 Row(
@@ -325,18 +324,19 @@ fun AdminUpdatesTab(
                     Text(
                         text = uploadSuccess,
                         style = MaterialTheme.typography.bodySmall,
-                        color = PureWhite
+                        color = MaterialTheme.colorScheme.onSurface
                     )
                 }
             }
         }
 
         Surface(
-            color = RocketNavySurface,
-            shape = RoundedCornerShape(16.dp),
+            color = MaterialTheme.colorScheme.surface,
+            shape = RoundedCornerShape(18.dp),
+            shadowElevation = 2.dp,
             modifier = Modifier
                 .fillMaxWidth()
-                .border(1.dp, RocketNavyElevated, RoundedCornerShape(16.dp))
+                .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(18.dp))
         ) {
             Column(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -345,13 +345,13 @@ fun AdminUpdatesTab(
                 Text(
                     text = "Push Built-In Cloud Update",
                     style = MaterialTheme.typography.titleSmall,
-                    color = PureWhite,
+                    color = MaterialTheme.colorScheme.onSurface,
                     fontWeight = FontWeight.Bold
                 )
                 Text(
                     text = "Installed apps check GitHub Releases & Cloud automatically, show the popup, and install inside the app — zero third-party sites.",
                     style = MaterialTheme.typography.bodySmall,
-                    color = LightTextSecondary
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
 
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
@@ -360,8 +360,8 @@ fun AdminUpdatesTab(
                         onClick = { deliveryMode = MODE_GITHUB_AUTO },
                         label = { Text("GitHub Auto", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                         colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = RocketCyan.copy(alpha = 0.22f),
-                            selectedLabelColor = RocketCyan
+                            selectedContainerColor = RoyalBlue,
+                            selectedLabelColor = PureWhite
                         ),
                         modifier = Modifier
                             .weight(1f)
@@ -372,8 +372,8 @@ fun AdminUpdatesTab(
                         onClick = { deliveryMode = AppUpdateConstants.DELIVERY_MODE_DIRECT_HTTPS },
                         label = { Text("Direct URL", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                         colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = RocketCyan.copy(alpha = 0.22f),
-                            selectedLabelColor = RocketCyan
+                            selectedContainerColor = RoyalBlue,
+                            selectedLabelColor = PureWhite
                         ),
                         modifier = Modifier.weight(1f)
                     )
@@ -382,8 +382,8 @@ fun AdminUpdatesTab(
                         onClick = { deliveryMode = AppUpdateConstants.DELIVERY_MODE_FIRESTORE_CHUNKS },
                         label = { Text("APK File", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                         colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = RocketCyan.copy(alpha = 0.22f),
-                            selectedLabelColor = RocketCyan
+                            selectedContainerColor = RoyalBlue,
+                            selectedLabelColor = PureWhite
                         ),
                         modifier = Modifier.weight(1f)
                     )
@@ -391,11 +391,11 @@ fun AdminUpdatesTab(
 
                 if (deliveryMode == MODE_GITHUB_AUTO) {
                     Surface(
-                        color = RocketNavyDeep,
-                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+                        shape = RoundedCornerShape(14.dp),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .border(1.dp, RocketCyan.copy(alpha = 0.35f), RoundedCornerShape(12.dp))
+                            .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(14.dp))
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
@@ -404,14 +404,14 @@ fun AdminUpdatesTab(
                             Icon(
                                 imageVector = Icons.Rounded.AutoAwesome,
                                 contentDescription = null,
-                                tint = RocketCyan,
+                                tint = RoyalBlue,
                                 modifier = Modifier.size(18.dp)
                             )
                             Spacer(modifier = Modifier.width(8.dp))
                             Text(
                                 text = "Push code to your public GitHub repo -> GitHub Actions builds RocketCare.apk & RocketISP-Manager.apk automatically. Sync once here so all installed phones remember your GitHub repo.",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = LightTextSecondary
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
                     }
@@ -420,9 +420,10 @@ fun AdminUpdatesTab(
                         value = githubRepoInput,
                         onValueChange = { githubRepoInput = it },
                         label = { Text("GitHub Repository (username/repo)") },
-                        placeholder = { Text("e.g. yourname/rocket-isp-apps", color = LightTextSecondary) },
+                        placeholder = { Text("e.g. yourname/rocket-isp-apps") },
                         singleLine = true,
                         colors = fieldColors,
+                        shape = RoundedCornerShape(14.dp),
                         modifier = Modifier
                             .fillMaxWidth()
                             .testTag("admin_github_repo_input")
@@ -433,39 +434,39 @@ fun AdminUpdatesTab(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .background(RocketNavyDeep, RoundedCornerShape(12.dp))
+                            .background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(14.dp))
                             .padding(horizontal = 12.dp, vertical = 8.dp)
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = "Force Mandatory Update",
                                 style = MaterialTheme.typography.labelLarge,
-                                color = PureWhite,
+                                color = MaterialTheme.colorScheme.onSurface,
                                 fontWeight = FontWeight.SemiBold
                             )
                             Text(
                                 text = "Hide 'Later' button until user installs this release",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = LightTextSecondary
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
                         Switch(
                             checked = isMandatory,
                             onCheckedChange = { isMandatory = it },
                             colors = SwitchDefaults.colors(
-                                checkedThumbColor = RocketNavyDeep,
-                                checkedTrackColor = RocketCyan
+                                checkedThumbColor = PureWhite,
+                                checkedTrackColor = RoyalBlue
                             )
                         )
                     }
 
                     githubSnapshot?.let { snap ->
                         Surface(
-                            color = RocketNavyDeep,
-                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant,
+                            shape = RoundedCornerShape(14.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .border(1.dp, StatusSuccess.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
+                                .border(1.dp, StatusSuccess.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
                                 .testTag("admin_github_snapshot_card")
                         ) {
                             Column(
@@ -475,7 +476,7 @@ fun AdminUpdatesTab(
                                 Text(
                                     text = "Latest on GitHub (${snap.repo} • ${snap.tagName})",
                                     style = MaterialTheme.typography.labelMedium,
-                                    color = RocketCyan,
+                                    color = RoyalBlue,
                                     fontWeight = FontWeight.Bold
                                 )
                                 snap.careRelease?.let { care ->
@@ -511,9 +512,10 @@ fun AdminUpdatesTab(
                         },
                         enabled = !isBusy,
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = RocketBlue,
+                            containerColor = RoyalBlue,
                             contentColor = PureWhite
                         ),
+                        shape = RoundedCornerShape(14.dp),
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(48.dp)
@@ -544,6 +546,7 @@ fun AdminUpdatesTab(
                             onSyncGitHubReleases(githubRepoInput, false, isMandatory)
                         },
                         enabled = !isBusy,
+                        shape = RoundedCornerShape(14.dp),
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(48.dp)
@@ -552,11 +555,10 @@ fun AdminUpdatesTab(
                         Icon(
                             imageVector = Icons.Rounded.Refresh,
                             contentDescription = null,
-                            tint = RocketCyan,
                             modifier = Modifier.size(18.dp)
                         )
                         Spacer(modifier = Modifier.width(8.dp))
-                        Text("Check Latest GitHub Release", color = RocketCyan)
+                        Text("Check Latest GitHub Release")
                     }
                 } else {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
@@ -565,7 +567,7 @@ fun AdminUpdatesTab(
                             onClick = { selectedAppId = AppUpdateConstants.APP_ID_CARE },
                             label = { Text("Rocket Care", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                             colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = RocketBlue,
+                                selectedContainerColor = RoyalBlue,
                                 selectedLabelColor = PureWhite
                             ),
                             modifier = Modifier.weight(1f)
@@ -575,7 +577,7 @@ fun AdminUpdatesTab(
                             onClick = { selectedAppId = AppUpdateConstants.APP_ID_MANAGER },
                             label = { Text("Rocket ISP Manager", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                             colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = RocketBlue,
+                                selectedContainerColor = RoyalBlue,
                                 selectedLabelColor = PureWhite
                             ),
                             modifier = Modifier.weight(1f)
@@ -594,6 +596,7 @@ fun AdminUpdatesTab(
                                 )
                             },
                             enabled = !isBusy && !isInspectingApk,
+                            shape = RoundedCornerShape(14.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(48.dp)
@@ -601,23 +604,21 @@ fun AdminUpdatesTab(
                         ) {
                             if (isInspectingApk) {
                                 CircularProgressIndicator(
-                                    color = RocketCyan,
+                                    color = RoyalBlue,
                                     strokeWidth = 2.dp,
                                     modifier = Modifier.size(18.dp)
                                 )
                                 Spacer(modifier = Modifier.width(8.dp))
-                                Text("Reading APK package…", color = RocketCyan)
+                                Text("Reading APK package…")
                             } else {
                                 Icon(
                                     imageVector = Icons.Rounded.FileOpen,
                                     contentDescription = null,
-                                    tint = RocketCyan,
                                     modifier = Modifier.size(18.dp)
                                 )
                                 Spacer(modifier = Modifier.width(8.dp))
                                 Text(
                                     text = inspectedApk?.displayFileName ?: "Choose .apk File from Device",
-                                    color = RocketCyan,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
@@ -626,7 +627,7 @@ fun AdminUpdatesTab(
 
                         inspectedApk?.let { apk ->
                             Surface(
-                                color = RocketNavyDeep,
+                                color = MaterialTheme.colorScheme.surfaceVariant,
                                 shape = RoundedCornerShape(12.dp),
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -647,13 +648,13 @@ fun AdminUpdatesTab(
                                         Text(
                                             text = "${apk.packageName} • v${apk.versionName} (${apk.versionCode})",
                                             style = MaterialTheme.typography.labelMedium,
-                                            color = PureWhite,
+                                            color = MaterialTheme.colorScheme.onSurface,
                                             fontWeight = FontWeight.SemiBold
                                         )
                                         Text(
                                             text = "Size: ${InAppUpdateManager.formatBytes(apk.sizeBytes)} • SHA-256: ${apk.sha256Hex.take(16)}…",
                                             style = MaterialTheme.typography.labelSmall,
-                                            color = LightTextSecondary
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
                                     }
                                 }
@@ -666,6 +667,7 @@ fun AdminUpdatesTab(
                             label = { Text("Direct HTTPS APK File URL (https://.../app.apk)") },
                             singleLine = true,
                             colors = fieldColors,
+                            shape = RoundedCornerShape(14.dp),
                             modifier = Modifier.fillMaxWidth()
                         )
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
@@ -676,6 +678,7 @@ fun AdminUpdatesTab(
                                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                                 singleLine = true,
                                 colors = fieldColors,
+                                shape = RoundedCornerShape(14.dp),
                                 modifier = Modifier.weight(1f)
                             )
                             OutlinedTextField(
@@ -684,6 +687,7 @@ fun AdminUpdatesTab(
                                 label = { Text("SHA-256 (optional)") },
                                 singleLine = true,
                                 colors = fieldColors,
+                                shape = RoundedCornerShape(14.dp),
                                 modifier = Modifier.weight(1.5f)
                             )
                         }
@@ -697,6 +701,7 @@ fun AdminUpdatesTab(
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                             singleLine = true,
                             colors = fieldColors,
+                            shape = RoundedCornerShape(14.dp),
                             modifier = Modifier.weight(1f)
                         )
                         OutlinedTextField(
@@ -705,6 +710,7 @@ fun AdminUpdatesTab(
                             label = { Text("Version Name") },
                             singleLine = true,
                             colors = fieldColors,
+                            shape = RoundedCornerShape(14.dp),
                             modifier = Modifier.weight(1f)
                         )
                     }
@@ -740,7 +746,7 @@ fun AdminUpdatesTab(
                                 Text(
                                     text = versionWarningText,
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = PureWhite
+                                    color = MaterialTheme.colorScheme.onSurface
                                 )
                             }
                         }
@@ -753,6 +759,7 @@ fun AdminUpdatesTab(
                         minLines = 2,
                         maxLines = 4,
                         colors = fieldColors,
+                        shape = RoundedCornerShape(14.dp),
                         modifier = Modifier.fillMaxWidth()
                     )
 
@@ -761,28 +768,28 @@ fun AdminUpdatesTab(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .background(RocketNavyDeep, RoundedCornerShape(12.dp))
+                            .background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(14.dp))
                             .padding(horizontal = 12.dp, vertical = 8.dp)
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = "Force Mandatory Update",
                                 style = MaterialTheme.typography.labelLarge,
-                                color = PureWhite,
+                                color = MaterialTheme.colorScheme.onSurface,
                                 fontWeight = FontWeight.SemiBold
                             )
                             Text(
                                 text = "Hide 'Later' button until user installs this release",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = LightTextSecondary
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
                         Switch(
                             checked = isMandatory,
                             onCheckedChange = { isMandatory = it },
                             colors = SwitchDefaults.colors(
-                                checkedThumbColor = RocketNavyDeep,
-                                checkedTrackColor = RocketCyan
+                                checkedThumbColor = PureWhite,
+                                checkedTrackColor = RoyalBlue
                             )
                         )
                     }
@@ -793,11 +800,11 @@ fun AdminUpdatesTab(
                         } else 0f
                         val pct = (frac * 100f).toInt().coerceIn(0, 100)
                         Surface(
-                            color = RocketNavyDeep,
+                            color = MaterialTheme.colorScheme.surfaceVariant,
                             shape = RoundedCornerShape(12.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .border(1.dp, RocketCyan.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
+                                .border(1.dp, RoyalBlue.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
                         ) {
                             Column(
                                 verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -811,21 +818,21 @@ fun AdminUpdatesTab(
                                     Text(
                                         text = prog.stageLabel,
                                         style = MaterialTheme.typography.labelSmall,
-                                        color = RocketCyan,
+                                        color = RoyalBlue,
                                         modifier = Modifier.weight(1f)
                                     )
                                     Spacer(modifier = Modifier.width(8.dp))
                                     Text(
                                         text = "$pct%",
                                         style = MaterialTheme.typography.labelMedium,
-                                        color = PureWhite,
+                                        color = MaterialTheme.colorScheme.onSurface,
                                         fontWeight = FontWeight.Bold
                                     )
                                 }
                                 LinearProgressIndicator(
                                     progress = { frac },
-                                    color = RocketCyan,
-                                    trackColor = RocketNavySurface,
+                                    color = RoyalBlue,
+                                    trackColor = MaterialTheme.colorScheme.outline,
                                     strokeCap = StrokeCap.Round,
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -835,7 +842,7 @@ fun AdminUpdatesTab(
                                 Text(
                                     text = "Uploading 3 parts at a time — keep this dialog open.",
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = LightTextSecondary
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
                         }
@@ -896,9 +903,10 @@ fun AdminUpdatesTab(
                         },
                         enabled = !isBusy && !isInspectingApk,
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = RocketBlue,
+                            containerColor = RoyalBlue,
                             contentColor = PureWhite
                         ),
+                        shape = RoundedCornerShape(14.dp),
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(48.dp)
@@ -930,11 +938,11 @@ private fun PublishedReleaseStatusRow(
     onDelete: () -> Unit
 ) {
     Surface(
-        color = RocketNavyDeep,
-        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+        shape = RoundedCornerShape(14.dp),
         modifier = Modifier
             .fillMaxWidth()
-            .border(1.dp, RocketNavyElevated, RoundedCornerShape(12.dp))
+            .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(14.dp))
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
@@ -950,12 +958,12 @@ private fun PublishedReleaseStatusRow(
                     modifier = Modifier
                         .size(36.dp)
                         .clip(RoundedCornerShape(10.dp))
-                        .background(RocketBlue.copy(alpha = 0.2f))
+                        .background(RoyalBlue.copy(alpha = 0.14f))
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Android,
                         contentDescription = null,
-                        tint = RocketCyan,
+                        tint = RoyalBlue,
                         modifier = Modifier.size(20.dp)
                     )
                 }
@@ -964,7 +972,7 @@ private fun PublishedReleaseStatusRow(
                     Text(
                         text = title,
                         style = MaterialTheme.typography.labelLarge,
-                        color = PureWhite,
+                        color = MaterialTheme.colorScheme.onSurface,
                         fontWeight = FontWeight.SemiBold
                     )
                     Text(
@@ -974,7 +982,7 @@ private fun PublishedReleaseStatusRow(
                             "No cloud update pushed • $subtitle"
                         },
                         style = MaterialTheme.typography.labelSmall,
-                        color = if (release != null) StatusSuccess else LightTextSecondary,
+                        color = if (release != null) StatusSuccess else MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )

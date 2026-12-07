@@ -59,8 +59,9 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.rocketisp.customer.data.LiveTrafficSample
-import com.rocketisp.customer.data.NetworkDiagnosticReport
+import com.rocketisp.customer.data.IspTelemetryResolver
+import com.rocketisp.customer.data.IspTelemetrySnapshot
+import com.rocketisp.customer.data.IspTelemetrySourceStatus
 import com.rocketisp.customer.model.BillingProfile
 import com.rocketisp.customer.model.ComplaintCategory
 import com.rocketisp.customer.model.ComplaintStatus
@@ -96,14 +97,13 @@ import com.rocketisp.customer.ui.theme.StatusWarningSoft
 fun CustomerOverviewTab(
     profileState: CustomerUiState<BillingProfile?>,
     syncedSubscriber: SyncedSubscriber?,
+    ispTelemetry: IspTelemetrySnapshot,
     ispConfig: IspPublicConfig?,
     payments: List<MfsPayment>,
     complaints: List<CustomerComplaint>,
     unreadChatCount: Int,
     screenShareSession: ScreenShareSession?,
     isScreenSharing: Boolean,
-    liveTraffic: LiveTrafficSample,
-    diagnosticReport: NetworkDiagnosticReport?,
     onRunDiagnosticsAndOpenUsage: () -> Unit,
     onRefreshBilling: () -> Unit,
     onEditContact: () -> Unit,
@@ -133,28 +133,10 @@ fun CustomerOverviewTab(
     val currentProfile = (profileState as? CustomerUiState.Success)?.data
     val currentPkg = currentProfile?.packageName.orEmpty()
 
-    val isOnlineSession = syncedSubscriber?.activeOnline == true || diagnosticReport?.isConnected == true
-    val rxDisplay = when {
-        syncedSubscriber?.rxRate?.isNotBlank() == true -> syncedSubscriber.rxRate
-        liveTraffic.rxRateLabel.isNotBlank() && isOnlineSession -> liveTraffic.rxRateLabel
-        diagnosticReport?.measuredRxRate?.isNotBlank() == true -> diagnosticReport.measuredRxRate
-        !isOnlineSession -> strings.statusOffline
-        else -> "0 Kbps"
-    }
-    val txDisplay = when {
-        syncedSubscriber?.txRate?.isNotBlank() == true -> syncedSubscriber.txRate
-        liveTraffic.txRateLabel.isNotBlank() && isOnlineSession -> liveTraffic.txRateLabel
-        diagnosticReport?.measuredTxRate?.isNotBlank() == true -> diagnosticReport.measuredTxRate
-        !isOnlineSession -> strings.statusOffline
-        else -> "0 Kbps"
-    }
-    val pingDisplay = when {
-        syncedSubscriber?.pingDetails?.isNotBlank() == true -> syncedSubscriber.pingDetails
-        diagnosticReport?.pingAvgMs != null -> "${diagnosticReport.pingAvgMs} ms"
-        diagnosticReport?.portalLatencyMs != null -> "${diagnosticReport.portalLatencyMs} ms"
-        isOnlineSession -> "…"
-        else -> strings.statusOffline
-    }
+    val isPppoeOnline = ispTelemetry.isPppoeOnline
+    val rxDisplay = ispTelemetry.liveRxRate.ifBlank { strings.unavailableLabel }
+    val txDisplay = ispTelemetry.liveTxRate.ifBlank { strings.unavailableLabel }
+    val pingDisplay = ispTelemetry.ispPing.ifBlank { strings.unavailableLabel }
 
     LazyColumn(
         contentPadding = PaddingValues(16.dp),
@@ -293,7 +275,8 @@ fun CustomerOverviewTab(
                         OverviewGreetingAndConnectionCard(
                             profile = profile,
                             syncedSubscriber = syncedSubscriber,
-                            isOnlineSession = isOnlineSession,
+                            ispTelemetry = ispTelemetry,
+                            isOnlineSession = isPppoeOnline,
                             rxDisplay = rxDisplay,
                             txDisplay = txDisplay,
                             pingDisplay = pingDisplay,
@@ -544,6 +527,7 @@ fun CustomerOverviewTab(
 private fun OverviewGreetingAndConnectionCard(
     profile: BillingProfile,
     syncedSubscriber: SyncedSubscriber?,
+    ispTelemetry: IspTelemetrySnapshot,
     isOnlineSession: Boolean,
     rxDisplay: String,
     txDisplay: String,
@@ -675,7 +659,12 @@ private fun OverviewGreetingAndConnectionCard(
                 Spacer(modifier = Modifier.width(12.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = if (isOnlineSession) strings.internetConnected else strings.internetDisconnected,
+                        text = when (ispTelemetry.status) {
+                            IspTelemetrySourceStatus.LIVE_ISP_PANEL -> strings.internetConnected
+                            IspTelemetrySourceStatus.DISCONNECTED -> strings.internetDisconnected
+                            IspTelemetrySourceStatus.STALE_DATA -> if (isOnlineSession) strings.internetConnected else strings.internetDisconnected
+                            IspTelemetrySourceStatus.UNAVAILABLE -> strings.dataSourceUnavailable
+                        },
                         style = MaterialTheme.typography.titleMedium,
                         color = PureWhite,
                         fontWeight = FontWeight.Bold
@@ -688,11 +677,11 @@ private fun OverviewGreetingAndConnectionCard(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
-                    val ipText = syncedSubscriber?.liveIp?.takeIf { it.isNotBlank() }
+                    val ipText = ispTelemetry.liveIp.takeIf { it.isNotBlank() }
                         ?: syncedSubscriber?.ipAddress?.takeIf { it.isNotBlank() }
                     if (!ipText.isNullOrBlank()) {
                         Text(
-                            text = "IP: $ipText" + (syncedSubscriber?.uptime?.takeIf { it.isNotBlank() }?.let { " • $it" } ?: ""),
+                            text = "IP: $ipText" + (ispTelemetry.uptime.takeIf { it.isNotBlank() }?.let { " • $it" } ?: ""),
                             fontFamily = JetBrainsMonoFontFamily,
                             style = MaterialTheme.typography.labelSmall,
                             color = PureWhite.copy(alpha = 0.85f),
@@ -710,51 +699,90 @@ private fun OverviewGreetingAndConnectionCard(
             }
         }
 
-        // 3-Column Live Telemetry Strip (Download | Upload | Ping)
+        // 3-Column Genuine ISP Telemetry Strip (Download | Upload | ISP Ping)
+        val sourceBadgeLabel = when (ispTelemetry.status) {
+            IspTelemetrySourceStatus.LIVE_ISP_PANEL -> strings.dataSourceLiveIsp
+            IspTelemetrySourceStatus.STALE_DATA -> strings.dataSourceStale
+            IspTelemetrySourceStatus.DISCONNECTED -> strings.dataSourceDisconnected
+            IspTelemetrySourceStatus.UNAVAILABLE -> strings.ispTrafficUnavailable
+        }
+        val sourceBadgeColor = when (ispTelemetry.status) {
+            IspTelemetrySourceStatus.LIVE_ISP_PANEL -> StatusSuccess
+            IspTelemetrySourceStatus.STALE_DATA -> StatusWarning
+            IspTelemetrySourceStatus.DISCONNECTED,
+            IspTelemetrySourceStatus.UNAVAILABLE -> StatusError
+        }
+        val updatedLabel = IspTelemetryResolver.formatTimestampLabel(
+            ispTelemetry.lastValidRateTimestampMs.takeIf { it > 0L } ?: ispTelemetry.measurementTimestampMs
+        )
         RocketSurfaceCard(
             cornerRadius = 18.dp,
             onClick = onOpenUsage
         ) {
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically,
+            Column(
+                verticalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 10.dp, vertical = 12.dp)
             ) {
-                TelemetryMetricCell(
-                    icon = Icons.Rounded.ArrowDownward,
-                    value = rxDisplay,
-                    label = strings.downloadLabel,
-                    accent = StatusSuccess,
-                    modifier = Modifier.weight(1f)
-                )
-                Box(
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    TelemetryMetricCell(
+                        icon = Icons.Rounded.ArrowDownward,
+                        value = rxDisplay,
+                        label = strings.downloadLabel,
+                        accent = StatusSuccess,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Box(
+                        modifier = Modifier
+                            .width(1.dp)
+                            .height(36.dp)
+                            .background(CardBorderBlue)
+                    )
+                    TelemetryMetricCell(
+                        icon = Icons.Rounded.ArrowUpward,
+                        value = txDisplay,
+                        label = strings.uploadLabel,
+                        accent = RoyalBlue,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Box(
+                        modifier = Modifier
+                            .width(1.dp)
+                            .height(36.dp)
+                            .background(CardBorderBlue)
+                    )
+                    TelemetryMetricCell(
+                        icon = Icons.Rounded.Timer,
+                        value = pingDisplay,
+                        label = strings.ispPingTitle,
+                        accent = ElectricBlue,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
                     modifier = Modifier
-                        .width(1.dp)
-                        .height(36.dp)
-                        .background(CardBorderBlue)
-                )
-                TelemetryMetricCell(
-                    icon = Icons.Rounded.ArrowUpward,
-                    value = txDisplay,
-                    label = strings.uploadLabel,
-                    accent = RoyalBlue,
-                    modifier = Modifier.weight(1f)
-                )
-                Box(
-                    modifier = Modifier
-                        .width(1.dp)
-                        .height(36.dp)
-                        .background(CardBorderBlue)
-                )
-                TelemetryMetricCell(
-                    icon = Icons.Rounded.Timer,
-                    value = pingDisplay,
-                    label = strings.pingLabel,
-                    accent = ElectricBlue,
-                    modifier = Modifier.weight(1f)
-                )
+                        .fillMaxWidth()
+                        .padding(horizontal = 4.dp)
+                ) {
+                    StatusPillBadge(label = sourceBadgeLabel, accentColor = sourceBadgeColor)
+                    if (updatedLabel.isNotBlank()) {
+                        Text(
+                            text = "${strings.lastUpdatedLabel}: $updatedLabel",
+                            fontFamily = JetBrainsMonoFontFamily,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = InkSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
             }
         }
     }

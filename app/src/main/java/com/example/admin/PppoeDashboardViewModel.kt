@@ -137,7 +137,15 @@ class PppoeDashboardViewModel(
                         rxTotal = c.rxTotal.ifBlank { existing.rxTotal },
                         txTotal = c.txTotal.ifBlank { existing.txTotal },
                         nasInterface = c.nasInterface.ifBlank { existing.nasInterface },
-                        pingDetails = c.pingDetails.ifBlank { existing.pingDetails }
+                        pingDetails = c.pingDetails.ifBlank { existing.pingDetails },
+                        peakRxRate = com.example.customer.IspRateUtils.pickHigherRate(c.peakRxRate, existing.peakRxRate),
+                        peakTxRate = com.example.customer.IspRateUtils.pickHigherRate(c.peakTxRate, existing.peakTxRate),
+                        monitoringUpdatedAtMs = maxOf(c.monitoringUpdatedAtMs, existing.monitoringUpdatedAtMs),
+                        trafficSamplesCsv = if (c.monitoringUpdatedAtMs >= existing.monitoringUpdatedAtMs && c.trafficSamplesCsv.isNotBlank()) {
+                            c.trafficSamplesCsv
+                        } else {
+                            existing.trafficSamplesCsv.ifBlank { c.trafficSamplesCsv }
+                        }
                     )
                 } else {
                     c

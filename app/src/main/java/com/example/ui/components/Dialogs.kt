@@ -35,6 +35,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -46,12 +47,11 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.example.R
 import com.example.ui.JsDialogState
-import com.example.webview.SafeActionModeWebView
+import com.example.ui.theme.CyanAccent
+import com.example.ui.theme.DeepNavy
 import com.example.ui.theme.PureWhite
-import com.example.ui.theme.RocketBlue
-import com.example.ui.theme.RocketCyan
-import com.example.ui.theme.RocketNavy
-import com.example.ui.theme.RocketNavySurface
+import com.example.ui.theme.RoyalBlue
+import com.example.webview.SafeActionModeWebView
 
 @Composable
 fun ExitConfirmationDialog(
@@ -60,9 +60,10 @@ fun ExitConfirmationDialog(
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = RocketNavySurface,
-        titleContentColor = PureWhite,
-        textContentColor = PureWhite.copy(alpha = 0.85f),
+        containerColor = MaterialTheme.colorScheme.surface,
+        titleContentColor = MaterialTheme.colorScheme.onSurface,
+        textContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+        shape = RoundedCornerShape(24.dp),
         title = {
             Text(
                 text = stringResource(R.string.exit_dialog_title),
@@ -80,9 +81,10 @@ fun ExitConfirmationDialog(
             Button(
                 onClick = onConfirmExit,
                 colors = ButtonDefaults.buttonColors(
-                    containerColor = RocketBlue,
+                    containerColor = RoyalBlue,
                     contentColor = PureWhite
                 ),
+                shape = RoundedCornerShape(12.dp),
                 modifier = Modifier.testTag("exit_confirm_button")
             ) {
                 Text(text = stringResource(R.string.exit_dialog_confirm))
@@ -95,7 +97,7 @@ fun ExitConfirmationDialog(
             ) {
                 Text(
                     text = stringResource(R.string.exit_dialog_cancel),
-                    color = RocketCyan
+                    color = MaterialTheme.colorScheme.primary
                 )
             }
         }
@@ -125,6 +127,10 @@ fun JsBridgeDialog(
             focusManager.clearFocus(force = true)
             onDismiss(false, "")
         },
+        containerColor = MaterialTheme.colorScheme.surface,
+        titleContentColor = MaterialTheme.colorScheme.onSurface,
+        textContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+        shape = RoundedCornerShape(24.dp),
         title = {
             Text(
                 text = stringResource(titleRes),
@@ -159,6 +165,11 @@ fun JsBridgeDialog(
                     focusManager.clearFocus(force = true)
                     onDismiss(true, promptValue)
                 },
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = RoyalBlue,
+                    contentColor = PureWhite
+                ),
+                shape = RoundedCornerShape(12.dp),
                 modifier = Modifier.testTag("js_dialog_confirm_button")
             ) {
                 Text(text = stringResource(R.string.js_dialog_confirm))
@@ -200,8 +211,8 @@ fun PopupWebViewDialog(
     ) {
         ProvideSafeTextToolbar {
             Surface(
-                shape = RoundedCornerShape(16.dp),
-                color = RocketNavy,
+                shape = RoundedCornerShape(22.dp),
+                color = MaterialTheme.colorScheme.surface,
                 modifier = Modifier
                     .fillMaxSize()
                     .safeDrawingPadding()
@@ -214,7 +225,9 @@ fun PopupWebViewDialog(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .background(RocketNavy)
+                            .background(
+                                Brush.horizontalGradient(listOf(DeepNavy, RoyalBlue))
+                            )
                             .padding(horizontal = 16.dp, vertical = 8.dp)
                     ) {
                         Row(
@@ -224,7 +237,7 @@ fun PopupWebViewDialog(
                             Icon(
                                 imageVector = Icons.Rounded.Lock,
                                 contentDescription = null,
-                                tint = RocketCyan,
+                                tint = CyanAccent,
                                 modifier = Modifier.size(16.dp)
                             )
                             Spacer(modifier = Modifier.size(8.dp))

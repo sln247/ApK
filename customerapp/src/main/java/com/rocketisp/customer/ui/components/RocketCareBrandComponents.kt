@@ -269,7 +269,7 @@ fun UsageRingGauge(
     size: Dp = 128.dp
 ) {
     val animatedProgress by animateFloatAsState(
-        targetValue = progress.coerceIn(0.05f, 1f),
+        targetValue = progress.coerceIn(0f, 1f),
         animationSpec = tween(durationMillis = 700),
         label = "ringProgress"
     )
@@ -290,31 +290,38 @@ fun UsageRingGauge(
                 size = arcSize,
                 style = Stroke(width = strokePx, cap = StrokeCap.Round)
             )
-            drawArc(
-                brush = Brush.sweepGradient(
-                    colors = listOf(RoyalBlue, CyanAccent, ElectricBlue, RoyalBlue)
-                ),
-                startAngle = -90f,
-                sweepAngle = 360f * animatedProgress,
-                useCenter = false,
-                topLeft = Offset(inset, inset),
-                size = arcSize,
-                style = Stroke(width = strokePx, cap = StrokeCap.Round)
-            )
+            if (animatedProgress > 0.005f) {
+                drawArc(
+                    brush = Brush.sweepGradient(
+                        colors = listOf(RoyalBlue, CyanAccent, ElectricBlue, RoyalBlue)
+                    ),
+                    startAngle = -90f,
+                    sweepAngle = 360f * animatedProgress,
+                    useCenter = false,
+                    topLeft = Offset(inset, inset),
+                    size = arcSize,
+                    style = Stroke(width = strokePx, cap = StrokeCap.Round)
+                )
+            }
         }
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            modifier = Modifier.padding(horizontal = 10.dp)
+        ) {
             Text(
                 text = centerValue,
-                style = MaterialTheme.typography.titleLarge,
+                style = MaterialTheme.typography.titleMedium,
                 color = InkPrimary,
                 fontWeight = FontWeight.Bold,
-                maxLines = 1
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
             )
             Text(
                 text = centerSubtitle,
                 style = MaterialTheme.typography.labelSmall,
                 color = InkSecondary,
-                maxLines = 1
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
         }
     }
@@ -324,10 +331,35 @@ fun UsageRingGauge(
 fun ThroughputBarChart(
     values: List<Float>,
     labels: List<String>,
+    emptyMessage: String = "ISP Traffic Unavailable",
     modifier: Modifier = Modifier
 ) {
-    val safeValues = if (values.isEmpty()) listOf(0.35f, 0.55f, 0.45f, 0.72f, 0.60f, 0.85f, 0.68f) else values
-    val maxVal = (safeValues.maxOrNull() ?: 1f).coerceAtLeast(1f)
+    if (values.isEmpty()) {
+        Surface(
+            color = SoftBlueTint.copy(alpha = 0.55f),
+            shape = RoundedCornerShape(14.dp),
+            border = BorderStroke(1.dp, CardBorderBlue),
+            modifier = modifier
+                .fillMaxWidth()
+                .height(88.dp)
+        ) {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 14.dp)
+            ) {
+                Text(
+                    text = emptyMessage,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = InkSecondary,
+                    fontWeight = FontWeight.Medium
+                )
+            }
+        }
+        return
+    }
+    val maxVal = (values.maxOrNull() ?: 1f).coerceAtLeast(0.01f)
     Column(modifier = modifier.fillMaxWidth()) {
         Row(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -336,13 +368,14 @@ fun ThroughputBarChart(
                 .fillMaxWidth()
                 .height(82.dp)
         ) {
-            safeValues.forEachIndexed { idx, v ->
-                val ratio = (v / maxVal).coerceIn(0.12f, 1f)
+            values.forEachIndexed { idx, v ->
+                val ratio = (v / maxVal).coerceIn(0f, 1f)
                 val barAnim by animateFloatAsState(
                     targetValue = ratio,
                     animationSpec = tween(durationMillis = 450),
                     label = "bar_$idx"
                 )
+                val barHeightDp = if (v > 0f) (62f * barAnim).coerceAtLeast(4f).dp else 2.dp
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.Bottom,
@@ -351,7 +384,7 @@ fun ThroughputBarChart(
                     Box(
                         modifier = Modifier
                             .width(12.dp)
-                            .height((62f * barAnim).dp)
+                            .height(barHeightDp)
                             .clip(RoundedCornerShape(topStart = 6.dp, topEnd = 6.dp))
                             .background(
                                 Brush.verticalGradient(
@@ -362,7 +395,7 @@ fun ThroughputBarChart(
                 }
             }
         }
-        if (labels.size == safeValues.size) {
+        if (labels.size == values.size) {
             Spacer(modifier = Modifier.height(6.dp))
             Row(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -374,6 +407,7 @@ fun ThroughputBarChart(
                         style = MaterialTheme.typography.labelSmall,
                         color = InkSecondary,
                         maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f)
                     )
                 }

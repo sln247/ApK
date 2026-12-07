@@ -229,6 +229,10 @@ data class SyncedSubscriber(
     val txTotal: String = "",
     val nasInterface: String = "",
     val pingDetails: String = "",
+    val peakRxRate: String = "",
+    val peakTxRate: String = "",
+    val monitoringUpdatedAtMs: Long = 0L,
+    val trafficSamplesCsv: String = "",
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 )
@@ -359,4 +363,56 @@ data class CustomerSession(
     val localUserId: String
         get() = "pppoe_$subscriberKey"
 }
+
+@Keep
+@IgnoreExtraProperties
+data class IspNotice(
+    @DocumentId
+    val id: String = "",
+    val title: String = "",
+    val description: String = "",
+    val publishedDateLabel: String = "",
+    val publishedAtMs: Long = 0L,
+    val updatedAtMs: Long = 0L,
+    val active: Boolean = true,
+    val pushSequence: Long = 0L,
+    val createdByUid: String = "",
+    val updatedByUid: String = "",
+    @ServerTimestamp
+    val createdAt: Timestamp? = null,
+    @ServerTimestamp
+    val updatedAt: Timestamp? = null
+) {
+    companion object {
+        const val MIN_TITLE_LEN = 2
+        const val MAX_TITLE_LEN = 120
+        const val MIN_DESC_LEN = 2
+        const val MAX_DESC_LEN = 1500
+        const val MAX_DATE_LABEL_LEN = 40
+
+        fun formatTodayLabel(nowMs: Long = System.currentTimeMillis()): String {
+            return java.text.SimpleDateFormat("dd MMM yyyy", java.util.Locale.US)
+                .format(java.util.Date(nowMs))
+        }
+
+        fun validateInput(
+            title: String,
+            description: String,
+            publishedDateLabel: String
+        ): String? {
+            val t = title.trim()
+            val d = description.trim()
+            val p = publishedDateLabel.trim()
+            return when {
+                t.length < MIN_TITLE_LEN -> "Notice title must be at least $MIN_TITLE_LEN characters."
+                t.length > MAX_TITLE_LEN -> "Notice title cannot exceed $MAX_TITLE_LEN characters."
+                d.length < MIN_DESC_LEN -> "Notice description must be at least $MIN_DESC_LEN characters."
+                d.length > MAX_DESC_LEN -> "Notice description cannot exceed $MAX_DESC_LEN characters."
+                p.length > MAX_DATE_LABEL_LEN -> "Published date cannot exceed $MAX_DATE_LABEL_LEN characters."
+                else -> null
+            }
+        }
+    }
+}
+
 

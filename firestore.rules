@@ -147,7 +147,11 @@ service cloud.firestore {
              (!('rxTotal' in data) || (data.rxTotal is string && data.rxTotal.size() <= 32)) &&
              (!('txTotal' in data) || (data.txTotal is string && data.txTotal.size() <= 32)) &&
              (!('nasInterface' in data) || (data.nasInterface is string && data.nasInterface.size() <= 60)) &&
-             (!('pingDetails' in data) || (data.pingDetails is string && data.pingDetails.size() <= 120));
+             (!('pingDetails' in data) || (data.pingDetails is string && data.pingDetails.size() <= 120)) &&
+             (!('peakRxRate' in data) || (data.peakRxRate is string && data.peakRxRate.size() <= 32)) &&
+             (!('peakTxRate' in data) || (data.peakTxRate is string && data.peakTxRate.size() <= 32)) &&
+             (!('monitoringUpdatedAtMs' in data) || (data.monitoringUpdatedAtMs is int && data.monitoringUpdatedAtMs >= 0)) &&
+             (!('trafficSamplesCsv' in data) || (data.trafficSamplesCsv is string && data.trafficSamplesCsv.size() <= 512));
     }
 
     function isValidSubscriberClaim(data) {
@@ -261,6 +265,27 @@ service cloud.firestore {
              data.dataBase64 is string && data.dataBase64.size() >= 1 && data.dataBase64.size() <= 800000;
     }
 
+    function isValidNotice(data) {
+      return data.title is string && data.title.size() >= 2 && data.title.size() <= 120 &&
+             data.description is string && data.description.size() >= 2 && data.description.size() <= 1500 &&
+             data.publishedDateLabel is string && data.publishedDateLabel.size() <= 40 &&
+             data.publishedAtMs is int && data.publishedAtMs >= 0 &&
+             data.updatedAtMs is int && data.updatedAtMs >= 0 &&
+             data.active is bool &&
+             data.pushSequence is int && data.pushSequence >= 0 && data.pushSequence <= 1000000 &&
+             data.createdByUid is string && data.createdByUid.size() >= 1 && data.createdByUid.size() <= 128 &&
+             data.updatedByUid is string && data.updatedByUid.size() >= 1 && data.updatedByUid.size() <= 128;
+    }
+
+    function isValidFcmToken(data, userId) {
+      return data.userId is string && data.userId == userId &&
+             data.subscriberKey is string && data.subscriberKey.size() <= 40 &&
+             data.token is string && data.token.size() >= 20 && data.token.size() <= 512 &&
+             data.platform == 'ANDROID' &&
+             isValidAppId(data.appId) &&
+             data.appVersionCode is int && data.appVersionCode >= 1 && data.appVersionCode <= 1000000;
+    }
+
     // Admin registry (read own marker only)
     match /admins/{adminUid} {
       allow get: if isOwner(adminUid);
@@ -371,6 +396,7 @@ service cloud.firestore {
                          'ipAddress', 'macAddress', 'activeOnline', 'hasMonitoringSnapshot',
                          'liveIp', 'uptime', 'callerIdMac', 'rxRate', 'txRate',
                          'rxTotal', 'txTotal', 'nasInterface', 'pingDetails',
+                         'peakRxRate', 'peakTxRate', 'monitoringUpdatedAtMs', 'trafficSamplesCsv',
                          'createdAt', 'updatedAt'
                        ]) &&
                        incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
@@ -392,7 +418,8 @@ service cloud.firestore {
                             'rawPanelStatus', 'zoneArea', 'subZoneBox', 'connectionType',
                             'ipAddress', 'macAddress', 'activeOnline', 'hasMonitoringSnapshot',
                             'liveIp', 'uptime', 'callerIdMac', 'rxRate', 'txRate',
-                            'rxTotal', 'txTotal', 'nasInterface', 'pingDetails', 'updatedAt'
+                            'rxTotal', 'txTotal', 'nasInterface', 'pingDetails',
+                            'peakRxRate', 'peakTxRate', 'monitoringUpdatedAtMs', 'trafficSamplesCsv', 'updatedAt'
                           ])) ||
                          (isSignedIn() &&
                           existing().linkedUserId == '' &&
@@ -815,6 +842,65 @@ service cloud.firestore {
                        );
 
       allow delete: if isValidId(complaintId) && (isAdmin() || (isOwner(userId) && existing().status == 'OPEN'));
+    }
+
+    // Admin-managed ISP notices synced to Rocket Care
+    match /notices/{noticeId} {
+      allow list: if isSignedIn();
+      allow get: if isSignedIn() && isValidId(noticeId);
+
+      allow create: if isAdmin() &&
+                       isValidId(noticeId) &&
+                       incoming().keys().hasAll([
+                         'title', 'description', 'publishedDateLabel', 'publishedAtMs',
+                         'updatedAtMs', 'active', 'pushSequence', 'createdByUid',
+                         'updatedByUid', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'title', 'description', 'publishedDateLabel', 'publishedAtMs',
+                         'updatedAtMs', 'active', 'pushSequence', 'createdByUid',
+                         'updatedByUid', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().createdByUid == request.auth.uid &&
+                       incoming().updatedByUid == request.auth.uid &&
+                       incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                       incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                       isValidNotice(incoming());
+
+      allow update: if isAdmin() &&
+                       isValidId(noticeId) &&
+                       isValidNotice(incoming()) &&
+                       incoming().createdByUid == existing().createdByUid &&
+                       incoming().updatedByUid == request.auth.uid &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'title', 'description', 'publishedDateLabel', 'publishedAtMs',
+                         'updatedAtMs', 'active', 'pushSequence', 'updatedByUid', 'updatedAt'
+                       ]);
+
+      allow delete: if isAdmin() && isValidId(noticeId);
+    }
+
+    // Per-user FCM device token registration (owner read/write only)
+    match /users/{userId}/fcm_tokens/{tokenId} {
+      allow list: if isOwner(userId);
+      allow get: if isOwner(userId) && isValidId(tokenId);
+
+      allow create, update: if isOwner(userId) &&
+                               isValidId(tokenId) &&
+                               incoming().keys().hasAll([
+                                 'userId', 'subscriberKey', 'token', 'platform',
+                                 'appId', 'appVersionCode', 'updatedAt'
+                               ]) &&
+                               incoming().keys().hasOnly([
+                                 'userId', 'subscriberKey', 'token', 'platform',
+                                 'appId', 'appVersionCode', 'updatedAt'
+                               ]) &&
+                               incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                               isValidFcmToken(incoming(), userId);
+
+      allow delete: if isOwner(userId) && isValidId(tokenId);
     }
   }
 }

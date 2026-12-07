@@ -1,20 +1,12 @@
 package com.example.admin.ui
 
-import android.content.ClipData
-import android.content.ClipboardManager
-import android.content.Context
-import android.content.Intent
-import android.net.Uri
 import android.view.ViewGroup
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -33,59 +25,42 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.Chat
-import androidx.compose.material.icons.rounded.AccountCircle
+import androidx.compose.material.icons.rounded.Campaign
 import androidx.compose.material.icons.rounded.CastConnected
-import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CloudOff
 import androidx.compose.material.icons.rounded.CloudSync
-import com.example.webview.UrlPolicy
 import androidx.compose.material.icons.rounded.ContentCopy
-import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.Lan
 import androidx.compose.material.icons.rounded.Language
-import androidx.compose.material.icons.rounded.LinkOff
+import androidx.compose.material.icons.rounded.LockReset
 import androidx.compose.material.icons.rounded.PauseCircle
 import androidx.compose.material.icons.rounded.PersonAdd
-import androidx.compose.material.icons.rounded.Phone
-import androidx.compose.material.icons.rounded.PlayCircle
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Router
 import androidx.compose.material.icons.rounded.Schedule
-import androidx.compose.material.icons.rounded.ScreenShare
 import androidx.compose.material.icons.rounded.Search
-import androidx.compose.material.icons.rounded.SearchOff
-import androidx.compose.material.icons.rounded.Share
-import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.SupportAgent
 import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
@@ -102,7 +77,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
@@ -111,10 +86,6 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.text.input.VisualTransformation
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -135,31 +106,31 @@ import com.example.customer.ScreenShareSession
 import com.example.customer.SupportChatThread
 import com.example.customer.SyncedSubscriber
 import com.example.ui.components.ProvideSafeTextToolbar
+import com.example.ui.theme.CyanAccent
+import com.example.ui.theme.DeepNavy
+import com.example.ui.theme.ElectricBlue
 import com.example.ui.theme.JetBrainsMonoFontFamily
-import com.example.ui.theme.LightTextSecondary
 import com.example.ui.theme.PureWhite
-import com.example.ui.theme.RocketBlue
-import com.example.ui.theme.RocketCyan
 import com.example.ui.theme.RocketIspTheme
-import com.example.ui.theme.RocketNavy
-import com.example.ui.theme.RocketNavyDeep
-import com.example.ui.theme.RocketNavyElevated
-import com.example.ui.theme.RocketNavySurface
+import com.example.ui.theme.RoyalBlue
 import com.example.ui.theme.StatusError
 import com.example.ui.theme.StatusSuccess
 import com.example.ui.theme.StatusWarning
+import com.example.webview.UrlPolicy
 
 @Composable
 fun PppoeDashboardScreen(
     pendingTxnCount: Int = 0,
     unreadChatCount: Int = 0,
     activeScreenShareCount: Int = 0,
+    needsPanelLogin: Boolean = false,
     lastClientListUrl: String = "",
     lastActiveMonitoringUrl: String = "",
     onOpenCloudPanel: () -> Unit,
     onOpenCloudPanelUrl: (String?) -> Unit = { onOpenCloudPanel() },
     onOpenAdminSync: () -> Unit,
     onOpenPaymentInbox: () -> Unit = onOpenAdminSync,
+    onOpenNotices: () -> Unit = onOpenAdminSync,
     hasAppUpdateAvailable: Boolean = false,
     onCheckAppUpdate: () -> Unit = {},
     onShowMessage: (String) -> Unit,
@@ -214,7 +185,7 @@ fun PppoeDashboardScreen(
     Column(
         modifier = modifier
             .fillMaxSize()
-            .background(RocketNavy)
+            .background(MaterialTheme.colorScheme.background)
             .testTag("pppoe_dashboard_screen")
     ) {
         DashboardHeaderWithSearch(
@@ -233,6 +204,10 @@ fun PppoeDashboardScreen(
                 focusManager.clearFocus(force = true)
                 editingSubscriber = null
                 showCreateSubscriberDialog = true
+            },
+            onOpenNotices = {
+                focusManager.clearFocus(force = true)
+                onOpenNotices()
             },
             onCheckAppUpdate = {
                 focusManager.clearFocus(force = true)
@@ -267,6 +242,7 @@ fun PppoeDashboardScreen(
                 pendingTxnCount = pendingTxnCount,
                 unreadChatCount = unreadChatCount,
                 activeScreenShareCount = activeScreenShareCount,
+                needsPanelLogin = needsPanelLogin,
                 chatThreadsByKey = chatThreadsByKey,
                 screenSessionsByKey = screenSessionsByKey,
                 lastClientListUrl = lastClientListUrl,
@@ -366,6 +342,9 @@ private fun SwipeRefreshUserList(
 ) {
     val currentOnRefresh by rememberUpdatedState(onRefresh)
     val currentContent by rememberUpdatedState(content)
+    val surfaceArgb = MaterialTheme.colorScheme.surface.toArgb()
+    val primaryArgb = RoyalBlue.toArgb()
+    val cyanArgb = CyanAccent.toArgb()
     AndroidView(
         factory = { context ->
             val composeView = ComposeView(context).apply {
@@ -381,7 +360,7 @@ private fun SwipeRefreshUserList(
                                 contentAlignment = Alignment.TopCenter,
                                 modifier = Modifier
                                     .fillMaxSize()
-                                    .background(RocketNavy)
+                                    .background(MaterialTheme.colorScheme.background)
                             ) {
                                 currentContent()
                             }
@@ -394,8 +373,8 @@ private fun SwipeRefreshUserList(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.MATCH_PARENT
                 )
-                setColorSchemeColors(0xFF1D63ED.toInt(), 0xFF38BDF8.toInt())
-                setProgressBackgroundColorSchemeColor(0xFF0F294A.toInt())
+                setColorSchemeColors(primaryArgb, cyanArgb)
+                setProgressBackgroundColorSchemeColor(surfaceArgb)
                 setOnChildScrollUpCallback { _, _ ->
                     listState.canScrollBackward
                 }
@@ -406,6 +385,7 @@ private fun SwipeRefreshUserList(
             }
         },
         update = { swipeRefresh ->
+            swipeRefresh.setProgressBackgroundColorSchemeColor(surfaceArgb)
             if (swipeRefresh.isRefreshing != isRefreshing) {
                 swipeRefresh.isRefreshing = isRefreshing
             }
@@ -422,6 +402,7 @@ private fun DashboardUserListContent(
     pendingTxnCount: Int,
     unreadChatCount: Int,
     activeScreenShareCount: Int,
+    needsPanelLogin: Boolean,
     chatThreadsByKey: Map<String, SupportChatThread>,
     screenSessionsByKey: Map<String, ScreenShareSession>,
     lastClientListUrl: String,
@@ -457,15 +438,79 @@ private fun DashboardUserListContent(
             .fillMaxSize()
             .testTag("dashboard_user_list")
     ) {
+        if (needsPanelLogin) {
+            item(key = "panel_session_expired_banner") {
+                Surface(
+                    color = StatusError.copy(alpha = 0.12f),
+                    shape = RoundedCornerShape(18.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(1.dp, StatusError.copy(alpha = 0.55f), RoundedCornerShape(18.dp))
+                        .testTag("dashboard_session_expired_banner")
+                ) {
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.padding(14.dp)
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                imageVector = Icons.Rounded.LockReset,
+                                contentDescription = null,
+                                tint = StatusError,
+                                modifier = Modifier.size(22.dp)
+                            )
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = stringResource(R.string.dashboard_session_expired_title),
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = stringResource(R.string.dashboard_session_expired_subtitle),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                        Button(
+                            onClick = onOpenCloudPanel,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = StatusError,
+                                contentColor = PureWhite
+                            ),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("dashboard_session_expired_cta")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Language,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = stringResource(R.string.dashboard_session_expired_cta),
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
         if (pendingTxnCount > 0) {
             item(key = "pending_txn_alert_banner") {
                 Surface(
-                    color = StatusWarning.copy(alpha = 0.16f),
-                    shape = RoundedCornerShape(16.dp),
+                    color = StatusWarning.copy(alpha = 0.14f),
+                    shape = RoundedCornerShape(18.dp),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(16.dp))
-                        .border(1.dp, StatusWarning.copy(alpha = 0.65f), RoundedCornerShape(16.dp))
+                        .clip(RoundedCornerShape(18.dp))
+                        .border(1.dp, StatusWarning.copy(alpha = 0.65f), RoundedCornerShape(18.dp))
                         .clickable(onClick = onOpenPaymentInbox)
                         .testTag("dashboard_pending_txn_banner")
                 ) {
@@ -489,7 +534,7 @@ private fun DashboardUserListContent(
                                 Text(
                                     text = "$pendingTxnCount Customer TxnID Request(s) Waiting",
                                     style = MaterialTheme.typography.titleSmall,
-                                    color = PureWhite,
+                                    color = MaterialTheme.colorScheme.onSurface,
                                     fontWeight = FontWeight.Bold
                                 )
                                 Text(
@@ -513,12 +558,12 @@ private fun DashboardUserListContent(
         if (unreadChatCount > 0 || activeScreenShareCount > 0) {
             item(key = "support_live_alert_banner") {
                 Surface(
-                    color = RocketCyan.copy(alpha = 0.14f),
-                    shape = RoundedCornerShape(16.dp),
+                    color = RoyalBlue.copy(alpha = 0.12f),
+                    shape = RoundedCornerShape(18.dp),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(16.dp))
-                        .border(1.dp, RocketCyan.copy(alpha = 0.6f), RoundedCornerShape(16.dp))
+                        .clip(RoundedCornerShape(18.dp))
+                        .border(1.dp, RoyalBlue.copy(alpha = 0.45f), RoundedCornerShape(18.dp))
                         .clickable(onClick = onOpenPaymentInbox)
                         .testTag("dashboard_live_support_banner")
                 ) {
@@ -538,7 +583,7 @@ private fun DashboardUserListContent(
                                     Icons.Rounded.SupportAgent
                                 },
                                 contentDescription = null,
-                                tint = RocketCyan,
+                                tint = RoyalBlue,
                                 modifier = Modifier.size(22.dp)
                             )
                             Spacer(modifier = Modifier.width(10.dp))
@@ -550,20 +595,20 @@ private fun DashboardUserListContent(
                                         if (activeScreenShareCount > 0) append("$activeScreenShareCount Screen Share Active")
                                     },
                                     style = MaterialTheme.typography.titleSmall,
-                                    color = PureWhite,
+                                    color = MaterialTheme.colorScheme.onSurface,
                                     fontWeight = FontWeight.Bold
                                 )
                                 Text(
                                     text = "Tap to open Inbox for live chat or remote screen view",
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = RocketCyan
+                                    color = RoyalBlue
                                 )
                             }
                         }
                         Text(
                             text = "Open ->",
                             style = MaterialTheme.typography.labelLarge,
-                            color = RocketCyan,
+                            color = RoyalBlue,
                             fontWeight = FontWeight.Bold
                         )
                     }
@@ -637,12 +682,12 @@ private fun DashboardUserListContent(
                         "Synced from Client List M. Status / State • Tap to open Client List in Panel"
                 }
                 Surface(
-                    color = sectionColor.copy(alpha = 0.12f),
-                    shape = RoundedCornerShape(14.dp),
+                    color = sectionColor.copy(alpha = 0.11f),
+                    shape = RoundedCornerShape(16.dp),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(14.dp))
-                        .border(1.dp, sectionColor.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
+                        .clip(RoundedCornerShape(16.dp))
+                        .border(1.dp, sectionColor.copy(alpha = 0.45f), RoundedCornerShape(16.dp))
                         .clickable { onOpenCloudPanelUrl(targetUrl) }
                         .testTag("dashboard_section_panel_shortcut")
                 ) {
@@ -666,7 +711,7 @@ private fun DashboardUserListContent(
                                 Text(
                                     text = sectionTitle,
                                     style = MaterialTheme.typography.titleSmall,
-                                    color = PureWhite,
+                                    color = MaterialTheme.colorScheme.onSurface,
                                     fontWeight = FontWeight.Bold
                                 )
                                 Text(
@@ -707,7 +752,7 @@ private fun DashboardUserListContent(
                         )
                     },
                     style = MaterialTheme.typography.titleMedium,
-                    color = PureWhite,
+                    color = MaterialTheme.colorScheme.onSurface,
                     fontWeight = FontWeight.Bold
                 )
 
@@ -715,7 +760,7 @@ private fun DashboardUserListContent(
                     Text(
                         text = stringResource(R.string.dashboard_clear_filters),
                         style = MaterialTheme.typography.labelLarge,
-                        color = RocketCyan,
+                        color = RoyalBlue,
                         modifier = Modifier
                             .clip(RoundedCornerShape(8.dp))
                             .clickable(onClick = onClearAllFilters)
@@ -879,6 +924,7 @@ private fun DashboardHeaderWithSearch(
     onSelectFilter: (PppoeAccountFilter) -> Unit,
     onRefreshFromPanel: () -> Unit,
     onAddUser: () -> Unit,
+    onOpenNotices: () -> Unit,
     onCheckAppUpdate: () -> Unit,
     onOpenAdminSync: () -> Unit,
     onSearchSubmitted: () -> Unit
@@ -888,7 +934,7 @@ private fun DashboardHeaderWithSearch(
             .fillMaxWidth()
             .background(
                 Brush.verticalGradient(
-                    colors = listOf(RocketNavyDeep, RocketNavy)
+                    colors = listOf(DeepNavy, RoyalBlue, ElectricBlue)
                 )
             )
             .windowInsetsPadding(WindowInsets.statusBars)
@@ -904,7 +950,7 @@ private fun DashboardHeaderWithSearch(
                 modifier = Modifier.weight(1f)
             ) {
                 Surface(
-                    color = RocketBlue.copy(alpha = 0.22f),
+                    color = PureWhite.copy(alpha = 0.16f),
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier.size(40.dp)
                 ) {
@@ -912,16 +958,16 @@ private fun DashboardHeaderWithSearch(
                         Icon(
                             imageVector = Icons.Rounded.Router,
                             contentDescription = null,
-                            tint = RocketCyan,
+                            tint = CyanAccent,
                             modifier = Modifier.size(22.dp)
                         )
                     }
                 }
-                Spacer(modifier = Modifier.width(12.dp))
+                Spacer(modifier = Modifier.width(10.dp))
                 Column {
                     Text(
                         text = stringResource(R.string.dashboard_title),
-                        style = MaterialTheme.typography.titleLarge,
+                        style = MaterialTheme.typography.titleMedium,
                         color = PureWhite,
                         fontWeight = FontWeight.Bold,
                         maxLines = 1,
@@ -930,7 +976,7 @@ private fun DashboardHeaderWithSearch(
                     Text(
                         text = stringResource(R.string.dashboard_subtitle, uiState.totalCount),
                         style = MaterialTheme.typography.labelSmall,
-                        color = RocketCyan,
+                        color = CyanAccent,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -948,8 +994,21 @@ private fun DashboardHeaderWithSearch(
                     Icon(
                         imageVector = Icons.Rounded.Refresh,
                         contentDescription = stringResource(R.string.dashboard_refresh_button_cd),
-                        tint = if (isRefreshing) LightTextSecondary else RocketCyan,
-                        modifier = Modifier.size(22.dp)
+                        tint = if (isRefreshing) PureWhite.copy(alpha = 0.45f) else CyanAccent,
+                        modifier = Modifier.size(21.dp)
+                    )
+                }
+                IconButton(
+                    onClick = onOpenNotices,
+                    modifier = Modifier
+                        .size(48.dp)
+                        .testTag("dashboard_notices_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Campaign,
+                        contentDescription = stringResource(R.string.dashboard_notices_cd),
+                        tint = PureWhite,
+                        modifier = Modifier.size(21.dp)
                     )
                 }
                 IconButton(
@@ -963,7 +1022,7 @@ private fun DashboardHeaderWithSearch(
                             imageVector = Icons.Rounded.SystemUpdate,
                             contentDescription = stringResource(R.string.action_check_updates),
                             tint = if (hasAppUpdateAvailable) StatusSuccess else PureWhite,
-                            modifier = Modifier.size(22.dp)
+                            modifier = Modifier.size(21.dp)
                         )
                         if (hasAppUpdateAvailable) {
                             Box(
@@ -986,7 +1045,7 @@ private fun DashboardHeaderWithSearch(
                         imageVector = Icons.Rounded.PersonAdd,
                         contentDescription = stringResource(R.string.dashboard_add_user_cd),
                         tint = PureWhite,
-                        modifier = Modifier.size(22.dp)
+                        modifier = Modifier.size(21.dp)
                     )
                 }
                 IconButton(
@@ -999,8 +1058,8 @@ private fun DashboardHeaderWithSearch(
                         Icon(
                             imageVector = Icons.Rounded.CloudSync,
                             contentDescription = stringResource(R.string.action_admin_sync),
-                            tint = if (pendingTxnCount > 0) StatusWarning else RocketCyan,
-                            modifier = Modifier.size(22.dp)
+                            tint = if (pendingTxnCount > 0) StatusWarning else CyanAccent,
+                            modifier = Modifier.size(21.dp)
                         )
                         if (pendingTxnCount > 0) {
                             Surface(
@@ -1011,7 +1070,7 @@ private fun DashboardHeaderWithSearch(
                                 Text(
                                     text = if (pendingTxnCount > 9) "9+" else pendingTxnCount.toString(),
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = RocketNavyDeep,
+                                    color = DeepNavy,
                                     fontWeight = FontWeight.Bold,
                                     modifier = Modifier.padding(horizontal = 4.dp)
                                 )
@@ -1031,7 +1090,7 @@ private fun DashboardHeaderWithSearch(
                 Text(
                     text = stringResource(R.string.dashboard_search_placeholder),
                     style = MaterialTheme.typography.bodyMedium,
-                    color = LightTextSecondary,
+                    color = PureWhite.copy(alpha = 0.72f),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -1040,7 +1099,7 @@ private fun DashboardHeaderWithSearch(
                 Icon(
                     imageVector = Icons.Rounded.Search,
                     contentDescription = stringResource(R.string.cd_dashboard_search),
-                    tint = RocketCyan
+                    tint = CyanAccent
                 )
             },
             trailingIcon = {
@@ -1064,13 +1123,13 @@ private fun DashboardHeaderWithSearch(
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
             keyboardActions = KeyboardActions(onSearch = { onSearchSubmitted() }),
             colors = OutlinedTextFieldDefaults.colors(
-                focusedContainerColor = RocketNavySurface,
-                unfocusedContainerColor = RocketNavySurface,
-                focusedBorderColor = RocketCyan,
-                unfocusedBorderColor = RocketNavyElevated,
+                focusedContainerColor = DeepNavy.copy(alpha = 0.45f),
+                unfocusedContainerColor = DeepNavy.copy(alpha = 0.35f),
+                focusedBorderColor = CyanAccent,
+                unfocusedBorderColor = PureWhite.copy(alpha = 0.25f),
                 focusedTextColor = PureWhite,
                 unfocusedTextColor = PureWhite,
-                cursorColor = RocketCyan
+                cursorColor = CyanAccent
             ),
             modifier = Modifier
                 .fillMaxWidth()
@@ -1089,7 +1148,7 @@ private fun DashboardHeaderWithSearch(
                 DashboardFilterChip(
                     label = stringResource(R.string.dashboard_filter_all, uiState.totalCount),
                     selected = uiState.selectedFilter == PppoeAccountFilter.ALL,
-                    accentColor = RocketBlue,
+                    accentColor = PureWhite,
                     onClick = { onSelectFilter(PppoeAccountFilter.ALL) },
                     testTag = "dashboard_filter_all"
                 )
@@ -1134,7 +1193,7 @@ private fun DashboardHeaderWithSearch(
                 DashboardFilterChip(
                     label = stringResource(R.string.dashboard_filter_due, uiState.dueCount),
                     selected = uiState.selectedFilter == PppoeAccountFilter.DUE,
-                    accentColor = RocketCyan,
+                    accentColor = CyanAccent,
                     onClick = { onSelectFilter(PppoeAccountFilter.DUE) },
                     testTag = "dashboard_filter_due"
                 )
@@ -1162,15 +1221,15 @@ private fun DashboardFilterChip(
             )
         },
         colors = FilterChipDefaults.filterChipColors(
-            selectedContainerColor = accentColor,
-            selectedLabelColor = PureWhite,
-            containerColor = RocketNavySurface,
-            labelColor = LightTextSecondary
+            selectedContainerColor = if (accentColor == PureWhite || accentColor == CyanAccent) CyanAccent else accentColor,
+            selectedLabelColor = if (accentColor == PureWhite || accentColor == CyanAccent) DeepNavy else PureWhite,
+            containerColor = DeepNavy.copy(alpha = 0.35f),
+            labelColor = PureWhite.copy(alpha = 0.9f)
         ),
         border = FilterChipDefaults.filterChipBorder(
             enabled = true,
             selected = selected,
-            borderColor = RocketNavyElevated,
+            borderColor = PureWhite.copy(alpha = 0.25f),
             selectedBorderColor = accentColor
         ),
         modifier = Modifier.testTag(testTag)
@@ -1185,17 +1244,15 @@ private fun DefaultCustomerPasswordBanner(
     onCopyPassword: () -> Unit
 ) {
     Surface(
-        color = RocketNavySurface,
-        shape = RoundedCornerShape(18.dp),
-        tonalElevation = 4.dp,
+        color = MaterialTheme.colorScheme.surface,
+        shape = RoundedCornerShape(20.dp),
+        shadowElevation = 2.dp,
         modifier = Modifier
             .fillMaxWidth()
             .border(
                 width = 1.dp,
-                brush = Brush.horizontalGradient(
-                    colors = listOf(RocketCyan.copy(alpha = 0.7f), RocketBlue.copy(alpha = 0.7f))
-                ),
-                shape = RoundedCornerShape(18.dp)
+                color = MaterialTheme.colorScheme.outline,
+                shape = RoundedCornerShape(20.dp)
             )
             .testTag("dashboard_default_password_card")
     ) {
@@ -1208,7 +1265,7 @@ private fun DefaultCustomerPasswordBanner(
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Surface(
-                    color = RocketCyan.copy(alpha = 0.16f),
+                    color = RoyalBlue.copy(alpha = 0.14f),
                     shape = CircleShape,
                     modifier = Modifier.size(38.dp)
                 ) {
@@ -1216,7 +1273,7 @@ private fun DefaultCustomerPasswordBanner(
                         Icon(
                             imageVector = Icons.Rounded.Key,
                             contentDescription = null,
-                            tint = RocketCyan,
+                            tint = RoyalBlue,
                             modifier = Modifier.size(20.dp)
                         )
                     }
@@ -1226,23 +1283,23 @@ private fun DefaultCustomerPasswordBanner(
                     Text(
                         text = stringResource(R.string.dashboard_default_password_title),
                         style = MaterialTheme.typography.titleMedium,
-                        color = PureWhite,
+                        color = MaterialTheme.colorScheme.onSurface,
                         fontWeight = FontWeight.Bold
                     )
                     Text(
                         text = stringResource(R.string.dashboard_default_password_subtitle),
                         style = MaterialTheme.typography.bodySmall,
-                        color = LightTextSecondary
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
             }
 
             Surface(
-                color = RocketNavyDeep,
-                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                shape = RoundedCornerShape(14.dp),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .border(1.dp, RocketNavyElevated, RoundedCornerShape(12.dp))
+                    .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(14.dp))
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -1255,13 +1312,13 @@ private fun DefaultCustomerPasswordBanner(
                         Text(
                             text = stringResource(R.string.dashboard_default_password_label),
                             style = MaterialTheme.typography.labelSmall,
-                            color = LightTextSecondary
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                         Text(
                             text = if (isRevealed) defaultPassword else "•".repeat(defaultPassword.length.coerceAtLeast(4)),
                             fontFamily = JetBrainsMonoFontFamily,
                             style = MaterialTheme.typography.titleLarge,
-                            color = RocketCyan,
+                            color = RoyalBlue,
                             fontWeight = FontWeight.Bold,
                             modifier = Modifier.testTag("dashboard_default_password_value")
                         )
@@ -1279,7 +1336,7 @@ private fun DefaultCustomerPasswordBanner(
                                 contentDescription = stringResource(
                                     if (isRevealed) R.string.cd_hide_password else R.string.cd_show_password
                                 ),
-                                tint = PureWhite
+                                tint = MaterialTheme.colorScheme.onSurface
                             )
                         }
                         IconButton(
@@ -1291,7 +1348,7 @@ private fun DefaultCustomerPasswordBanner(
                             Icon(
                                 imageVector = Icons.Rounded.ContentCopy,
                                 contentDescription = stringResource(R.string.cd_copy_password),
-                                tint = RocketCyan
+                                tint = RoyalBlue
                             )
                         }
                     }
@@ -1317,7 +1374,7 @@ private fun DashboardMetricsStrip(
             DashboardKpiTile(
                 label = stringResource(R.string.dashboard_kpi_total),
                 value = uiState.totalCount.toString(),
-                accentColor = RocketCyan,
+                accentColor = RoyalBlue,
                 selected = uiState.selectedFilter == PppoeAccountFilter.ALL,
                 onClick = { onSelectFilter(PppoeAccountFilter.ALL) },
                 testTag = "dashboard_kpi_total_tile",
@@ -1381,7 +1438,7 @@ private fun DashboardMetricsStrip(
             DashboardKpiTile(
                 label = stringResource(R.string.dashboard_kpi_monthly_billing),
                 value = "৳${uiState.monthlyRecurringTotalBdt}",
-                accentColor = PureWhite,
+                accentColor = RoyalBlue,
                 selected = false,
                 onClick = null,
                 testTag = "dashboard_kpi_monthly_tile",
@@ -1401,14 +1458,15 @@ private fun DashboardKpiTile(
     testTag: String? = null,
     modifier: Modifier = Modifier
 ) {
-    val borderColor = if (selected) accentColor else RocketNavyElevated
-    val bgColor = if (selected) accentColor.copy(alpha = 0.14f) else RocketNavySurface
+    val borderColor = if (selected) accentColor else MaterialTheme.colorScheme.outline
+    val bgColor = if (selected) accentColor.copy(alpha = 0.12f) else MaterialTheme.colorScheme.surface
     Surface(
         color = bgColor,
-        shape = RoundedCornerShape(14.dp),
+        shape = RoundedCornerShape(16.dp),
+        shadowElevation = if (selected) 3.dp else 1.dp,
         modifier = modifier
-            .clip(RoundedCornerShape(14.dp))
-            .border(1.dp, borderColor, RoundedCornerShape(14.dp))
+            .clip(RoundedCornerShape(16.dp))
+            .border(1.dp, borderColor, RoundedCornerShape(16.dp))
             .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
             .then(if (testTag != null) Modifier.testTag(testTag) else Modifier)
     ) {
@@ -1418,7 +1476,7 @@ private fun DashboardKpiTile(
             Text(
                 text = label,
                 style = MaterialTheme.typography.labelSmall,
-                color = LightTextSecondary,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
@@ -1434,1212 +1492,4 @@ private fun DashboardKpiTile(
             )
         }
     }
-}
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun PppoeUserAccountCard(
-    subscriber: SyncedSubscriber,
-    selectedFilter: PppoeAccountFilter,
-    unreadChatCount: Int,
-    screenSession: ScreenShareSession?,
-    defaultPassword: String,
-    usesDefaultPassword: Boolean,
-    isPasswordVisible: Boolean,
-    isBusy: Boolean,
-    onTogglePasswordVisibility: () -> Unit,
-    onCopyUsername: () -> Unit,
-    onCopyLiveIp: (String) -> Unit,
-    onCopyCredentials: () -> Unit,
-    onMarkPaid: () -> Unit,
-    onToggleSuspend: () -> Unit,
-    onCallSubscriber: () -> Unit,
-    onShareSubscriber: () -> Unit,
-    onEditSubscriber: () -> Unit,
-    onUnlinkCustomer: () -> Unit,
-    onOpenChat: () -> Unit,
-    onScreenShareAction: () -> Unit,
-    onOpenPanelPage: () -> Unit
-) {
-    val status = ConnectionStatus.fromRaw(subscriber.connectionStatus)
-    val isSuspended = remember(subscriber.connectionStatus, subscriber.rawPanelStatus) {
-        PppoeDashboardViewModel.isSubscriberSuspended(subscriber)
-    }
-    val isExpired = remember(subscriber.connectionStatus, subscriber.billingCycle) {
-        PppoeDashboardViewModel.isSubscriberExpired(subscriber)
-    }
-    val statusColor = when {
-        isSuspended -> StatusError
-        isExpired || status == ConnectionStatus.DUE -> StatusWarning
-        else -> StatusSuccess
-    }
-
-    Surface(
-        color = RocketNavySurface,
-        shape = RoundedCornerShape(18.dp),
-        tonalElevation = 2.dp,
-        modifier = Modifier
-            .fillMaxWidth()
-            .border(1.dp, RocketNavyElevated, RoundedCornerShape(18.dp))
-            .testTag("dashboard_user_card_${subscriber.subscriberKey}")
-    ) {
-        Column(
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-            modifier = Modifier.padding(14.dp)
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Surface(
-                        color = statusColor.copy(alpha = 0.16f),
-                        shape = CircleShape,
-                        modifier = Modifier.size(40.dp)
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = Icons.Rounded.AccountCircle,
-                                contentDescription = null,
-                                tint = statusColor,
-                                modifier = Modifier.size(22.dp)
-                            )
-                        }
-                    }
-                    Spacer(modifier = Modifier.width(10.dp))
-                    Column {
-                        Text(
-                            text = subscriber.customerName.ifBlank { subscriber.subscriberId },
-                            style = MaterialTheme.typography.titleMedium,
-                            color = PureWhite,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Spacer(modifier = Modifier.height(2.dp))
-                        Surface(
-                            color = RocketBlue.copy(alpha = 0.22f),
-                            shape = RoundedCornerShape(6.dp),
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(6.dp))
-                                .clickable { onCopyUsername() }
-                        ) {
-                            Text(
-                                text = "ID/IP: ${subscriber.subscriberId}",
-                                fontFamily = JetBrainsMonoFontFamily,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = RocketCyan,
-                                fontWeight = FontWeight.SemiBold,
-                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
-                            )
-                        }
-                    }
-                }
-
-                Spacer(modifier = Modifier.width(8.dp))
-
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    if (isExpired) {
-                        Surface(
-                            color = StatusWarning.copy(alpha = 0.18f),
-                            shape = CircleShape,
-                            modifier = Modifier
-                                .border(1.dp, StatusWarning.copy(alpha = 0.65f), CircleShape)
-                                .testTag("dashboard_card_expired_badge_${subscriber.subscriberKey}")
-                        ) {
-                            Text(
-                                text = stringResource(R.string.dashboard_status_expired),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = StatusWarning,
-                                fontWeight = FontWeight.Bold,
-                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)
-                            )
-                        }
-                    }
-
-                    if (!isExpired || status != ConnectionStatus.SUSPENDED || !subscriber.billingCycle.equals("Expired", ignoreCase = true)) {
-                        Surface(
-                            color = statusColor.copy(alpha = 0.16f),
-                            shape = CircleShape,
-                            modifier = Modifier.border(1.dp, statusColor.copy(alpha = 0.55f), CircleShape)
-                        ) {
-                            Text(
-                                text = status.label,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = statusColor,
-                                fontWeight = FontWeight.Bold,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
-                            )
-                        }
-                    }
-                }
-            }
-
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(
-                        imageVector = Icons.Rounded.Speed,
-                        contentDescription = null,
-                        tint = RocketCyan,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Spacer(modifier = Modifier.width(5.dp))
-                    Text(
-                        text = subscriber.packageName.ifBlank { "Rocket Fiber Broadband" },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = PureWhite
-                    )
-                }
-                if (subscriber.phoneNumber.isNotBlank()) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(
-                            imageVector = Icons.Rounded.Phone,
-                            contentDescription = null,
-                            tint = LightTextSecondary,
-                            modifier = Modifier.size(15.dp)
-                        )
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text(
-                            text = subscriber.phoneNumber,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = LightTextSecondary
-                        )
-                    }
-                }
-                if (subscriber.billingCycle.isNotBlank()) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(
-                            imageVector = Icons.Rounded.Schedule,
-                            contentDescription = null,
-                            tint = LightTextSecondary,
-                            modifier = Modifier.size(15.dp)
-                        )
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text(
-                            text = subscriber.billingCycle,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = LightTextSecondary
-                        )
-                    }
-                }
-            }
-
-            Row(
-                horizontalArrangement = Arrangement.SpaceBetween,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column {
-                    Text(
-                        text = stringResource(R.string.dashboard_monthly_fee_label),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = LightTextSecondary
-                    )
-                    Text(
-                        text = "৳${subscriber.monthlyFeeBdt}",
-                        fontFamily = JetBrainsMonoFontFamily,
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = PureWhite,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                }
-                Column(horizontalAlignment = Alignment.End) {
-                    Text(
-                        text = stringResource(R.string.dashboard_due_amount_label),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = LightTextSecondary
-                    )
-                    Text(
-                        text = "৳${subscriber.dueAmountBdt}",
-                        fontFamily = JetBrainsMonoFontFamily,
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = if (subscriber.dueAmountBdt > 0L) StatusWarning else StatusSuccess,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
-            }
-
-            HorizontalDivider(color = RocketNavyElevated)
-
-            val showMonitoringSection = selectedFilter == PppoeAccountFilter.ACTIVE ||
-                selectedFilter == PppoeAccountFilter.OFFLINE ||
-                subscriber.hasMonitoringSnapshot ||
-                subscriber.activeOnline
-            if (showMonitoringSection) {
-                val monAccent = if (subscriber.activeOnline) StatusSuccess else StatusWarning
-                Surface(
-                    color = monAccent.copy(alpha = 0.08f),
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .border(1.dp, monAccent.copy(alpha = 0.35f), RoundedCornerShape(12.dp))
-                        .testTag("dashboard_card_monitoring_${subscriber.subscriberKey}")
-                ) {
-                    Column(
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                        modifier = Modifier.padding(10.dp)
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Lan,
-                                    contentDescription = null,
-                                    tint = monAccent,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text(
-                                    text = "Active Client Monitoring",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = monAccent,
-                                    fontWeight = FontWeight.Bold
-                                )
-                            }
-                            Surface(
-                                color = if (subscriber.activeOnline) StatusSuccess.copy(alpha = 0.2f) else StatusWarning.copy(alpha = 0.2f),
-                                shape = CircleShape
-                            ) {
-                                Text(
-                                    text = if (subscriber.activeOnline) "ONLINE" else "OFFLINE",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = if (subscriber.activeOnline) StatusSuccess else StatusWarning,
-                                    fontWeight = FontWeight.Bold,
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
-                                )
-                            }
-                        }
-
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            if (subscriber.liveIp.isNotBlank()) {
-                                Surface(
-                                    color = RocketNavyDeep,
-                                    shape = RoundedCornerShape(6.dp),
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(6.dp))
-                                        .clickable { onCopyLiveIp(subscriber.liveIp) }
-                                ) {
-                                    Text(
-                                        text = "Live IP: ${subscriber.liveIp} (Copy)",
-                                        fontFamily = JetBrainsMonoFontFamily,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = RocketCyan,
-                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
-                                    )
-                                }
-                            }
-                            if (subscriber.uptime.isNotBlank()) {
-                                Text(
-                                    text = "Uptime: ${subscriber.uptime}",
-                                    fontFamily = JetBrainsMonoFontFamily,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = PureWhite
-                                )
-                            }
-                            if (subscriber.callerIdMac.isNotBlank()) {
-                                Text(
-                                    text = "MAC/Caller: ${subscriber.callerIdMac}",
-                                    fontFamily = JetBrainsMonoFontFamily,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = LightTextSecondary
-                                )
-                            }
-                            if (subscriber.rxRate.isNotBlank() || subscriber.txRate.isNotBlank()) {
-                                Text(
-                                    text = "Rate: ↓${subscriber.rxRate.ifBlank { "—" }} / ↑${subscriber.txRate.ifBlank { "—" }}",
-                                    fontFamily = JetBrainsMonoFontFamily,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = RocketCyan
-                                )
-                            }
-                            if (subscriber.rxTotal.isNotBlank() || subscriber.txTotal.isNotBlank()) {
-                                Text(
-                                    text = "Traffic: ↓${subscriber.rxTotal.ifBlank { "—" }} / ↑${subscriber.txTotal.ifBlank { "—" }}",
-                                    fontFamily = JetBrainsMonoFontFamily,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = LightTextSecondary
-                                )
-                            }
-                            if (subscriber.nasInterface.isNotBlank()) {
-                                Text(
-                                    text = "NAS/Iface: ${subscriber.nasInterface}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = LightTextSecondary
-                                )
-                            }
-                            if (subscriber.liveIp.isBlank() &&
-                                subscriber.uptime.isBlank() &&
-                                subscriber.callerIdMac.isBlank() &&
-                                subscriber.rxRate.isBlank() &&
-                                subscriber.txRate.isBlank()
-                            ) {
-                                Text(
-                                    text = if (subscriber.activeOnline) {
-                                        "Connected session synced from Active Client Monitoring"
-                                    } else {
-                                        "Offline / Disconnected in Active Client Monitoring"
-                                    },
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = LightTextSecondary
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-
-            val hasClientListMeta = subscriber.rawPanelStatus.isNotBlank() ||
-                subscriber.zoneArea.isNotBlank() ||
-                subscriber.subZoneBox.isNotBlank() ||
-                subscriber.connectionType.isNotBlank() ||
-                subscriber.ipAddress.isNotBlank() ||
-                subscriber.macAddress.isNotBlank()
-            val showClientListSection = selectedFilter == PppoeAccountFilter.SUSPENDED || hasClientListMeta
-            if (showClientListSection) {
-                Surface(
-                    color = if (selectedFilter == PppoeAccountFilter.SUSPENDED) {
-                        StatusError.copy(alpha = 0.08f)
-                    } else {
-                        RocketNavyDeep
-                    },
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .border(
-                            1.dp,
-                            if (selectedFilter == PppoeAccountFilter.SUSPENDED) {
-                                StatusError.copy(alpha = 0.35f)
-                            } else {
-                                RocketNavyElevated
-                            },
-                            RoundedCornerShape(12.dp)
-                        )
-                        .testTag("dashboard_card_client_meta_${subscriber.subscriberKey}")
-                ) {
-                    Column(
-                        verticalArrangement = Arrangement.spacedBy(5.dp),
-                        modifier = Modifier.padding(10.dp)
-                    ) {
-                        Text(
-                            text = "Client List Details",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = if (selectedFilter == PppoeAccountFilter.SUSPENDED) StatusError else RocketCyan,
-                            fontWeight = FontWeight.Bold
-                        )
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            if (subscriber.rawPanelStatus.isNotBlank()) {
-                                Text(
-                                    text = "Panel Status: ${subscriber.rawPanelStatus}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = if (isSuspended) StatusError else PureWhite,
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                            }
-                            if (subscriber.zoneArea.isNotBlank()) {
-                                Text(
-                                    text = "Zone: ${subscriber.zoneArea}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = LightTextSecondary
-                                )
-                            }
-                            if (subscriber.subZoneBox.isNotBlank()) {
-                                Text(
-                                    text = "Box/Sub-zone: ${subscriber.subZoneBox}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = LightTextSecondary
-                                )
-                            }
-                            if (subscriber.connectionType.isNotBlank()) {
-                                Text(
-                                    text = "Type: ${subscriber.connectionType}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = LightTextSecondary
-                                )
-                            }
-                            if (subscriber.ipAddress.isNotBlank()) {
-                                Surface(
-                                    color = RocketNavySurface,
-                                    shape = RoundedCornerShape(6.dp),
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(6.dp))
-                                        .clickable { onCopyLiveIp(subscriber.ipAddress) }
-                                ) {
-                                    Text(
-                                        text = "IP: ${subscriber.ipAddress} (Copy)",
-                                        fontFamily = JetBrainsMonoFontFamily,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = RocketCyan,
-                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                                    )
-                                }
-                            }
-                            if (subscriber.macAddress.isNotBlank()) {
-                                Text(
-                                    text = "MAC: ${subscriber.macAddress}",
-                                    fontFamily = JetBrainsMonoFontFamily,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = LightTextSecondary
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-
-            Surface(
-                color = RocketNavyDeep,
-                shape = RoundedCornerShape(12.dp),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(start = 12.dp, end = 4.dp, top = 2.dp, bottom = 2.dp)
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Key,
-                            contentDescription = null,
-                            tint = if (usesDefaultPassword) RocketCyan else StatusSuccess,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Column {
-                            Text(
-                                text = if (usesDefaultPassword) {
-                                    stringResource(R.string.dashboard_card_default_pass_label)
-                                } else {
-                                    stringResource(R.string.dashboard_card_custom_pass_label)
-                                },
-                                style = MaterialTheme.typography.labelSmall,
-                                color = LightTextSecondary
-                            )
-                            AnimatedVisibility(visible = usesDefaultPassword) {
-                                Text(
-                                    text = if (isPasswordVisible) defaultPassword else "•".repeat(defaultPassword.length.coerceAtLeast(4)),
-                                    fontFamily = JetBrainsMonoFontFamily,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = RocketCyan,
-                                    fontWeight = FontWeight.Bold,
-                                    modifier = Modifier.testTag("dashboard_card_password_${subscriber.subscriberKey}")
-                                )
-                            }
-                            if (!usesDefaultPassword) {
-                                Text(
-                                    text = stringResource(R.string.dashboard_card_custom_pass_value),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = StatusSuccess,
-                                    fontWeight = FontWeight.Medium
-                                )
-                            }
-                        }
-                    }
-
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        if (usesDefaultPassword) {
-                            IconButton(
-                                onClick = onTogglePasswordVisibility,
-                                modifier = Modifier
-                                    .size(48.dp)
-                                    .testTag("dashboard_card_toggle_pass_${subscriber.subscriberKey}")
-                            ) {
-                                Icon(
-                                    imageVector = if (isPasswordVisible) {
-                                        Icons.Rounded.VisibilityOff
-                                    } else {
-                                        Icons.Rounded.Visibility
-                                    },
-                                    contentDescription = stringResource(
-                                        if (isPasswordVisible) R.string.cd_hide_password else R.string.cd_show_password
-                                    ),
-                                    tint = PureWhite,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                            }
-                        }
-                        IconButton(
-                            onClick = onCopyCredentials,
-                            modifier = Modifier
-                                .size(48.dp)
-                                .testTag("dashboard_card_copy_${subscriber.subscriberKey}")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.ContentCopy,
-                                contentDescription = stringResource(R.string.cd_copy_credentials),
-                                tint = RocketCyan,
-                                modifier = Modifier.size(18.dp)
-                            )
-                        }
-                    }
-                }
-            }
-
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                if (subscriber.dueAmountBdt > 0L) {
-                    DashboardCardActionChip(
-                        label = stringResource(R.string.dashboard_action_mark_paid),
-                        icon = Icons.Rounded.CheckCircle,
-                        accentColor = StatusSuccess,
-                        enabled = !isBusy,
-                        onClick = onMarkPaid,
-                        testTag = "dashboard_mark_paid_${subscriber.subscriberKey}"
-                    )
-                }
-
-                DashboardCardActionChip(
-                    label = if (isSuspended) {
-                        stringResource(R.string.dashboard_action_activate)
-                    } else {
-                        stringResource(R.string.dashboard_action_suspend)
-                    },
-                    icon = if (isSuspended) {
-                        Icons.Rounded.PlayCircle
-                    } else {
-                        Icons.Rounded.PauseCircle
-                    },
-                    accentColor = if (isSuspended) StatusSuccess else StatusError,
-                    enabled = !isBusy,
-                    onClick = onToggleSuspend,
-                    testTag = "dashboard_toggle_status_${subscriber.subscriberKey}"
-                )
-
-                DashboardCardActionChip(
-                    label = if (unreadChatCount > 0) "Live Chat ($unreadChatCount)" else "Live Chat",
-                    icon = Icons.AutoMirrored.Rounded.Chat,
-                    accentColor = if (unreadChatCount > 0) StatusWarning else RocketCyan,
-                    enabled = true,
-                    onClick = onOpenChat,
-                    testTag = "dashboard_chat_${subscriber.subscriberKey}"
-                )
-
-                val isSharing = screenSession?.status == "SHARING"
-                val isRequested = screenSession?.status == "REQUESTED"
-                DashboardCardActionChip(
-                    label = when {
-                        isSharing -> "View Live Screen"
-                        isRequested -> "Screen Requested"
-                        else -> "Screen Share"
-                    },
-                    icon = if (isSharing) Icons.Rounded.CastConnected else Icons.Rounded.ScreenShare,
-                    accentColor = when {
-                        isSharing -> StatusSuccess
-                        isRequested -> StatusWarning
-                        else -> RocketBlue
-                    },
-                    enabled = true,
-                    onClick = onScreenShareAction,
-                    testTag = "dashboard_screen_share_${subscriber.subscriberKey}"
-                )
-
-                DashboardCardActionChip(
-                    label = "Open Panel",
-                    icon = Icons.Rounded.Language,
-                    accentColor = RocketCyan,
-                    enabled = true,
-                    onClick = onOpenPanelPage,
-                    testTag = "dashboard_open_panel_${subscriber.subscriberKey}"
-                )
-
-                if (subscriber.phoneNumber.isNotBlank()) {
-                    DashboardCardActionChip(
-                        label = stringResource(R.string.dashboard_action_call),
-                        icon = Icons.Rounded.Phone,
-                        accentColor = RocketCyan,
-                        enabled = true,
-                        onClick = onCallSubscriber,
-                        testTag = "dashboard_call_${subscriber.subscriberKey}"
-                    )
-                }
-
-                DashboardCardActionChip(
-                    label = stringResource(R.string.dashboard_action_share),
-                    icon = Icons.Rounded.Share,
-                    accentColor = RocketBlue,
-                    enabled = true,
-                    onClick = onShareSubscriber,
-                    testTag = "dashboard_share_${subscriber.subscriberKey}"
-                )
-
-                DashboardCardActionChip(
-                    label = stringResource(R.string.dashboard_action_edit),
-                    icon = Icons.Rounded.Edit,
-                    accentColor = PureWhite,
-                    enabled = !isBusy,
-                    onClick = onEditSubscriber,
-                    testTag = "dashboard_edit_${subscriber.subscriberKey}"
-                )
-
-                if (subscriber.linkedUserId.isNotBlank()) {
-                    DashboardCardActionChip(
-                        label = stringResource(R.string.dashboard_action_reset_link),
-                        icon = Icons.Rounded.LinkOff,
-                        accentColor = StatusWarning,
-                        enabled = !isBusy,
-                        onClick = onUnlinkCustomer,
-                        testTag = "dashboard_reset_link_${subscriber.subscriberKey}"
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun DashboardCardActionChip(
-    label: String,
-    icon: ImageVector,
-    accentColor: Color,
-    enabled: Boolean,
-    onClick: () -> Unit,
-    testTag: String
-) {
-    Surface(
-        color = accentColor.copy(alpha = 0.14f),
-        shape = RoundedCornerShape(10.dp),
-        modifier = Modifier
-            .height(48.dp)
-            .clip(RoundedCornerShape(12.dp))
-            .border(1.dp, accentColor.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
-            .clickable(enabled = enabled, onClick = onClick)
-            .testTag(testTag)
-    ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
-        ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = accentColor,
-                modifier = Modifier.size(16.dp)
-            )
-            Spacer(modifier = Modifier.width(5.dp))
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelMedium,
-                color = PureWhite,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1
-            )
-        }
-    }
-}
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun EditDashboardSubscriberDialog(
-    existing: SyncedSubscriber?,
-    defaultPassword: String,
-    isBusy: Boolean,
-    onSave: (
-        subscriberId: String,
-        pppoePassword: String,
-        customerName: String,
-        phoneNumber: String,
-        packageName: String,
-        monthlyFeeText: String,
-        dueAmountText: String,
-        billingCycle: String,
-        connectionStatus: ConnectionStatus
-    ) -> Unit,
-    onDismiss: () -> Unit
-) {
-    val isEditMode = existing != null
-    var subscriberId by remember(existing) { mutableStateOf(existing?.subscriberId.orEmpty()) }
-    var pppoePassword by remember(existing) { mutableStateOf(defaultPassword) }
-    var passwordVisible by remember { mutableStateOf(false) }
-    var customerName by remember(existing) { mutableStateOf(existing?.customerName.orEmpty()) }
-    var phoneNumber by remember(existing) { mutableStateOf(existing?.phoneNumber.orEmpty()) }
-    var packageName by remember(existing) {
-        mutableStateOf(existing?.packageName?.ifBlank { "Rocket Fiber 50 Mbps" } ?: "Rocket Fiber 50 Mbps")
-    }
-    var monthlyFeeText by remember(existing) {
-        mutableStateOf(existing?.monthlyFeeBdt?.toString() ?: "1000")
-    }
-    var dueAmountText by remember(existing) {
-        mutableStateOf(existing?.dueAmountBdt?.toString() ?: "0")
-    }
-    var billingCycle by remember(existing) {
-        mutableStateOf(existing?.billingCycle?.ifBlank { "Monthly • Due 10th" } ?: "Monthly • Due 10th")
-    }
-    var connectionStatus by remember(existing) {
-        mutableStateOf(ConnectionStatus.fromRaw(existing?.connectionStatus))
-    }
-
-    val focusManager = LocalFocusManager.current
-    val fieldColors = OutlinedTextFieldDefaults.colors(
-        focusedBorderColor = RocketCyan,
-        unfocusedBorderColor = RocketNavyElevated,
-        focusedLabelColor = RocketCyan,
-        unfocusedLabelColor = LightTextSecondary,
-        focusedTextColor = PureWhite,
-        unfocusedTextColor = PureWhite,
-        cursorColor = RocketCyan
-    )
-
-    AlertDialog(
-        onDismissRequest = {
-            if (!isBusy) {
-                focusManager.clearFocus(force = true)
-                onDismiss()
-            }
-        },
-        containerColor = RocketNavySurface,
-        titleContentColor = PureWhite,
-        textContentColor = PureWhite,
-        title = {
-            Text(
-                text = if (isEditMode) {
-                    stringResource(R.string.dashboard_dialog_edit_title)
-                } else {
-                    stringResource(R.string.dashboard_dialog_add_title)
-                },
-                style = MaterialTheme.typography.titleLarge,
-                fontWeight = FontWeight.Bold
-            )
-        },
-        text = {
-            ProvideSafeTextToolbar {
-                Column(
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .verticalScroll(rememberScrollState())
-                ) {
-                    OutlinedTextField(
-                        value = subscriberId,
-                        onValueChange = { if (!isEditMode) subscriberId = it },
-                        readOnly = isEditMode,
-                        label = { Text(stringResource(R.string.label_id_ip_pppoe)) },
-                        singleLine = true,
-                        colors = fieldColors,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("dashboard_dialog_id_input")
-                    )
-
-                    OutlinedTextField(
-                        value = pppoePassword,
-                        onValueChange = { pppoePassword = it },
-                        label = { Text("Portal Password (Default $defaultPassword) *") },
-                        singleLine = true,
-                        visualTransformation = if (passwordVisible) VisualTransformation.None else PasswordVisualTransformation(),
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-                        trailingIcon = {
-                            IconButton(
-                                onClick = { passwordVisible = !passwordVisible },
-                                modifier = Modifier.size(48.dp)
-                            ) {
-                                Icon(
-                                    imageVector = if (passwordVisible) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
-                                    contentDescription = stringResource(
-                                        if (passwordVisible) R.string.cd_hide_password else R.string.cd_show_password
-                                    ),
-                                    tint = RocketCyan
-                                )
-                            }
-                        },
-                        colors = fieldColors,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("dashboard_dialog_password_input")
-                    )
-
-                    FilterChip(
-                        selected = pppoePassword == defaultPassword,
-                        onClick = { pppoePassword = defaultPassword },
-                        label = { Text("Use Default Password ($defaultPassword)") },
-                        colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = RocketBlue,
-                            selectedLabelColor = PureWhite,
-                            containerColor = RocketNavyElevated,
-                            labelColor = RocketCyan
-                        )
-                    )
-
-                    OutlinedTextField(
-                        value = customerName,
-                        onValueChange = { customerName = it },
-                        label = { Text("Customer Name *") },
-                        singleLine = true,
-                        colors = fieldColors,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("dashboard_dialog_name_input")
-                    )
-
-                    OutlinedTextField(
-                        value = phoneNumber,
-                        onValueChange = { phoneNumber = it },
-                        label = { Text("Phone Number") },
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
-                        colors = fieldColors,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("dashboard_dialog_phone_input")
-                    )
-
-                    OutlinedTextField(
-                        value = packageName,
-                        onValueChange = { packageName = it },
-                        label = { Text("Package Name *") },
-                        singleLine = true,
-                        colors = fieldColors,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("dashboard_dialog_package_input")
-                    )
-
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        OutlinedTextField(
-                            value = monthlyFeeText,
-                            onValueChange = { monthlyFeeText = it.filter { ch -> ch.isDigit() } },
-                            label = { Text("Monthly (৳)") },
-                            singleLine = true,
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                            colors = fieldColors,
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("dashboard_dialog_fee_input")
-                        )
-                        OutlinedTextField(
-                            value = dueAmountText,
-                            onValueChange = { dueAmountText = it.filter { ch -> ch.isDigit() } },
-                            label = { Text("Due (৳)") },
-                            singleLine = true,
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                            colors = fieldColors,
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("dashboard_dialog_due_input")
-                        )
-                    }
-
-                    OutlinedTextField(
-                        value = billingCycle,
-                        onValueChange = { billingCycle = it },
-                        label = { Text("Billing Cycle / Expiry") },
-                        singleLine = true,
-                        colors = fieldColors,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("dashboard_dialog_cycle_input")
-                    )
-
-                    Text(
-                        text = "Connection Status",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = RocketCyan
-                    )
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        val isMarkedExpired = PppoeDashboardViewModel.isSubscriberExpired(
-                            (existing ?: SyncedSubscriber()).copy(
-                                connectionStatus = connectionStatus.name,
-                                billingCycle = billingCycle
-                            )
-                        )
-
-                        ConnectionStatus.entries.forEach { item ->
-                            val chipSelected = connectionStatus == item && !(item == ConnectionStatus.SUSPENDED && isMarkedExpired)
-                            FilterChip(
-                                selected = chipSelected,
-                                onClick = {
-                                    connectionStatus = item
-                                    if (item != ConnectionStatus.SUSPENDED && isMarkedExpired) {
-                                        billingCycle = "Monthly • Due 10th"
-                                    } else if (item == ConnectionStatus.SUSPENDED && billingCycle.equals("Expired", ignoreCase = true)) {
-                                        billingCycle = "Monthly • Due 10th"
-                                    }
-                                },
-                                label = { Text(item.label) },
-                                colors = FilterChipDefaults.filterChipColors(
-                                    selectedContainerColor = RocketBlue,
-                                    selectedLabelColor = PureWhite,
-                                    containerColor = RocketNavyElevated,
-                                    labelColor = LightTextSecondary
-                                )
-                            )
-                        }
-                        FilterChip(
-                            selected = isMarkedExpired,
-                            onClick = {
-                                connectionStatus = ConnectionStatus.SUSPENDED
-                                if (!isMarkedExpired) {
-                                    billingCycle = if (billingCycle.isBlank() || billingCycle == "Monthly • Due 10th") {
-                                        "Expired"
-                                    } else {
-                                        "$billingCycle • Expired".take(40)
-                                    }
-                                }
-                            },
-                            label = { Text(stringResource(R.string.dashboard_status_expired)) },
-                            colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = StatusWarning,
-                                selectedLabelColor = PureWhite,
-                                containerColor = RocketNavyElevated,
-                                labelColor = LightTextSecondary
-                            ),
-                            modifier = Modifier.testTag("dashboard_dialog_status_expired")
-                        )
-                    }
-                }
-            }
-        },
-        confirmButton = {
-            Button(
-                onClick = {
-                    focusManager.clearFocus(force = true)
-                    onSave(
-                        subscriberId,
-                        pppoePassword,
-                        customerName,
-                        phoneNumber,
-                        packageName,
-                        monthlyFeeText,
-                        dueAmountText,
-                        billingCycle,
-                        connectionStatus
-                    )
-                },
-                enabled = !isBusy,
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = RocketBlue,
-                    contentColor = PureWhite
-                ),
-                modifier = Modifier.testTag("dashboard_dialog_save_button")
-            ) {
-                if (isBusy) {
-                    CircularProgressIndicator(
-                        color = PureWhite,
-                        strokeWidth = 2.dp,
-                        modifier = Modifier.size(18.dp)
-                    )
-                } else {
-                    Text(stringResource(R.string.dashboard_dialog_save))
-                }
-            }
-        },
-        dismissButton = {
-            TextButton(
-                onClick = {
-                    focusManager.clearFocus(force = true)
-                    onDismiss()
-                },
-                enabled = !isBusy
-            ) {
-                Text(stringResource(R.string.js_dialog_cancel), color = RocketCyan)
-            }
-        }
-    )
-}
-
-@Composable
-private fun DashboardEmptyState(
-    onOpenCloudPanel: () -> Unit,
-    onOpenAdminSync: () -> Unit
-) {
-    Surface(
-        color = RocketNavySurface,
-        shape = RoundedCornerShape(18.dp),
-        modifier = Modifier
-            .fillMaxWidth()
-            .border(1.dp, RocketNavyElevated, RoundedCornerShape(18.dp))
-    ) {
-        Column(
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-            modifier = Modifier.padding(24.dp)
-        ) {
-            Surface(
-                color = RocketBlue.copy(alpha = 0.2f),
-                shape = CircleShape,
-                modifier = Modifier.size(56.dp)
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        imageVector = Icons.Rounded.Router,
-                        contentDescription = null,
-                        tint = RocketCyan,
-                        modifier = Modifier.size(28.dp)
-                    )
-                }
-            }
-            Text(
-                text = stringResource(R.string.dashboard_empty_title),
-                style = MaterialTheme.typography.titleMedium,
-                color = PureWhite,
-                fontWeight = FontWeight.Bold,
-                textAlign = TextAlign.Center
-            )
-            Text(
-                text = stringResource(R.string.dashboard_empty_subtitle),
-                style = MaterialTheme.typography.bodySmall,
-                color = LightTextSecondary,
-                textAlign = TextAlign.Center
-            )
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Button(
-                    onClick = onOpenCloudPanel,
-                    colors = ButtonDefaults.buttonColors(containerColor = RocketBlue, contentColor = PureWhite),
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(48.dp)
-                        .testTag("dashboard_empty_open_panel_button")
-                ) {
-                    Icon(imageVector = Icons.Rounded.Language, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(stringResource(R.string.nav_cloud_panel), maxLines = 1)
-                }
-                OutlinedButton(
-                    onClick = onOpenAdminSync,
-                    colors = ButtonDefaults.outlinedButtonColors(contentColor = RocketCyan),
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(48.dp)
-                        .testTag("dashboard_empty_admin_sync_button")
-                ) {
-                    Icon(imageVector = Icons.Rounded.CloudSync, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(stringResource(R.string.dashboard_admin_sync_short), maxLines = 1)
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun DashboardNoSearchMatchState(
-    query: String,
-    selectedFilter: PppoeAccountFilter,
-    onClearFilters: () -> Unit
-) {
-    Surface(
-        color = RocketNavySurface,
-        shape = RoundedCornerShape(18.dp),
-        modifier = Modifier
-            .fillMaxWidth()
-            .border(1.dp, RocketNavyElevated, RoundedCornerShape(18.dp))
-    ) {
-        Column(
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-            modifier = Modifier.padding(24.dp)
-        ) {
-            Icon(
-                imageVector = Icons.Rounded.SearchOff,
-                contentDescription = null,
-                tint = StatusWarning,
-                modifier = Modifier.size(38.dp)
-            )
-            Text(
-                text = stringResource(R.string.dashboard_no_match_title),
-                style = MaterialTheme.typography.titleMedium,
-                color = PureWhite,
-                fontWeight = FontWeight.Bold,
-                textAlign = TextAlign.Center
-            )
-            Text(
-                text = if (query.isNotBlank()) {
-                    stringResource(R.string.dashboard_no_match_query_subtitle, query)
-                } else {
-                    stringResource(R.string.dashboard_no_match_filter_subtitle, selectedFilter.label)
-                },
-                style = MaterialTheme.typography.bodySmall,
-                color = LightTextSecondary,
-                textAlign = TextAlign.Center
-            )
-            OutlinedButton(
-                onClick = onClearFilters,
-                colors = ButtonDefaults.outlinedButtonColors(contentColor = RocketCyan),
-                modifier = Modifier.height(48.dp)
-            ) {
-                Text(stringResource(R.string.dashboard_clear_filters))
-            }
-        }
-    }
-}
-
-private fun dialPhone(context: Context, phone: String, onShowMessage: (String) -> Unit) {
-    val cleaned = phone.trim()
-    if (cleaned.isBlank()) return
-    runCatching {
-        val intent = Intent(Intent.ACTION_DIAL, Uri.parse("tel:$cleaned"))
-        context.startActivity(intent)
-    }.onFailure {
-        onShowMessage(context.getString(R.string.external_app_unavailable))
-    }
-}
-
-private fun shareSubscriberInfo(
-    context: Context,
-    subscriber: SyncedSubscriber,
-    defaultPassword: String,
-    usesDefaultPass: Boolean,
-    onShowMessage: (String) -> Unit
-) {
-    val statusLabel = ConnectionStatus.fromRaw(subscriber.connectionStatus).label
-    val passLine = if (usesDefaultPass) {
-        "Portal Password: $defaultPassword"
-    } else {
-        "Portal Password: Custom password set"
-    }
-    val summary = buildString {
-        appendLine("Rocket ISP Billing & Portal Summary")
-        appendLine("Customer: ${subscriber.customerName.ifBlank { subscriber.subscriberId }}")
-        appendLine("ID/IP (PPPoE): ${subscriber.subscriberId}")
-        appendLine(passLine)
-        appendLine("Package: ${subscriber.packageName}")
-        appendLine("Monthly Fee: ৳${subscriber.monthlyFeeBdt}")
-        appendLine("Current Due: ৳${subscriber.dueAmountBdt}")
-        append("Status: $statusLabel")
-    }
-    runCatching {
-        val sendIntent = Intent(Intent.ACTION_SEND).apply {
-            type = "text/plain"
-            putExtra(Intent.EXTRA_SUBJECT, "Rocket ISP Account - ${subscriber.subscriberId}")
-            putExtra(Intent.EXTRA_TEXT, summary)
-        }
-        context.startActivity(Intent.createChooser(sendIntent, "Share PPPoE Account"))
-    }.onFailure {
-        onShowMessage(context.getString(R.string.external_app_unavailable))
-    }
-}
-
-private fun copyToClipboard(context: Context, label: String, text: String) {
-    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
-    clipboard.setPrimaryClip(ClipData.newPlainText(label, text))
 }

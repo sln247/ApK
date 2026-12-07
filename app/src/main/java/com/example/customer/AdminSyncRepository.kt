@@ -161,7 +161,15 @@ class AdminSyncRepository(
                         rxTotal = c.rxTotal.ifBlank { existing.rxTotal },
                         txTotal = c.txTotal.ifBlank { existing.txTotal },
                         nasInterface = c.nasInterface.ifBlank { existing.nasInterface },
-                        pingDetails = c.pingDetails.ifBlank { existing.pingDetails }
+                        pingDetails = c.pingDetails.ifBlank { existing.pingDetails },
+                        peakRxRate = IspRateUtils.pickHigherRate(c.peakRxRate, existing.peakRxRate),
+                        peakTxRate = IspRateUtils.pickHigherRate(c.peakTxRate, existing.peakTxRate),
+                        monitoringUpdatedAtMs = maxOf(c.monitoringUpdatedAtMs, existing.monitoringUpdatedAtMs),
+                        trafficSamplesCsv = if (c.monitoringUpdatedAtMs >= existing.monitoringUpdatedAtMs && c.trafficSamplesCsv.isNotBlank()) {
+                            c.trafficSamplesCsv
+                        } else {
+                            existing.trafficSamplesCsv.ifBlank { c.trafficSamplesCsv }
+                        }
                     )
                 } else {
                     c
@@ -394,6 +402,10 @@ class AdminSyncRepository(
             val existingTxTotal = existingSnap.getString("txTotal").orEmpty().take(32)
             val existingNas = existingSnap.getString("nasInterface").orEmpty().take(60)
             val existingPingDetails = existingSnap.getString("pingDetails").orEmpty().take(120)
+            val existingPeakRx = existingSnap.getString("peakRxRate").orEmpty().take(32)
+            val existingPeakTx = existingSnap.getString("peakTxRate").orEmpty().take(32)
+            val existingMonTs = (existingSnap.getLong("monitoringUpdatedAtMs") ?: 0L).coerceAtLeast(0L)
+            val existingSamplesCsv = existingSnap.getString("trafficSamplesCsv").orEmpty().take(512)
 
             val claimRef = currentDb().collection("subscriber_claims").document(claimToken)
             val existingClaimSnap = claimRef.get().await()
@@ -461,6 +473,10 @@ class AdminSyncRepository(
                         "txTotal" to "",
                         "nasInterface" to "",
                         "pingDetails" to "",
+                        "peakRxRate" to "",
+                        "peakTxRate" to "",
+                        "monitoringUpdatedAtMs" to 0L,
+                        "trafficSamplesCsv" to "",
                         "createdAt" to FieldValue.serverTimestamp(),
                         "updatedAt" to FieldValue.serverTimestamp()
                     )
@@ -522,7 +538,11 @@ class AdminSyncRepository(
                     rxTotal = existingRxTotal,
                     txTotal = existingTxTotal,
                     nasInterface = existingNas,
-                    pingDetails = existingPingDetails
+                    pingDetails = existingPingDetails,
+                    peakRxRate = existingPeakRx,
+                    peakTxRate = existingPeakTx,
+                    monitoringUpdatedAtMs = existingMonTs,
+                    trafficSamplesCsv = existingSamplesCsv
                 )
             )
             Result.success(Unit)
@@ -751,6 +771,7 @@ class AdminSyncRepository(
                 }
                 val targetKeys = (existingSubsByKey.keys + validRowByKey.keys).toSet()
 
+                val captureNowMs = System.currentTimeMillis()
                 targetKeys.forEach { subKey ->
                     val doc = existingSubsByKey[subKey]
                     val row = validRowByKey[subKey]
@@ -775,18 +796,51 @@ class AdminSyncRepository(
                         entry?.uptime?.trim()?.ifBlank { doc?.getString("uptime").orEmpty() }?.take(40).orEmpty()
                     } else ""
                     val nextCallerMac = entry?.callerIdMac?.trim()?.ifBlank { doc?.getString("callerIdMac").orEmpty() }?.take(40).orEmpty()
-                    val nextRxRate = if (isOnlineNow) {
-                        entry?.rxRate?.trim()?.ifBlank { doc?.getString("rxRate").orEmpty() }?.take(32).orEmpty()
-                    } else ""
-                    val nextTxRate = if (isOnlineNow) {
-                        entry?.txRate?.trim()?.ifBlank { doc?.getString("txRate").orEmpty() }?.take(32).orEmpty()
-                    } else ""
+                    val nextRxRate = if (isOnlineNow) entry?.rxRate?.trim()?.take(32).orEmpty() else ""
+                    val nextTxRate = if (isOnlineNow) entry?.txRate?.trim()?.take(32).orEmpty() else ""
                     val nextRxTotal = entry?.rxTotal?.trim()?.ifBlank { doc?.getString("rxTotal").orEmpty() }?.take(32).orEmpty()
                     val nextTxTotal = entry?.txTotal?.trim()?.ifBlank { doc?.getString("txTotal").orEmpty() }?.take(32).orEmpty()
                     val nextNas = entry?.nasInterface?.trim()?.ifBlank { doc?.getString("nasInterface").orEmpty() }?.take(60).orEmpty()
-                    val nextPingDetails = if (isOnlineNow) {
-                        entry?.pingDetails?.trim()?.ifBlank { doc?.getString("pingDetails").orEmpty() }?.take(120).orEmpty()
-                    } else ""
+                    val nextPingDetails = if (isOnlineNow) entry?.pingDetails?.trim()?.take(120).orEmpty() else ""
+
+                    val existingPeakRx = doc?.getString("peakRxRate").orEmpty().take(32)
+                    val existingPeakTx = doc?.getString("peakTxRate").orEmpty().take(32)
+                    val existingSamplesCsv = doc?.getString("trafficSamplesCsv").orEmpty().take(512)
+                    val existingMonTs = (doc?.getLong("monitoringUpdatedAtMs") ?: 0L).coerceAtLeast(0L)
+
+                    val hasGenuineTelemetry = if (entry != null) {
+                        !isOnlineNow ||
+                            nextRxRate.isNotBlank() ||
+                            nextTxRate.isNotBlank() ||
+                            nextPingDetails.isNotBlank() ||
+                            nextLiveIp.isNotBlank() ||
+                            nextUptime.isNotBlank() ||
+                            nextRxTotal.isNotBlank() ||
+                            nextTxTotal.isNotBlank()
+                    } else {
+                        true // Confirmed absent from online monitoring list -> disconnected at captureNowMs
+                    }
+                    val nextMonTs = if (hasGenuineTelemetry) captureNowMs else existingMonTs
+                    val nextPeakRx = if (isOnlineNow && nextRxRate.isNotBlank()) {
+                        IspRateUtils.pickHigherRate(nextRxRate, existingPeakRx)
+                    } else {
+                        existingPeakRx
+                    }
+                    val nextPeakTx = if (isOnlineNow && nextTxRate.isNotBlank()) {
+                        IspRateUtils.pickHigherRate(nextTxRate, existingPeakTx)
+                    } else {
+                        existingPeakTx
+                    }
+                    val nextSamplesCsv = if (isOnlineNow && (nextRxRate.isNotBlank() || nextTxRate.isNotBlank())) {
+                        IspRateUtils.appendTrafficSample(
+                            existingCsv = existingSamplesCsv,
+                            rxRate = nextRxRate,
+                            txRate = nextTxRate,
+                            timestampMs = captureNowMs
+                        )
+                    } else {
+                        existingSamplesCsv
+                    }
 
                     val backfillIp = if (entry != null) {
                         val existingIp = row?.ipAddress?.ifBlank { doc?.getString("ipAddress").orEmpty() }
@@ -799,6 +853,7 @@ class AdminSyncRepository(
                         if (existingMac.isBlank() && entry.callerIdMac.isNotBlank()) entry.callerIdMac.trim().take(32) else null
                     } else null
 
+                    val heartbeatDue = hasGenuineTelemetry && (captureNowMs - existingMonTs >= 20_000L)
                     val monChanged = doc == null ||
                         (doc.getBoolean("hasMonitoringSnapshot") ?: false) != true ||
                         (doc.getBoolean("activeOnline") ?: false) != isOnlineNow ||
@@ -811,6 +866,10 @@ class AdminSyncRepository(
                         doc.getString("txTotal").orEmpty() != nextTxTotal ||
                         doc.getString("nasInterface").orEmpty() != nextNas ||
                         doc.getString("pingDetails").orEmpty() != nextPingDetails ||
+                        existingPeakRx != nextPeakRx ||
+                        existingPeakTx != nextPeakTx ||
+                        existingSamplesCsv != nextSamplesCsv ||
+                        heartbeatDue ||
                         backfillIp != null ||
                         backfillMac != null
 
@@ -827,6 +886,10 @@ class AdminSyncRepository(
                             "txTotal" to nextTxTotal,
                             "nasInterface" to nextNas,
                             "pingDetails" to nextPingDetails,
+                            "peakRxRate" to nextPeakRx,
+                            "peakTxRate" to nextPeakTx,
+                            "monitoringUpdatedAtMs" to nextMonTs,
+                            "trafficSamplesCsv" to nextSamplesCsv,
                             "syncedByAdminUid" to currentUser.uid,
                             "updatedAt" to FieldValue.serverTimestamp()
                         )
@@ -977,6 +1040,10 @@ class AdminSyncRepository(
                                 "txTotal" to sub.txTotal.trim().take(32),
                                 "nasInterface" to sub.nasInterface.trim().take(60),
                                 "pingDetails" to sub.pingDetails.trim().take(120),
+                                "peakRxRate" to sub.peakRxRate.trim().take(32),
+                                "peakTxRate" to sub.peakTxRate.trim().take(32),
+                                "monitoringUpdatedAtMs" to sub.monitoringUpdatedAtMs.coerceAtLeast(0L),
+                                "trafficSamplesCsv" to sub.trafficSamplesCsv.trim().take(512),
                                 "createdAt" to FieldValue.serverTimestamp(),
                                 "updatedAt" to FieldValue.serverTimestamp()
                             )
@@ -1016,7 +1083,11 @@ class AdminSyncRepository(
                                 existingSnap.getString("txRate").orEmpty() != (if (effectiveOnline) sub.txRate.trim().take(32) else "") ||
                                 existingSnap.getString("rxTotal").orEmpty() != sub.rxTotal.trim().take(32) ||
                                 existingSnap.getString("txTotal").orEmpty() != sub.txTotal.trim().take(32) ||
-                                existingSnap.getString("pingDetails").orEmpty() != (if (effectiveOnline) sub.pingDetails.trim().take(120) else "")
+                                existingSnap.getString("pingDetails").orEmpty() != (if (effectiveOnline) sub.pingDetails.trim().take(120) else "") ||
+                                existingSnap.getString("peakRxRate").orEmpty() != sub.peakRxRate.trim().take(32) ||
+                                existingSnap.getString("peakTxRate").orEmpty() != sub.peakTxRate.trim().take(32) ||
+                                (existingSnap.getLong("monitoringUpdatedAtMs") ?: 0L) < sub.monitoringUpdatedAtMs ||
+                                existingSnap.getString("trafficSamplesCsv").orEmpty() != sub.trafficSamplesCsv.trim().take(512)
                             ))
                     val shouldUpdateFields = localIsNewer || fieldChanged
                     val needsSubUpdate = !existingClaim.matches(CLAIM_TOKEN_REGEX) ||
@@ -1072,6 +1143,10 @@ class AdminSyncRepository(
                                     subUpdates["txTotal"] = sub.txTotal.trim().take(32)
                                     subUpdates["nasInterface"] = sub.nasInterface.trim().take(60)
                                     subUpdates["pingDetails"] = if (effectiveOnline) sub.pingDetails.trim().take(120) else ""
+                                    subUpdates["peakRxRate"] = IspRateUtils.pickHigherRate(sub.peakRxRate, existingSnap.getString("peakRxRate").orEmpty()).take(32)
+                                    subUpdates["peakTxRate"] = IspRateUtils.pickHigherRate(sub.peakTxRate, existingSnap.getString("peakTxRate").orEmpty()).take(32)
+                                    subUpdates["monitoringUpdatedAtMs"] = maxOf(sub.monitoringUpdatedAtMs.coerceAtLeast(0L), (existingSnap.getLong("monitoringUpdatedAtMs") ?: 0L).coerceAtLeast(0L))
+                                    subUpdates["trafficSamplesCsv"] = sub.trafficSamplesCsv.trim().take(512).ifBlank { existingSnap.getString("trafficSamplesCsv").orEmpty().take(512) }
                                 }
                             }
                             ops += { batch -> batch.update(subRef, subUpdates) }
@@ -1240,6 +1315,10 @@ class AdminSyncRepository(
                         "txTotal" to "",
                         "nasInterface" to "",
                         "pingDetails" to "",
+                        "peakRxRate" to "",
+                        "peakTxRate" to "",
+                        "monitoringUpdatedAtMs" to 0L,
+                        "trafficSamplesCsv" to "",
                         "createdAt" to FieldValue.serverTimestamp(),
                         "updatedAt" to FieldValue.serverTimestamp()
                     )
@@ -1302,7 +1381,11 @@ class AdminSyncRepository(
             rxTotal = existingSubSnap?.getString("rxTotal").orEmpty(),
             txTotal = existingSubSnap?.getString("txTotal").orEmpty(),
             nasInterface = existingSubSnap?.getString("nasInterface").orEmpty(),
-            pingDetails = existingSubSnap?.getString("pingDetails").orEmpty()
+            pingDetails = existingSubSnap?.getString("pingDetails").orEmpty(),
+            peakRxRate = existingSubSnap?.getString("peakRxRate").orEmpty(),
+            peakTxRate = existingSubSnap?.getString("peakTxRate").orEmpty(),
+            monitoringUpdatedAtMs = (existingSubSnap?.getLong("monitoringUpdatedAtMs") ?: 0L).coerceAtLeast(0L),
+            trafficSamplesCsv = existingSubSnap?.getString("trafficSamplesCsv").orEmpty()
         )
         return ops to syncedSub
     }
@@ -2596,6 +2679,163 @@ class AdminSyncRepository(
         }
     }
 
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun observeNotices(): Flow<List<IspNotice>> =
+        FirestoreCacheManager.cacheEpoch.flatMapLatest {
+            flow {
+                val colRef = currentDb().collection(NOTICES_COLLECTION)
+                emitAll(
+                    colRef.snapshots()
+                        .map { snapshot ->
+                            snapshot.toObjects(
+                                IspNotice::class.java,
+                                DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                            ).sortedWith(
+                                compareByDescending<IspNotice> { it.active }
+                                    .thenByDescending { it.updatedAtMs }
+                                    .thenByDescending { it.publishedAtMs }
+                            )
+                        }
+                        .catch { error ->
+                            unwrapFirestoreFlowError(error, OperationType.LIST, colRef.path)
+                        }
+                )
+            }
+        }
+
+    suspend fun saveNotice(
+        existingNotice: IspNotice? = null,
+        title: String,
+        description: String,
+        publishedDateLabel: String,
+        active: Boolean,
+        bumpPushSequence: Boolean = true
+    ): Result<IspNotice> = withContext(Dispatchers.IO) {
+        val nowMs = System.currentTimeMillis()
+        val noticeId = existingNotice?.id?.trim()?.takeIf { it.length >= 2 }
+            ?: "notice_${nowMs}_${java.util.UUID.randomUUID().toString().take(6)}"
+        val path = "$NOTICES_COLLECTION/$noticeId"
+        try {
+            val adminUid = requireAdminUid()
+            require(verifyAdminStatus(auth.currentUser)) {
+                "Signed-in Google account (${auth.currentUser?.email ?: adminUid}) is not authorized as ISP Admin."
+            }
+            val cleanTitle = title.trim().take(IspNotice.MAX_TITLE_LEN)
+            val cleanDesc = description.trim().take(IspNotice.MAX_DESC_LEN)
+            val cleanDateLabel = publishedDateLabel.trim()
+                .ifBlank { IspNotice.formatTodayLabel(nowMs) }
+                .take(IspNotice.MAX_DATE_LABEL_LEN)
+            val validationError = IspNotice.validateInput(cleanTitle, cleanDesc, cleanDateLabel)
+            require(validationError == null) { validationError ?: "Invalid notice input." }
+
+            val docRef = currentDb().collection(NOTICES_COLLECTION).document(noticeId)
+            val serverSnap = if (existingNotice != null) {
+                runCatching { docRef.get(Source.SERVER).await() }.getOrElse { docRef.get().await() }
+            } else {
+                null
+            }
+            val isUpdate = serverSnap != null && serverSnap.exists()
+            val currentSeq = (serverSnap?.getLong("pushSequence") ?: existingNotice?.pushSequence ?: 0L)
+                .coerceIn(0L, 999_999L)
+            val nextPushSeq = when {
+                !isUpdate -> if (active) 1L else 0L
+                bumpPushSequence && active -> (currentSeq + 1L).coerceAtMost(1_000_000L)
+                active && currentSeq == 0L -> 1L
+                else -> currentSeq
+            }
+            val publishedAtMs = existingNotice?.publishedAtMs?.takeIf { it > 0L } ?: nowMs
+
+            if (!isUpdate) {
+                val payload = mapOf(
+                    "title" to cleanTitle,
+                    "description" to cleanDesc,
+                    "publishedDateLabel" to cleanDateLabel,
+                    "publishedAtMs" to publishedAtMs,
+                    "updatedAtMs" to nowMs,
+                    "active" to active,
+                    "pushSequence" to nextPushSeq,
+                    "createdByUid" to adminUid,
+                    "updatedByUid" to adminUid,
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+                docRef.set(payload).await()
+            } else {
+                val payload = mapOf(
+                    "title" to cleanTitle,
+                    "description" to cleanDesc,
+                    "publishedDateLabel" to cleanDateLabel,
+                    "publishedAtMs" to publishedAtMs,
+                    "updatedAtMs" to nowMs,
+                    "active" to active,
+                    "pushSequence" to nextPushSeq,
+                    "updatedByUid" to adminUid,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+                docRef.update(payload).await()
+            }
+
+            Result.success(
+                IspNotice(
+                    id = noticeId,
+                    title = cleanTitle,
+                    description = cleanDesc,
+                    publishedDateLabel = cleanDateLabel,
+                    publishedAtMs = publishedAtMs,
+                    updatedAtMs = nowMs,
+                    active = active,
+                    pushSequence = nextPushSeq,
+                    createdByUid = existingNotice?.createdByUid?.ifBlank { adminUid } ?: adminUid,
+                    updatedByUid = adminUid
+                )
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun setNoticeActive(notice: IspNotice, active: Boolean): Result<IspNotice> =
+        saveNotice(
+            existingNotice = notice,
+            title = notice.title,
+            description = notice.description,
+            publishedDateLabel = notice.publishedDateLabel,
+            active = active,
+            bumpPushSequence = active && !notice.active
+        )
+
+    suspend fun pushNoticeNotification(notice: IspNotice): Result<IspNotice> =
+        saveNotice(
+            existingNotice = notice,
+            title = notice.title,
+            description = notice.description,
+            publishedDateLabel = notice.publishedDateLabel,
+            active = true,
+            bumpPushSequence = true
+        )
+
+    suspend fun deleteNotice(noticeId: String): Result<Unit> = withContext(Dispatchers.IO) {
+        val cleanId = noticeId.trim()
+        val path = "$NOTICES_COLLECTION/$cleanId"
+        try {
+            val adminUid = requireAdminUid()
+            require(verifyAdminStatus(auth.currentUser)) {
+                "Signed-in Google account (${auth.currentUser?.email ?: adminUid}) is not authorized as ISP Admin."
+            }
+            require(cleanId.length in 2..128) { "Invalid notice ID." }
+            currentDb().collection(NOTICES_COLLECTION).document(cleanId).delete().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, path)
+            Result.failure(e)
+        }
+    }
+
     private fun unwrapFirestoreFlowError(
         error: Throwable,
         operation: OperationType,
@@ -2615,6 +2855,7 @@ class AdminSyncRepository(
     companion object {
         const val PUBLIC_CONFIG_DOC_ID = "public_wallets"
         const val PPPOE_USERS_COLLECTION = "pppoe_users"
+        const val NOTICES_COLLECTION = "notices"
         const val FIRESTORE_MAX_BATCH_OPS = 500
         const val BOOTSTRAP_ADMIN_EMAIL = "sidratulmuntahahumaysha@gmail.com"
         private val CLAIM_TOKEN_REGEX = Regex("^[a-f0-9]{64}$")

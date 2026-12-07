@@ -931,6 +931,10 @@ class CustomerPortalRepository(
             txTotal = safeStr("txTotal"),
             nasInterface = safeStr("nasInterface"),
             pingDetails = safeStr("pingDetails"),
+            peakRxRate = safeStr("peakRxRate"),
+            peakTxRate = safeStr("peakTxRate"),
+            monitoringUpdatedAtMs = safeLong("monitoringUpdatedAtMs").coerceAtLeast(0L),
+            trafficSamplesCsv = safeStr("trafficSamplesCsv"),
             createdAt = safeTs("createdAt"),
             updatedAt = safeTs("updatedAt")
         )

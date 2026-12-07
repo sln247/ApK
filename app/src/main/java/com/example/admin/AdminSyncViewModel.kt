@@ -10,6 +10,7 @@ import com.example.customer.ConnectionStatus
 import com.example.customer.CustomerComplaint
 import com.example.customer.ExtractedMainPanelSubscriber
 import com.example.customer.FirestoreCacheManager
+import com.example.customer.IspNotice
 import com.example.customer.IspPublicConfig
 import com.example.customer.MainPanelDomBridge
 import com.example.customer.MfsPayment
@@ -115,6 +116,14 @@ class AdminSyncViewModel(
         repository.observeAppReleases()
             .catch { error ->
                 unwrapError("appReleases", error)
+                emit(emptyList())
+            }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+    val notices: StateFlow<List<IspNotice>> =
+        repository.observeNotices()
+            .catch { error ->
+                unwrapError("notices", error)
                 emit(emptyList())
             }
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
@@ -779,6 +788,105 @@ class AdminSyncViewModel(
                         val msg = e.message ?: "Failed to remove release."
                         _apkUploadError.value = msg
                         _feedback.tryEmit(msg)
+                    }
+                )
+            } finally {
+                _isBusy.value = false
+            }
+        }
+    }
+
+    fun saveNotice(
+        existingNotice: IspNotice? = null,
+        title: String,
+        description: String,
+        publishedDateLabel: String,
+        active: Boolean,
+        bumpPushSequence: Boolean = true,
+        onSaved: () -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            try {
+                repository.saveNotice(
+                    existingNotice = existingNotice,
+                    title = title,
+                    description = description,
+                    publishedDateLabel = publishedDateLabel,
+                    active = active,
+                    bumpPushSequence = bumpPushSequence
+                ).fold(
+                    onSuccess = { saved ->
+                        val msg = if (saved.active) {
+                            "Notice published & synced to Rocket Care (${saved.title})."
+                        } else {
+                            "Notice saved as inactive (${saved.title})."
+                        }
+                        _feedback.tryEmit(msg)
+                        onSaved()
+                    },
+                    onFailure = { err ->
+                        _feedback.tryEmit(err.message ?: "Failed to save notice.")
+                    }
+                )
+            } finally {
+                _isBusy.value = false
+            }
+        }
+    }
+
+    fun toggleNoticeActive(notice: IspNotice, active: Boolean) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            try {
+                repository.setNoticeActive(notice, active).fold(
+                    onSuccess = { updated ->
+                        _feedback.tryEmit(
+                            if (updated.active) {
+                                "Notice activated & shown in Rocket Care."
+                            } else {
+                                "Notice deactivated & removed from Rocket Care banner."
+                            }
+                        )
+                    },
+                    onFailure = { err ->
+                        _feedback.tryEmit(err.message ?: "Failed to update notice status.")
+                    }
+                )
+            } finally {
+                _isBusy.value = false
+            }
+        }
+    }
+
+    fun pushNoticeNotification(notice: IspNotice) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            try {
+                repository.pushNoticeNotification(notice).fold(
+                    onSuccess = { pushed ->
+                        _feedback.tryEmit("Alert #${pushed.pushSequence} pushed for \"${pushed.title}\".")
+                    },
+                    onFailure = { err ->
+                        _feedback.tryEmit(err.message ?: "Failed to push notice alert.")
+                    }
+                )
+            } finally {
+                _isBusy.value = false
+            }
+        }
+    }
+
+    fun deleteNotice(notice: IspNotice) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            try {
+                repository.deleteNotice(notice.id).fold(
+                    onSuccess = {
+                        _feedback.tryEmit("Deleted notice \"${notice.title}\".")
+                    },
+                    onFailure = { err ->
+                        _feedback.tryEmit(err.message ?: "Failed to delete notice.")
                     }
                 )
             } finally {

@@ -6,6 +6,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -39,6 +40,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
@@ -48,12 +50,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.ui.theme.CyanAccent
+import com.example.ui.theme.DeepNavy
+import com.example.ui.theme.ElectricBlue
 import com.example.ui.theme.PureWhite
-import com.example.ui.theme.RocketBlue
-import com.example.ui.theme.RocketCyan
-import com.example.ui.theme.RocketNavy
-import com.example.ui.theme.RocketNavyElevated
-import com.example.ui.theme.RocketNavySurface
+import com.example.ui.theme.RoyalBlue
 import com.example.ui.theme.StatusSuccess
 import com.example.ui.theme.StatusWarning
 
@@ -79,7 +80,11 @@ fun TopStatusBar(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .background(RocketNavy)
+            .background(
+                Brush.horizontalGradient(
+                    colors = listOf(DeepNavy, RoyalBlue, ElectricBlue)
+                )
+            )
             .windowInsetsPadding(WindowInsets.statusBars)
     ) {
         Row(
@@ -87,21 +92,29 @@ fun TopStatusBar(
             horizontalArrangement = Arrangement.SpaceBetween,
             modifier = Modifier
                 .fillMaxWidth()
-                .height(52.dp)
+                .height(56.dp)
                 .padding(start = 14.dp, end = 6.dp)
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier.weight(1f)
             ) {
-                Image(
-                    painter = painterResource(id = R.drawable.img_rocket_logo),
-                    contentDescription = stringResource(R.string.cd_brand_logo),
-                    contentScale = ContentScale.Crop,
+                Surface(
+                    color = PureWhite.copy(alpha = 0.14f),
+                    shape = RoundedCornerShape(10.dp),
                     modifier = Modifier
-                        .size(32.dp)
-                        .clip(RoundedCornerShape(8.dp))
-                )
+                        .size(36.dp)
+                        .border(1.dp, CyanAccent.copy(alpha = 0.4f), RoundedCornerShape(10.dp))
+                ) {
+                    Image(
+                        painter = painterResource(id = R.drawable.img_rocket_logo),
+                        contentDescription = stringResource(R.string.cd_brand_logo),
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .size(36.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                    )
+                }
 
                 Spacer(modifier = Modifier.width(10.dp))
 
@@ -139,7 +152,7 @@ fun TopStatusBar(
                                 }
                             },
                             style = MaterialTheme.typography.labelSmall,
-                            color = if (isOnline) RocketCyan else StatusWarning,
+                            color = if (isOnline) CyanAccent else StatusWarning,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
@@ -152,12 +165,12 @@ fun TopStatusBar(
                     onClick = onToggleDesktopMode,
                     colors = if (isDesktopMode) {
                         IconButtonDefaults.iconButtonColors(
-                            containerColor = RocketBlue.copy(alpha = 0.28f),
-                            contentColor = RocketCyan
+                            containerColor = PureWhite.copy(alpha = 0.18f),
+                            contentColor = CyanAccent
                         )
                     } else {
                         IconButtonDefaults.iconButtonColors(
-                            contentColor = PureWhite.copy(alpha = 0.9f)
+                            contentColor = PureWhite.copy(alpha = 0.92f)
                         )
                     },
                     modifier = Modifier
@@ -191,7 +204,7 @@ fun TopStatusBar(
                         Icon(
                             imageVector = Icons.Rounded.CloudSync,
                             contentDescription = stringResource(R.string.action_admin_sync),
-                            tint = if (pendingTxnCount > 0) StatusWarning else RocketCyan,
+                            tint = if (pendingTxnCount > 0) StatusWarning else CyanAccent,
                             modifier = Modifier.size(21.dp)
                         )
                         if (pendingTxnCount > 0) {
@@ -203,7 +216,7 @@ fun TopStatusBar(
                                 Text(
                                     text = if (pendingTxnCount > 9) "9+" else pendingTxnCount.toString(),
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = RocketNavy,
+                                    color = DeepNavy,
                                     fontWeight = FontWeight.Bold,
                                     modifier = Modifier.padding(horizontal = 4.dp)
                                 )
@@ -221,7 +234,7 @@ fun TopStatusBar(
                     Icon(
                         imageVector = Icons.Rounded.Home,
                         contentDescription = stringResource(R.string.action_home),
-                        tint = PureWhite.copy(alpha = 0.9f),
+                        tint = PureWhite.copy(alpha = 0.92f),
                         modifier = Modifier.size(22.dp)
                     )
                 }
@@ -246,7 +259,7 @@ fun TopStatusBar(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(3.dp)
-                .background(RocketNavySurface)
+                .background(DeepNavy.copy(alpha = 0.5f))
         ) {
             androidx.compose.animation.AnimatedVisibility(
                 visible = isLoading && loadingProgress in 1..99,
@@ -255,8 +268,8 @@ fun TopStatusBar(
             ) {
                 LinearProgressIndicator(
                     progress = { animatedProgress },
-                    color = RocketCyan,
-                    trackColor = RocketNavyElevated,
+                    color = CyanAccent,
+                    trackColor = PureWhite.copy(alpha = 0.2f),
                     strokeCap = StrokeCap.Butt,
                     modifier = Modifier
                         .fillMaxWidth()

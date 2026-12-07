@@ -3,7 +3,6 @@ package com.rocketisp.customer.ui
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -24,16 +23,22 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.rocketisp.customer.data.LiveTrafficSample
+import com.rocketisp.customer.data.IspTelemetryResolver
+import com.rocketisp.customer.data.IspTelemetrySnapshot
+import com.rocketisp.customer.data.IspTelemetrySourceStatus
 import com.rocketisp.customer.data.NetworkDiagnosticReport
 import com.rocketisp.customer.model.BillingProfile
 import com.rocketisp.customer.model.ComplaintCategory
 import com.rocketisp.customer.model.SyncedSubscriber
 import com.rocketisp.customer.ui.components.RocketSurfaceCard
+import com.rocketisp.customer.ui.components.StatusPillBadge
 import com.rocketisp.customer.ui.components.ThroughputBarChart
 import com.rocketisp.customer.ui.components.UsageRingGauge
 import com.rocketisp.customer.ui.theme.CardBorderBlue
@@ -45,14 +50,18 @@ import com.rocketisp.customer.ui.theme.LightBackground
 import com.rocketisp.customer.ui.theme.LocalAppStrings
 import com.rocketisp.customer.ui.theme.RoyalBlue
 import com.rocketisp.customer.ui.theme.SoftBlueTint
+import com.rocketisp.customer.ui.theme.StatusError
 import com.rocketisp.customer.ui.theme.StatusSuccess
+import com.rocketisp.customer.ui.theme.StatusWarning
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 @Composable
 fun CustomerUsageTab(
     profile: BillingProfile?,
     syncedSubscriber: SyncedSubscriber?,
-    liveTraffic: LiveTrafficSample,
-    trafficHistory: List<Float>,
+    ispTelemetry: IspTelemetrySnapshot,
     diagnosticReport: NetworkDiagnosticReport?,
     isRunningDiagnostics: Boolean,
     onRunDiagnostics: () -> Unit,
@@ -60,17 +69,49 @@ fun CustomerUsageTab(
     modifier: Modifier = Modifier
 ) {
     val strings = LocalAppStrings.current
-    val isOnlineSession = syncedSubscriber?.activeOnline == true || diagnosticReport?.isConnected == true
 
-    val pkgSpeedMbps = Regex("(\\d+)").find(profile?.packageName.orEmpty())?.groupValues?.getOrNull(1)?.toFloatOrNull() ?: 50f
-    val rxMbps = (liveTraffic.rxBps / 1_000_000f).coerceAtLeast(0f)
-    val gaugeProgress = when {
-        rxMbps > 0f -> (rxMbps / pkgSpeedMbps).coerceIn(0.08f, 1f)
-        isOnlineSession -> 0.35f
-        else -> 0.05f
+    val pkgSpeedMbps = remember(profile?.packageName) {
+        Regex("(\\d+)").find(profile?.packageName.orEmpty())?.groupValues?.getOrNull(1)?.toFloatOrNull() ?: 50f
     }
-    val gaugeCenter = syncedSubscriber?.rxRate?.takeIf { it.isNotBlank() }
-        ?: if (isOnlineSession) liveTraffic.rxRateLabel else strings.statusOffline
+    val rxMbps = ((ispTelemetry.liveRxBps ?: 0L) / 1_000_000f).coerceAtLeast(0f)
+    val gaugeProgress = when {
+        ispTelemetry.status == IspTelemetrySourceStatus.UNAVAILABLE -> 0f
+        ispTelemetry.liveRxBps != null -> (rxMbps / pkgSpeedMbps).coerceIn(0.05f, 1f)
+        ispTelemetry.isPppoeOnline -> 0f
+        else -> 0f
+    }
+    val gaugeCenter = when {
+        ispTelemetry.liveRxRate.isNotBlank() -> ispTelemetry.liveRxRate
+        ispTelemetry.status == IspTelemetrySourceStatus.DISCONNECTED -> strings.statusOffline
+        else -> strings.unavailableLabel
+    }
+
+    val statusBadgeLabel = when (ispTelemetry.status) {
+        IspTelemetrySourceStatus.LIVE_ISP_PANEL -> strings.dataSourceLiveIsp
+        IspTelemetrySourceStatus.STALE_DATA -> strings.dataSourceStale
+        IspTelemetrySourceStatus.DISCONNECTED -> strings.dataSourceDisconnected
+        IspTelemetrySourceStatus.UNAVAILABLE -> strings.ispTrafficUnavailable
+    }
+    val statusBadgeColor = when (ispTelemetry.status) {
+        IspTelemetrySourceStatus.LIVE_ISP_PANEL -> StatusSuccess
+        IspTelemetrySourceStatus.STALE_DATA -> StatusWarning
+        IspTelemetrySourceStatus.DISCONNECTED,
+        IspTelemetrySourceStatus.UNAVAILABLE -> StatusError
+    }
+    val timestampLabel = IspTelemetryResolver.formatTimestampLabel(
+        ispTelemetry.lastValidRateTimestampMs.takeIf { it > 0L } ?: ispTelemetry.measurementTimestampMs
+    )
+
+    val chartPoints = remember(ispTelemetry.graphSamples) {
+        ispTelemetry.graphSamples.takeLast(7)
+    }
+    val chartValues = remember(chartPoints) {
+        chartPoints.map { (it.rxMbps + it.txMbps).coerceAtLeast(0f) }
+    }
+    val chartLabels = remember(chartPoints) {
+        val fmt = SimpleDateFormat("mm:ss", Locale.US)
+        chartPoints.map { fmt.format(Date(it.timestampMs)) }
+    }
 
     LazyColumn(
         contentPadding = PaddingValues(16.dp),
@@ -79,19 +120,57 @@ fun CustomerUsageTab(
             .fillMaxSize()
             .background(LightBackground)
     ) {
-        // Usage Ring & Live Throughput Summary Card (matches bottom-left mockup)
         item {
             RocketSurfaceCard(cornerRadius = 22.dp) {
                 Column(
                     verticalArrangement = Arrangement.spacedBy(14.dp),
                     modifier = Modifier.padding(16.dp)
                 ) {
-                    Text(
-                        text = strings.usageTitle,
-                        style = MaterialTheme.typography.titleMedium,
-                        color = DeepNavy,
-                        fontWeight = FontWeight.Bold
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = strings.usageTitle,
+                            style = MaterialTheme.typography.titleMedium,
+                            color = DeepNavy,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.weight(1f)
+                        )
+                        StatusPillBadge(label = statusBadgeLabel, accentColor = statusBadgeColor)
+                    }
+
+                    if (ispTelemetry.status == IspTelemetrySourceStatus.UNAVAILABLE) {
+                        Surface(
+                            color = SoftBlueTint,
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, CardBorderBlue),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("usage_isp_traffic_unavailable_banner")
+                        ) {
+                            Text(
+                                text = strings.ispTrafficUnavailable,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = StatusError,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+                            )
+                        }
+                    } else if (timestampLabel.isNotBlank()) {
+                        Text(
+                            text = "${strings.lastUpdatedLabel}: $timestampLabel",
+                            fontFamily = JetBrainsMonoFontFamily,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (ispTelemetry.status == IspTelemetrySourceStatus.STALE_DATA || ispTelemetry.isRatesStale) {
+                                StatusWarning
+                            } else {
+                                InkSecondary
+                            },
+                            modifier = Modifier.testTag("usage_timestamp_label")
+                        )
+                    }
 
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -111,22 +190,26 @@ fun CustomerUsageTab(
                         ) {
                             UsageStatLine(
                                 label = strings.downloadLabel,
-                                value = syncedSubscriber?.rxRate?.takeIf { it.isNotBlank() }
-                                    ?: liveTraffic.rxRateLabel
+                                value = ispTelemetry.liveRxRate.ifBlank { strings.unavailableLabel }
                             )
                             UsageStatLine(
                                 label = strings.uploadLabel,
-                                value = syncedSubscriber?.txRate?.takeIf { it.isNotBlank() }
-                                    ?: liveTraffic.txRateLabel
+                                value = ispTelemetry.liveTxRate.ifBlank { strings.unavailableLabel }
                             )
                             UsageStatLine(
                                 label = strings.sessionDataLabel,
-                                value = buildString {
-                                    val rxT = syncedSubscriber?.rxTotal?.takeIf { it.isNotBlank() }
-                                        ?: liveTraffic.rxTotalLabel
-                                    val txT = syncedSubscriber?.txTotal?.takeIf { it.isNotBlank() }
-                                        ?: liveTraffic.txTotalLabel
-                                    append("↓${rxT.ifBlank { "-" }} / ↑${txT.ifBlank { "-" }}")
+                                value = if (ispTelemetry.totalRxData.isNotBlank() || ispTelemetry.totalTxData.isNotBlank()) {
+                                    "↓${ispTelemetry.totalRxData.ifBlank { "-" }} / ↑${ispTelemetry.totalTxData.ifBlank { "-" }}"
+                                } else {
+                                    strings.unavailableLabel
+                                }
+                            )
+                            UsageStatLine(
+                                label = "${strings.peakDownloadLabel} / ${strings.peakUploadLabel}",
+                                value = if (ispTelemetry.peakRxRate.isNotBlank() || ispTelemetry.peakTxRate.isNotBlank()) {
+                                    "↓${ispTelemetry.peakRxRate.ifBlank { "-" }} / ↑${ispTelemetry.peakTxRate.ifBlank { "-" }}"
+                                } else {
+                                    strings.unavailableLabel
                                 }
                             )
                         }
@@ -134,49 +217,52 @@ fun CustomerUsageTab(
 
                     HorizontalDividerOrBarTitle(strings.connectionHealth)
 
-                    val chartValues = if (trafficHistory.size >= 7) {
-                        trafficHistory.takeLast(7)
-                    } else {
-                        val pad = List(7 - trafficHistory.size) { 0.2f }
-                        pad + trafficHistory
-                    }
                     ThroughputBarChart(
                         values = chartValues,
-                        labels = listOf("T-6", "T-5", "T-4", "T-3", "T-2", "T-1", "Now")
+                        labels = chartLabels,
+                        emptyMessage = strings.ispGraphEmptyLabel
                     )
                 }
             }
         }
 
-        // Full Network Diagnostic Card (Live Traffic + Panel PING + Live Network PING + Run Test / Report)
         item {
             ConnectionDiagnosticsCard(
                 syncedSubscriber = syncedSubscriber,
-                liveTraffic = liveTraffic,
+                ispTelemetry = ispTelemetry,
                 report = diagnosticReport,
                 isRunning = isRunningDiagnostics,
                 onRunCheck = onRunDiagnostics,
                 onReportIssue = { report ->
                     val diagNote = buildString {
                         appendLine("Network Diagnostic Summary:")
-                        if (syncedSubscriber?.hasMonitoringSnapshot == true) {
-                            appendLine("- Session: ${if (syncedSubscriber.activeOnline) "Online" else "Offline"}")
-                            if (syncedSubscriber.liveIp.isNotBlank()) {
-                                appendLine("- Live IP: ${syncedSubscriber.liveIp}")
+                        appendLine("- Source Status: $statusBadgeLabel")
+                        if (timestampLabel.isNotBlank()) {
+                            appendLine("- Panel Timestamp: $timestampLabel")
+                        }
+                        if (ispTelemetry.hasMonitoringSnapshot) {
+                            appendLine("- PPPoE Session: ${if (ispTelemetry.isPppoeOnline) "Online" else "Offline"}")
+                            if (ispTelemetry.liveIp.isNotBlank()) {
+                                appendLine("- Live IP: ${ispTelemetry.liveIp}")
                             }
-                            if (syncedSubscriber.rxRate.isNotBlank() || syncedSubscriber.txRate.isNotBlank()) {
-                                appendLine("- Live Traffic: ↓ ${syncedSubscriber.rxRate.ifBlank { "-" }} / ↑ ${syncedSubscriber.txRate.ifBlank { "-" }}")
+                            if (ispTelemetry.liveRxRate.isNotBlank() || ispTelemetry.liveTxRate.isNotBlank()) {
+                                appendLine("- ISP Traffic: ↓ ${ispTelemetry.liveRxRate.ifBlank { "-" }} / ↑ ${ispTelemetry.liveTxRate.ifBlank { "-" }}")
                             }
-                            if (syncedSubscriber.pingDetails.isNotBlank()) {
-                                appendLine("- Panel PING: ${syncedSubscriber.pingDetails}")
+                            if (ispTelemetry.peakRxRate.isNotBlank() || ispTelemetry.peakTxRate.isNotBlank()) {
+                                appendLine("- ISP Peak: ↓ ${ispTelemetry.peakRxRate.ifBlank { "-" }} / ↑ ${ispTelemetry.peakTxRate.ifBlank { "-" }}")
                             }
-                            if (syncedSubscriber.uptime.isNotBlank()) {
-                                appendLine("- Uptime: ${syncedSubscriber.uptime}")
+                            if (ispTelemetry.ispPing.isNotBlank()) {
+                                appendLine("- ISP Ping (Panel): ${ispTelemetry.ispPing}")
                             }
+                            if (ispTelemetry.uptime.isNotBlank()) {
+                                appendLine("- Uptime: ${ispTelemetry.uptime}")
+                            }
+                        } else {
+                            appendLine("- ISP Traffic: Unavailable")
                         }
                         if (report != null) {
-                            appendLine("- Transport: ${report.transportLabel}")
-                            appendLine("- Live Ping: ${report.pingSummary}")
+                            appendLine("- Phone Transport: ${report.transportLabel}")
+                            appendLine("- Device Ping (Phone): ${report.pingSummary}")
                             if (report.dnsServers.isNotEmpty()) {
                                 append("- DNS: ${report.dnsServers.joinToString(", ")}")
                             }
@@ -191,7 +277,6 @@ fun CustomerUsageTab(
             )
         }
 
-        // Plan & Session Details Card
         item {
             Surface(
                 color = SoftBlueTint,
@@ -221,17 +306,22 @@ fun CustomerUsageTab(
                     SessionInfoRow(strings.packageLabel, profile?.packageName?.ifBlank { "Rocket Broadband" } ?: "Rocket Broadband")
                     SessionInfoRow(
                         strings.liveIpLabel,
-                        syncedSubscriber?.liveIp?.takeIf { it.isNotBlank() }
-                            ?: syncedSubscriber?.ipAddress?.ifBlank { "Auto (PPPoE)" }
-                            ?: "Auto (PPPoE)"
+                        ispTelemetry.liveIp.takeIf { it.isNotBlank() }
+                            ?: syncedSubscriber?.ipAddress?.ifBlank { strings.unavailableLabel }
+                            ?: strings.unavailableLabel
                     )
                     SessionInfoRow(
                         strings.uptimeLabel,
-                        syncedSubscriber?.uptime?.ifBlank { if (isOnlineSession) "Connected" else "Offline" }
-                            ?: if (isOnlineSession) "Connected" else "Offline"
+                        ispTelemetry.uptime.ifBlank {
+                            when {
+                                ispTelemetry.isPppoeOnline -> strings.statusOnline
+                                ispTelemetry.hasMonitoringSnapshot -> strings.statusOffline
+                                else -> strings.unavailableLabel
+                            }
+                        }
                     )
-                    if (!syncedSubscriber?.nasInterface.isNullOrBlank()) {
-                        SessionInfoRow(strings.interfaceLabel, syncedSubscriber?.nasInterface.orEmpty())
+                    if (ispTelemetry.nasInterface.isNotBlank()) {
+                        SessionInfoRow(strings.interfaceLabel, ispTelemetry.nasInterface)
                     }
                 }
             }
@@ -276,7 +366,9 @@ private fun UsageStatLine(label: String, value: String) {
             fontFamily = JetBrainsMonoFontFamily,
             style = MaterialTheme.typography.titleSmall,
             color = DeepNavy,
-            fontWeight = FontWeight.Bold
+            fontWeight = FontWeight.Bold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
         )
     }
 }

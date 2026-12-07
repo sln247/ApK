@@ -113,7 +113,8 @@ data class MainUiState(
     val unreadChatCount: Int = 0,
     val activeScreenShareCount: Int = 0,
     val lastClientListUrl: String = "",
-    val lastActiveMonitoringUrl: String = ""
+    val lastActiveMonitoringUrl: String = "",
+    val needsPanelLogin: Boolean = false
 )
 
 class MainViewModel(
@@ -393,22 +394,26 @@ class MainViewModel(
                 )
                 !syncResult.success -> state.copy(
                     cloudSyncStatus = if (state.lastSyncedAtMillis != null) CloudPanelSyncStatus.SYNCED else CloudPanelSyncStatus.IDLE,
-                    cloudSyncError = syncResult.errorMessage
+                    cloudSyncError = syncResult.errorMessage,
+                    needsPanelLogin = syncResult.needsPanelLogin
                 )
                 syncResult.needsAdminGoogleAuth -> state.copy(
                     cloudSyncStatus = CloudPanelSyncStatus.ADMIN_AUTH_REQUIRED,
                     cloudSyncError = null,
-                    isAdminCloudConnected = false
+                    isAdminCloudConnected = false,
+                    needsPanelLogin = false
                 )
                 syncResult.errorMessage != null -> state.copy(
                     cloudSyncStatus = CloudPanelSyncStatus.ERROR,
-                    cloudSyncError = syncResult.errorMessage
+                    cloudSyncError = syncResult.errorMessage,
+                    needsPanelLogin = false
                 )
                 else -> state.copy(
                     cloudSyncStatus = CloudPanelSyncStatus.SYNCED,
                     cloudSyncError = null,
                     isAdminCloudConnected = adminSyncRepository != null,
-                    lastSyncedAtMillis = System.currentTimeMillis()
+                    lastSyncedAtMillis = System.currentTimeMillis(),
+                    needsPanelLogin = false
                 )
             }
         }
@@ -457,7 +462,8 @@ class MainViewModel(
                     cloudSyncStatus = CloudPanelSyncStatus.SYNCING,
                     cloudSyncError = null,
                     lastClientListUrl = snapshot.clientListUrl.ifBlank { it.lastClientListUrl },
-                    lastActiveMonitoringUrl = snapshot.activeMonitoringUrl.ifBlank { it.lastActiveMonitoringUrl }
+                    lastActiveMonitoringUrl = snapshot.activeMonitoringUrl.ifBlank { it.lastActiveMonitoringUrl },
+                    needsPanelLogin = false
                 )
             }
 
@@ -726,6 +732,14 @@ class MainViewModel(
 
     fun onPageFinished(url: String?, title: String?, canGoBack: Boolean) {
         initialPageSettled = true
+        val parsedHost = runCatching {
+            android.net.Uri.parse(url.orEmpty()).host.orEmpty()
+        }.getOrDefault("")
+        val panelLoginRequired = if (parsedHost.isNotBlank() && UrlPolicy.isTrustedHost(parsedHost)) {
+            UrlPolicy.isLoginPageUrl(url)
+        } else {
+            null
+        }
         _uiState.update {
             val nextSyncStatus = if (it.isOnline && it.cloudSyncStatus == CloudPanelSyncStatus.SYNCING && adminSyncRepositoryProvider == null) {
                 CloudPanelSyncStatus.SYNCED
@@ -742,7 +756,8 @@ class MainViewModel(
                 pageTitle = title?.takeIf { t -> t.isNotBlank() && !t.startsWith("http") } ?: it.pageTitle,
                 canGoBack = canGoBack,
                 cloudSyncStatus = nextSyncStatus,
-                cloudSyncError = if (nextSyncStatus == CloudPanelSyncStatus.ERROR) it.cloudSyncError else null
+                cloudSyncError = if (nextSyncStatus == CloudPanelSyncStatus.ERROR) it.cloudSyncError else null,
+                needsPanelLogin = panelLoginRequired ?: it.needsPanelLogin
             )
         }
         maybeDismissSplash()

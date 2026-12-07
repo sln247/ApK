@@ -5,8 +5,11 @@ import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.google.firebase.firestore.FirebaseFirestoreException
+import com.rocketisp.customer.data.CachedIspTelemetrySnapshot
 import com.rocketisp.customer.data.CustomerPortalRepository
 import com.rocketisp.customer.data.CustomerSessionPrefs
+import com.rocketisp.customer.data.IspTelemetryResolver
+import com.rocketisp.customer.data.IspTelemetrySnapshot
 import com.rocketisp.customer.data.PppoeClaimUtils
 import com.rocketisp.customer.model.BillingProfile
 import com.rocketisp.customer.model.ComplaintCategory
@@ -14,6 +17,7 @@ import com.rocketisp.customer.model.ComplaintPriority
 import com.rocketisp.customer.model.ComplaintStatus
 import com.rocketisp.customer.model.ConnectionStatus
 import com.rocketisp.customer.model.CustomerComplaint
+import com.rocketisp.customer.model.IspNotice
 import com.rocketisp.customer.model.IspPublicConfig
 import com.rocketisp.customer.model.MfsGateway
 import com.rocketisp.customer.model.MfsPayment
@@ -26,6 +30,8 @@ import com.rocketisp.customer.model.SyncedSubscriber
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -37,9 +43,12 @@ import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 sealed interface CustomerUiState<out T> {
@@ -95,6 +104,34 @@ class CustomerPortalViewModel(
             initialValue = null
         )
 
+    private val cachedNotices = MutableStateFlow<List<IspNotice>>(
+        appContext?.let { CustomerSessionPrefs.loadCachedNotices(it) }.orEmpty()
+    )
+    private val _hasLiveNoticeSnapshot = MutableStateFlow(false)
+    val hasLiveNoticeSnapshot: StateFlow<Boolean> = _hasLiveNoticeSnapshot.asStateFlow()
+
+    val activeNotices: StateFlow<List<IspNotice>> =
+        refreshTrigger.flatMapLatest {
+            repository.observeNotices()
+                .onEach { allNotices ->
+                    cachedNotices.value = allNotices
+                    _hasLiveNoticeSnapshot.value = true
+                    appContext?.let { CustomerSessionPrefs.saveCachedNotices(it, allNotices) }
+                }
+                .map { allNotices ->
+                    allNotices.filter { it.active && it.title.isNotBlank() }
+                }
+                .catch { error ->
+                    if (error is CancellationException) throw error
+                    Log.w(TAG, "Error observing notices", error)
+                    emit(cachedNotices.value.filter { it.active && it.title.isNotBlank() })
+                }
+        }.stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.Eagerly,
+            initialValue = cachedNotices.value.filter { it.active && it.title.isNotBlank() }
+        )
+
     val effectiveSubscriberKey: StateFlow<String> =
         rawBillingProfileState
             .map { state ->
@@ -124,6 +161,52 @@ class CustomerPortalViewModel(
                 started = SharingStarted.Eagerly,
                 initialValue = null
             )
+
+    private val cachedTelemetryByKey = MutableStateFlow<CachedIspTelemetrySnapshot?>(
+        appContext?.let { ctx ->
+            val key = normalizedFallbackKey
+            if (key.isNotBlank()) CustomerSessionPrefs.loadCachedIspTelemetry(ctx, currentUserId, key) else null
+        }
+    )
+
+    private val telemetryTicker = flow {
+        emit(System.currentTimeMillis())
+        while (currentCoroutineContext().isActive) {
+            delay(10_000L)
+            emit(System.currentTimeMillis())
+        }
+    }
+
+    val ispTelemetryState: StateFlow<IspTelemetrySnapshot> =
+        combine(effectiveSubscriberKey, syncedSubscriber, telemetryTicker) { key, synced, nowMs ->
+            val activeKey = synced?.subscriberKey?.takeIf { it.isNotBlank() } ?: key
+            var currentCached = cachedTelemetryByKey.value
+            if (appContext != null && activeKey.isNotBlank() &&
+                (currentCached == null || currentCached.subscriberKey != activeKey)
+            ) {
+                currentCached = CustomerSessionPrefs.loadCachedIspTelemetry(appContext, currentUserId, activeKey)
+                cachedTelemetryByKey.value = currentCached
+            }
+            if (synced != null && activeKey.isNotBlank()) {
+                val updatedCache = IspTelemetryResolver.updateCachedSnapshot(currentCached, synced, nowMs)
+                if (updatedCache != null && updatedCache != currentCached) {
+                    cachedTelemetryByKey.value = updatedCache
+                    appContext?.let { ctx ->
+                        CustomerSessionPrefs.saveCachedIspTelemetry(ctx, currentUserId, activeKey, updatedCache)
+                    }
+                    currentCached = updatedCache
+                }
+            }
+            IspTelemetryResolver.resolve(synced = synced, cached = currentCached, nowMs = nowMs)
+        }.stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+            initialValue = IspTelemetryResolver.resolve(
+                synced = null,
+                cached = cachedTelemetryByKey.value,
+                nowMs = System.currentTimeMillis()
+            )
+        )
 
     val billingProfileState: StateFlow<CustomerUiState<BillingProfile?>> =
         combine(rawBillingProfileState, syncedSubscriber, ispPublicConfig) { rawState, synced, config ->
@@ -260,6 +343,19 @@ class CustomerPortalViewModel(
     fun refreshBillingData() {
         refreshTrigger.value += 1
         _feedback.tryEmit("Refreshing billing & tariff details...")
+    }
+
+    fun syncFcmToken(token: String, subscriberKey: String, appVersionCode: Int) {
+        val clean = token.trim()
+        if (clean.length < 20) return
+        viewModelScope.launch(Dispatchers.IO) {
+            repository.registerFcmToken(
+                userId = currentUserId,
+                subscriberKey = subscriberKey,
+                token = clean,
+                appVersionCode = appVersionCode
+            )
+        }
     }
 
     fun sendSupportChatMessage(text: String) {

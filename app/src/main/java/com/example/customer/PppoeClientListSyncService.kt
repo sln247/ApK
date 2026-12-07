@@ -533,6 +533,7 @@ class PppoeClientListSyncService(
         val capturedCount: Int = 0,
         val onlineCount: Int = 0,
         val pushedToCloud: Boolean = false,
+        val usedWebViewFallback: Boolean = false,
         val needsPanelLogin: Boolean = false,
         val needsAdminAuth: Boolean = false,
         val errorMessage: String? = null
@@ -550,6 +551,7 @@ class PppoeClientListSyncService(
             if (err is CancellationException) throw err
             emptyList()
         }
+        var usedWebView = false
         val needsTelemetryEnrichment = entries.isEmpty() ||
             entries.any { it.isConnected && (it.pingDetails.isBlank() || (it.rxRate.isBlank() && it.txRate.isBlank())) }
         if (needsTelemetryEnrichment && webViewMonitoringFetcher != null) {
@@ -560,6 +562,7 @@ class PppoeClientListSyncService(
                 emptyList()
             }
             if (webEntries.isNotEmpty()) {
+                usedWebView = true
                 entries = if (entries.isEmpty()) {
                     webEntries
                 } else {
@@ -599,6 +602,7 @@ class PppoeClientListSyncService(
         if (entries.isEmpty()) {
             return@withLock MonitoringOnlySyncResult(
                 success = false,
+                usedWebViewFallback = usedWebView,
                 errorMessage = "No monitoring entries captured from $targetUrl"
             )
         }
@@ -615,6 +619,7 @@ class PppoeClientListSyncService(
             capturedCount = entries.size,
             onlineCount = applyResult.activeMonitoringCount,
             pushedToCloud = (cloudOutcome?.uploadedSubscribers ?: 0) > 0,
+            usedWebViewFallback = usedWebView,
             needsAdminAuth = cloudOutcome?.needsAdminAuth ?: false,
             errorMessage = cloudOutcome?.errorMessage
         )

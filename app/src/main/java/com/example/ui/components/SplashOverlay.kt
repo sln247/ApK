@@ -43,13 +43,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.example.R
-import com.example.ui.theme.LightTextSecondary
+import com.example.ui.theme.CyanAccent
+import com.example.ui.theme.DeepNavy
+import com.example.ui.theme.ElectricBlue
 import com.example.ui.theme.PureWhite
-import com.example.ui.theme.RocketBlue
-import com.example.ui.theme.RocketCyan
-import com.example.ui.theme.RocketNavy
-import com.example.ui.theme.RocketNavyDeep
-import com.example.ui.theme.RocketNavyElevated
+import com.example.ui.theme.RoyalBlue
 
 @Composable
 fun SplashOverlay(
@@ -78,7 +76,7 @@ fun SplashOverlay(
                 .fillMaxSize()
                 .background(
                     Brush.verticalGradient(
-                        colors = listOf(RocketNavyDeep, RocketNavy, RocketNavyElevated)
+                        colors = listOf(DeepNavy, RoyalBlue, ElectricBlue)
                     )
                 )
                 .safeDrawingPadding()
@@ -98,7 +96,7 @@ fun SplashOverlay(
                         .clip(RoundedCornerShape(32.dp))
                         .border(
                             width = 2.dp,
-                            brush = Brush.linearGradient(listOf(RocketCyan, RocketBlue)),
+                            brush = Brush.linearGradient(listOf(CyanAccent, PureWhite.copy(alpha = 0.7f))),
                             shape = RoundedCornerShape(32.dp)
                         )
                 ) {
@@ -125,7 +123,7 @@ fun SplashOverlay(
                 Text(
                     text = stringResource(R.string.splash_tagline),
                     style = MaterialTheme.typography.bodyLarge,
-                    color = RocketCyan,
+                    color = CyanAccent,
                     textAlign = TextAlign.Center
                 )
 
@@ -136,8 +134,8 @@ fun SplashOverlay(
                         .width(180.dp)
                         .height(4.dp)
                         .clip(CircleShape),
-                    color = RocketCyan,
-                    trackColor = RocketNavyElevated,
+                    color = CyanAccent,
+                    trackColor = PureWhite.copy(alpha = 0.22f),
                     strokeCap = StrokeCap.Round
                 )
 
@@ -146,7 +144,7 @@ fun SplashOverlay(
                 Text(
                     text = stringResource(R.string.splash_connecting),
                     style = MaterialTheme.typography.labelMedium,
-                    color = LightTextSecondary,
+                    color = PureWhite.copy(alpha = 0.8f),
                     textAlign = TextAlign.Center
                 )
             }

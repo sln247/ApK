@@ -10,51 +10,59 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.unit.dp
 
 private val RocketDarkColorScheme = darkColorScheme(
-    primary = RocketBlue,
+    primary = RoyalBlue,
     onPrimary = PureWhite,
-    primaryContainer = RocketNavyElevated,
-    onPrimaryContainer = RocketBlueSoft,
-    secondary = RocketCyan,
-    onSecondary = RocketNavyDeep,
-    secondaryContainer = RocketNavySurface,
-    onSecondaryContainer = PureWhite,
-    background = RocketNavy,
+    primaryContainer = DarkSurfaceElevated,
+    onPrimaryContainer = SoftBlueTint,
+    secondary = ElectricBlue,
+    onSecondary = PureWhite,
+    secondaryContainer = DarkSurface,
+    onSecondaryContainer = CyanAccent,
+    tertiary = CyanAccent,
+    onTertiary = DeepNavy,
+    background = DarkBackground,
     onBackground = PureWhite,
-    surface = RocketNavySurface,
+    surface = DarkSurface,
     onSurface = PureWhite,
-    surfaceVariant = RocketNavyElevated,
-    onSurfaceVariant = LightTextSecondary,
+    surfaceVariant = DarkSurfaceElevated,
+    onSurfaceVariant = DarkTextSecondary,
     error = StatusError,
     onError = PureWhite,
     errorContainer = StatusErrorContainer,
     onErrorContainer = PureWhite,
-    outline = RocketNavyElevated
+    outline = DarkBorderBlue,
+    outlineVariant = DarkSurfaceElevated
 )
 
 private val RocketLightColorScheme = lightColorScheme(
-    primary = RocketBlue,
+    primary = RoyalBlue,
     onPrimary = PureWhite,
-    primaryContainer = RocketBlueSoft,
-    onPrimaryContainer = RocketNavy,
-    secondary = RocketCyan,
-    onSecondary = RocketNavyDeep,
-    secondaryContainer = RocketNavySurface,
-    onSecondaryContainer = PureWhite,
-    background = SlateBackground,
-    onBackground = SlateTextPrimary,
+    primaryContainer = SoftBlueTint,
+    onPrimaryContainer = DeepNavy,
+    secondary = ElectricBlue,
+    onSecondary = PureWhite,
+    secondaryContainer = SoftCyanTint,
+    onSecondaryContainer = DeepNavy,
+    tertiary = CyanAccent,
+    onTertiary = DeepNavy,
+    background = LightBackground,
+    onBackground = InkPrimary,
     surface = PureWhite,
-    onSurface = SlateTextPrimary,
-    surfaceVariant = SlateSurfaceVariant,
-    onSurfaceVariant = SlateTextSecondary,
+    onSurface = InkPrimary,
+    surfaceVariant = SoftBlueTint,
+    onSurfaceVariant = InkSecondary,
     error = StatusError,
     onError = PureWhite,
-    outline = SlateSurfaceVariant
+    errorContainer = StatusErrorSoft,
+    onErrorContainer = StatusError,
+    outline = CardBorderBlue,
+    outlineVariant = SoftBlueTint
 )
 
 val RocketShapes = Shapes(
-    small = RoundedCornerShape(10.dp),
-    medium = RoundedCornerShape(16.dp),
-    large = RoundedCornerShape(24.dp)
+    small = RoundedCornerShape(12.dp),
+    medium = RoundedCornerShape(18.dp),
+    large = RoundedCornerShape(26.dp)
 )
 
 @Composable

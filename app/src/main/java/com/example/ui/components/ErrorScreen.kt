@@ -32,7 +32,6 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -40,14 +39,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.ui.WebErrorState
-import com.example.ui.theme.LightTextSecondary
 import com.example.ui.theme.PureWhite
-import com.example.ui.theme.RocketBlue
-import com.example.ui.theme.RocketCyan
-import com.example.ui.theme.RocketNavy
-import com.example.ui.theme.RocketNavyDeep
-import com.example.ui.theme.RocketNavyElevated
-import com.example.ui.theme.RocketNavySurface
+import com.example.ui.theme.RoyalBlue
 import com.example.ui.theme.StatusError
 
 @Composable
@@ -60,35 +53,32 @@ fun ErrorScreen(
     Box(
         modifier = modifier
             .fillMaxSize()
-            .background(
-                Brush.verticalGradient(
-                    colors = listOf(RocketNavyDeep, RocketNavy)
-                )
-            )
+            .background(MaterialTheme.colorScheme.background)
             .verticalScroll(rememberScrollState())
             .padding(24.dp)
             .testTag("error_screen"),
         contentAlignment = Alignment.Center
     ) {
         Surface(
-            shape = RoundedCornerShape(24.dp),
-            color = RocketNavySurface,
-            tonalElevation = 6.dp,
+            shape = RoundedCornerShape(26.dp),
+            color = MaterialTheme.colorScheme.surface,
+            shadowElevation = 6.dp,
             modifier = Modifier
                 .widthIn(max = 460.dp)
                 .fillMaxWidth()
-                .border(1.dp, RocketNavyElevated, RoundedCornerShape(24.dp))
+                .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(26.dp))
         ) {
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.Center,
                 modifier = Modifier.padding(28.dp)
             ) {
+                val accentColor = if (errorState.isSslError) StatusError else RoyalBlue
                 Box(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
                         .size(76.dp)
-                        .background(RocketNavyElevated, CircleShape)
+                        .background(accentColor.copy(alpha = 0.14f), CircleShape)
                 ) {
                     Icon(
                         imageVector = if (errorState.isSslError) {
@@ -97,7 +87,7 @@ fun ErrorScreen(
                             Icons.Rounded.CloudOff
                         },
                         contentDescription = stringResource(R.string.cd_error_icon),
-                        tint = if (errorState.isSslError) StatusError else RocketCyan,
+                        tint = accentColor,
                         modifier = Modifier.size(40.dp)
                     )
                 }
@@ -113,7 +103,7 @@ fun ErrorScreen(
                         }
                     ),
                     style = MaterialTheme.typography.headlineSmall,
-                    color = PureWhite,
+                    color = MaterialTheme.colorScheme.onSurface,
                     fontWeight = FontWeight.Bold,
                     textAlign = TextAlign.Center
                 )
@@ -129,21 +119,21 @@ fun ErrorScreen(
                         }
                     ),
                     style = MaterialTheme.typography.bodyMedium,
-                    color = LightTextSecondary,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                     textAlign = TextAlign.Center
                 )
 
                 if (errorState.description.isNotBlank()) {
                     Spacer(modifier = Modifier.height(14.dp))
                     Surface(
-                        color = RocketNavyDeep,
-                        shape = RoundedCornerShape(10.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        shape = RoundedCornerShape(12.dp),
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text(
                             text = errorState.description,
                             style = MaterialTheme.typography.labelMedium,
-                            color = LightTextSecondary,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                             textAlign = TextAlign.Center,
                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
                         )
@@ -155,10 +145,10 @@ fun ErrorScreen(
                 Button(
                     onClick = onReload,
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = RocketBlue,
+                        containerColor = RoyalBlue,
                         contentColor = PureWhite
                     ),
-                    shape = RoundedCornerShape(14.dp),
+                    shape = RoundedCornerShape(16.dp),
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(52.dp)
@@ -180,8 +170,8 @@ fun ErrorScreen(
 
                 OutlinedButton(
                     onClick = onReturnHome,
-                    colors = ButtonDefaults.outlinedButtonColors(contentColor = PureWhite),
-                    shape = RoundedCornerShape(14.dp),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = RoyalBlue),
+                    shape = RoundedCornerShape(16.dp),
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(48.dp)

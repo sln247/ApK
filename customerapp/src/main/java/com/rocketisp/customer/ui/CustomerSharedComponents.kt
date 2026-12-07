@@ -42,7 +42,9 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.rocketisp.customer.data.LiveTrafficSample
+import com.rocketisp.customer.data.IspTelemetryResolver
+import com.rocketisp.customer.data.IspTelemetrySnapshot
+import com.rocketisp.customer.data.IspTelemetrySourceStatus
 import com.rocketisp.customer.data.NetworkDiagnosticReport
 import com.rocketisp.customer.model.BillingProfile
 import com.rocketisp.customer.model.ConnectionStatus
@@ -320,47 +322,34 @@ fun BillingDetailsHeroCard(
 @Composable
 fun ConnectionDiagnosticsCard(
     syncedSubscriber: SyncedSubscriber?,
-    liveTraffic: LiveTrafficSample,
+    ispTelemetry: IspTelemetrySnapshot,
     report: NetworkDiagnosticReport?,
     isRunning: Boolean,
     onRunCheck: () -> Unit,
     onReportIssue: (NetworkDiagnosticReport?) -> Unit
 ) {
     val strings = LocalAppStrings.current
-    val hasMon = syncedSubscriber?.hasMonitoringSnapshot == true
-    val isOnlineSession = syncedSubscriber?.activeOnline == true || report?.isConnected == true
-    val panelRxRate = syncedSubscriber?.rxRate?.trim().orEmpty()
-    val panelTxRate = syncedSubscriber?.txRate?.trim().orEmpty()
-    val panelRxTotal = syncedSubscriber?.rxTotal?.trim().orEmpty()
-    val panelTxTotal = syncedSubscriber?.txTotal?.trim().orEmpty()
-    val pingDetails = syncedSubscriber?.pingDetails?.trim().orEmpty()
-    val liveIp = syncedSubscriber?.liveIp?.trim().orEmpty()
-    val uptime = syncedSubscriber?.uptime?.trim().orEmpty()
-    val nasInterface = syncedSubscriber?.nasInterface?.trim().orEmpty()
+    val hasMon = ispTelemetry.hasMonitoringSnapshot
+    val isPppoeOnline = ispTelemetry.isPppoeOnline
+    val liveIp = ispTelemetry.liveIp
+    val uptime = ispTelemetry.uptime
+    val nasInterface = ispTelemetry.nasInterface
 
-    val effectiveRxRate = when {
-        panelRxRate.isNotBlank() -> panelRxRate
-        liveTraffic.rxRateLabel.isNotBlank() && isOnlineSession -> liveTraffic.rxRateLabel
-        report?.measuredRxRate?.isNotBlank() == true -> report.measuredRxRate
-        !isOnlineSession -> strings.statusOffline
-        else -> "0 Kbps"
+    val sourceBadgeLabel = when (ispTelemetry.status) {
+        IspTelemetrySourceStatus.LIVE_ISP_PANEL -> strings.dataSourceLiveIsp
+        IspTelemetrySourceStatus.STALE_DATA -> strings.dataSourceStale
+        IspTelemetrySourceStatus.DISCONNECTED -> strings.dataSourceDisconnected
+        IspTelemetrySourceStatus.UNAVAILABLE -> strings.ispTrafficUnavailable
     }
-    val effectiveTxRate = when {
-        panelTxRate.isNotBlank() -> panelTxRate
-        liveTraffic.txRateLabel.isNotBlank() && isOnlineSession -> liveTraffic.txRateLabel
-        report?.measuredTxRate?.isNotBlank() == true -> report.measuredTxRate
-        !isOnlineSession -> strings.statusOffline
-        else -> "0 Kbps"
+    val sourceBadgeColor = when (ispTelemetry.status) {
+        IspTelemetrySourceStatus.LIVE_ISP_PANEL -> StatusSuccess
+        IspTelemetrySourceStatus.STALE_DATA -> StatusWarning
+        IspTelemetrySourceStatus.DISCONNECTED,
+        IspTelemetrySourceStatus.UNAVAILABLE -> StatusError
     }
-    val effectiveTotalRx = panelRxTotal.ifBlank { liveTraffic.rxTotalLabel }
-    val effectiveTotalTx = panelTxTotal.ifBlank { liveTraffic.txTotalLabel }
-    val effectivePanelPing = when {
-        pingDetails.isNotBlank() -> pingDetails
-        report?.pingSummary?.isNotBlank() == true -> report.pingSummary
-        report?.portalLatencyMs != null -> "${report.portalLatencyMs} ms"
-        isOnlineSession -> strings.testingNetwork
-        else -> strings.statusOffline
-    }
+    val timestampText = IspTelemetryResolver.formatTimestampLabel(
+        ispTelemetry.lastValidRateTimestampMs.takeIf { it > 0L } ?: ispTelemetry.measurementTimestampMs
+    )
 
     RocketSurfaceCard(
         cornerRadius = 22.dp,
@@ -432,8 +421,8 @@ fun ConnectionDiagnosticsCard(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     StatusPillBadge(
-                        label = if (syncedSubscriber.activeOnline) strings.statusOnline else strings.statusOffline,
-                        accentColor = if (syncedSubscriber.activeOnline) StatusSuccess else StatusError
+                        label = if (isPppoeOnline) strings.statusOnline else strings.statusOffline,
+                        accentColor = if (isPppoeOnline) StatusSuccess else StatusError
                     )
                     val metaParts = buildList {
                         if (liveIp.isNotBlank()) add("IP: $liveIp")
@@ -471,7 +460,10 @@ fun ConnectionDiagnosticsCard(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.weight(1f)
+                        ) {
                             Icon(
                                 imageVector = Icons.Rounded.Speed,
                                 contentDescription = null,
@@ -483,51 +475,94 @@ fun ConnectionDiagnosticsCard(
                                 text = strings.liveTrafficTitle,
                                 style = MaterialTheme.typography.labelLarge,
                                 color = DeepNavy,
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
-                        if (effectiveTotalRx.isNotBlank() || effectiveTotalTx.isNotBlank()) {
-                            Text(
-                                text = "↓${effectiveTotalRx.ifBlank { "-" }} • ↑${effectiveTotalTx.ifBlank { "-" }}",
-                                fontFamily = JetBrainsMonoFontFamily,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = InkSecondary,
+                                fontWeight = FontWeight.Bold,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
+                        StatusPillBadge(label = sourceBadgeLabel, accentColor = sourceBadgeColor)
                     }
 
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = strings.downloadLabel,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = InkSecondary
-                            )
-                            Text(
-                                text = effectiveRxRate,
-                                fontFamily = JetBrainsMonoFontFamily,
-                                style = MaterialTheme.typography.titleMedium,
-                                color = StatusSuccess,
-                                fontWeight = FontWeight.Bold
-                            )
+                    if (!ispTelemetry.hasAnyTrafficData && ispTelemetry.status == IspTelemetrySourceStatus.UNAVAILABLE) {
+                        Text(
+                            text = strings.ispTrafficUnavailable,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = StatusError,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.testTag("diagnostics_isp_traffic_unavailable_text")
+                        )
+                    } else {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = strings.downloadLabel,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = InkSecondary
+                                )
+                                Text(
+                                    text = ispTelemetry.liveRxRate.ifBlank { strings.unavailableLabel },
+                                    fontFamily = JetBrainsMonoFontFamily,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = if (ispTelemetry.liveRxRate.isNotBlank()) StatusSuccess else InkSecondary,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = strings.uploadLabel,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = InkSecondary
+                                )
+                                Text(
+                                    text = ispTelemetry.liveTxRate.ifBlank { strings.unavailableLabel },
+                                    fontFamily = JetBrainsMonoFontFamily,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = if (ispTelemetry.liveTxRate.isNotBlank()) RoyalBlue else InkSecondary,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
                         }
-                        Column(modifier = Modifier.weight(1f)) {
+
+                        if (ispTelemetry.totalRxData.isNotBlank() || ispTelemetry.totalTxData.isNotBlank() ||
+                            ispTelemetry.peakRxRate.isNotBlank() || ispTelemetry.peakTxRate.isNotBlank()
+                        ) {
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(
+                                    text = "${strings.sessionDataLabel}: ↓${ispTelemetry.totalRxData.ifBlank { "-" }} / ↑${ispTelemetry.totalTxData.ifBlank { "-" }}",
+                                    fontFamily = JetBrainsMonoFontFamily,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = InkSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Text(
+                                    text = "Peak: ↓${ispTelemetry.peakRxRate.ifBlank { "-" }} / ↑${ispTelemetry.peakTxRate.ifBlank { "-" }}",
+                                    fontFamily = JetBrainsMonoFontFamily,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = RoyalBlue,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+
+                        if (timestampText.isNotBlank()) {
                             Text(
-                                text = strings.uploadLabel,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = InkSecondary
-                            )
-                            Text(
-                                text = effectiveTxRate,
+                                text = "${strings.lastUpdatedLabel}: $timestampText",
                                 fontFamily = JetBrainsMonoFontFamily,
-                                style = MaterialTheme.typography.titleMedium,
-                                color = RoyalBlue,
-                                fontWeight = FontWeight.Bold
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (ispTelemetry.status == IspTelemetrySourceStatus.STALE_DATA || ispTelemetry.isRatesStale) {
+                                    StatusWarning
+                                } else {
+                                    InkSecondary
+                                }
                             )
                         }
                     }
@@ -548,22 +583,24 @@ fun ConnectionDiagnosticsCard(
                 ) {
                     Column(modifier = Modifier.padding(12.dp)) {
                         Text(
-                            text = strings.panelPingTitle,
+                            text = strings.ispPingTitle,
                             style = MaterialTheme.typography.labelSmall,
                             color = InkSecondary
                         )
                         Spacer(modifier = Modifier.height(4.dp))
                         Text(
-                            text = effectivePanelPing,
+                            text = ispTelemetry.ispPing.ifBlank { strings.unavailableLabel },
                             fontFamily = JetBrainsMonoFontFamily,
                             style = MaterialTheme.typography.labelLarge,
-                            color = if (isOnlineSession) StatusSuccess else StatusError,
+                            color = if (ispTelemetry.ispPing.isNotBlank() && isPppoeOnline) StatusSuccess else StatusWarning,
                             fontWeight = FontWeight.Bold,
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis
                         )
                         Text(
-                            text = liveIp.ifBlank { report?.transportLabel ?: "ISP Panel" },
+                            text = liveIp.ifBlank {
+                                if (ispTelemetry.status == IspTelemetrySourceStatus.STALE_DATA) strings.dataSourceStale else "ISP Panel"
+                            },
                             style = MaterialTheme.typography.labelSmall,
                             color = InkSecondary,
                             maxLines = 1,
@@ -576,11 +613,13 @@ fun ConnectionDiagnosticsCard(
                     color = LightBackground,
                     shape = RoundedCornerShape(14.dp),
                     border = BorderStroke(1.dp, CardBorderBlue),
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("network_diagnostic_device_ping_card")
                 ) {
                     Column(modifier = Modifier.padding(12.dp)) {
                         Text(
-                            text = strings.serverPingTitle,
+                            text = strings.devicePingTitle,
                             style = MaterialTheme.typography.labelSmall,
                             color = InkSecondary
                         )
@@ -596,12 +635,11 @@ fun ConnectionDiagnosticsCard(
                         )
                         Text(
                             text = report?.let {
-                                val lossInfo = "${it.packetLossPct}% loss"
-                                "${it.transportLabel} • $lossInfo"
-                            } ?: strings.testingNetwork,
+                                "${it.transportLabel} • ${it.packetLossPct}% loss"
+                            } ?: strings.devicePingSubtitle,
                             style = MaterialTheme.typography.labelSmall,
                             color = InkSecondary,
-                            maxLines = 1,
+                            maxLines = 2,
                             overflow = TextOverflow.Ellipsis
                         )
                     }

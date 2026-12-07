@@ -32,7 +32,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
@@ -41,14 +40,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.example.R
-import com.example.ui.theme.LightTextSecondary
 import com.example.ui.theme.PureWhite
-import com.example.ui.theme.RocketBlue
-import com.example.ui.theme.RocketCyan
-import com.example.ui.theme.RocketNavy
-import com.example.ui.theme.RocketNavyDeep
-import com.example.ui.theme.RocketNavyElevated
-import com.example.ui.theme.RocketNavySurface
+import com.example.ui.theme.RoyalBlue
 import com.example.ui.theme.StatusWarning
 
 @Composable
@@ -59,11 +52,7 @@ fun OfflineScreen(
     Box(
         modifier = modifier
             .fillMaxSize()
-            .background(
-                Brush.verticalGradient(
-                    colors = listOf(RocketNavyDeep, RocketNavy)
-                )
-            )
+            .background(MaterialTheme.colorScheme.background)
             .verticalScroll(rememberScrollState())
             .padding(24.dp)
             .testTag("offline_screen"),
@@ -75,12 +64,12 @@ fun OfflineScreen(
             modifier = Modifier.widthIn(max = 460.dp)
         ) {
             Surface(
-                shape = RoundedCornerShape(24.dp),
-                color = RocketNavySurface,
-                tonalElevation = 6.dp,
+                shape = RoundedCornerShape(26.dp),
+                color = MaterialTheme.colorScheme.surface,
+                shadowElevation = 6.dp,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .border(1.dp, RocketNavyElevated, RoundedCornerShape(24.dp))
+                    .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(26.dp))
             ) {
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
@@ -93,14 +82,15 @@ fun OfflineScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(190.dp)
-                            .clip(RoundedCornerShape(16.dp))
+                            .clip(RoundedCornerShape(18.dp))
                     )
 
                     Spacer(modifier = Modifier.height(20.dp))
 
                     Surface(
-                        color = RocketNavyElevated,
-                        shape = CircleShape
+                        color = StatusWarning.copy(alpha = 0.14f),
+                        shape = CircleShape,
+                        modifier = Modifier.border(1.dp, StatusWarning.copy(alpha = 0.45f), CircleShape)
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
@@ -116,7 +106,7 @@ fun OfflineScreen(
                             Text(
                                 text = stringResource(R.string.offline_waiting),
                                 style = MaterialTheme.typography.labelMedium,
-                                color = RocketCyan
+                                color = MaterialTheme.colorScheme.onSurface
                             )
                         }
                     }
@@ -126,7 +116,7 @@ fun OfflineScreen(
                     Text(
                         text = stringResource(R.string.offline_title),
                         style = MaterialTheme.typography.headlineSmall,
-                        color = PureWhite,
+                        color = MaterialTheme.colorScheme.onSurface,
                         fontWeight = FontWeight.Bold,
                         textAlign = TextAlign.Center
                     )
@@ -136,7 +126,7 @@ fun OfflineScreen(
                     Text(
                         text = stringResource(R.string.offline_description),
                         style = MaterialTheme.typography.bodyMedium,
-                        color = LightTextSecondary,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                         textAlign = TextAlign.Center
                     )
 
@@ -145,10 +135,10 @@ fun OfflineScreen(
                     Button(
                         onClick = onRetry,
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = RocketBlue,
+                            containerColor = RoyalBlue,
                             contentColor = PureWhite
                         ),
-                        shape = RoundedCornerShape(14.dp),
+                        shape = RoundedCornerShape(16.dp),
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(52.dp)

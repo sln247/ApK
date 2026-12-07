@@ -51,6 +51,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
@@ -63,15 +64,12 @@ import androidx.compose.ui.window.DialogProperties
 import com.example.customer.ScreenShareSession
 import com.example.customer.SupportChatMessage
 import com.example.ui.components.ProvideSafeTextToolbar
+import com.example.ui.theme.CyanAccent
+import com.example.ui.theme.DeepNavy
+import com.example.ui.theme.ElectricBlue
 import com.example.ui.theme.JetBrainsMonoFontFamily
-import com.example.ui.theme.LightTextSecondary
 import com.example.ui.theme.PureWhite
-import com.example.ui.theme.RocketBlue
-import com.example.ui.theme.RocketCyan
-import com.example.ui.theme.RocketNavy
-import com.example.ui.theme.RocketNavyDeep
-import com.example.ui.theme.RocketNavyElevated
-import com.example.ui.theme.RocketNavySurface
+import com.example.ui.theme.RoyalBlue
 import com.example.ui.theme.StatusError
 import com.example.ui.theme.StatusSuccess
 import com.example.ui.theme.StatusWarning
@@ -103,12 +101,13 @@ fun AdminSupportChatDialog(
     ) {
         ProvideSafeTextToolbar {
             Surface(
-                color = RocketNavy,
-                shape = RoundedCornerShape(22.dp),
+                color = MaterialTheme.colorScheme.background,
+                shape = RoundedCornerShape(24.dp),
+                shadowElevation = 10.dp,
                 modifier = Modifier
                     .fillMaxWidth(0.95f)
                     .fillMaxHeight(0.84f)
-                    .border(1.dp, RocketCyan.copy(alpha = 0.5f), RoundedCornerShape(22.dp))
+                    .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(24.dp))
                     .testTag("admin_support_chat_dialog")
             ) {
                 Column(modifier = Modifier.fillMaxSize()) {
@@ -117,12 +116,14 @@ fun AdminSupportChatDialog(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .background(RocketNavyDeep)
+                            .background(
+                                Brush.horizontalGradient(listOf(DeepNavy, RoyalBlue, ElectricBlue))
+                            )
                             .padding(horizontal = 16.dp, vertical = 12.dp)
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
                             Surface(
-                                color = RocketCyan.copy(alpha = 0.16f),
+                                color = PureWhite.copy(alpha = 0.16f),
                                 shape = CircleShape,
                                 modifier = Modifier.size(38.dp)
                             ) {
@@ -130,7 +131,7 @@ fun AdminSupportChatDialog(
                                     Icon(
                                         imageVector = Icons.Rounded.SupportAgent,
                                         contentDescription = null,
-                                        tint = RocketCyan,
+                                        tint = CyanAccent,
                                         modifier = Modifier.size(20.dp)
                                     )
                                 }
@@ -149,7 +150,7 @@ fun AdminSupportChatDialog(
                                     text = "Live Chat • ID/IP: $subscriberId",
                                     fontFamily = JetBrainsMonoFontFamily,
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = RocketCyan,
+                                    color = CyanAccent,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
@@ -169,8 +170,6 @@ fun AdminSupportChatDialog(
                         }
                     }
 
-                    HorizontalDivider(color = RocketNavyElevated)
-
                     if (messages.isEmpty()) {
                         Box(
                             contentAlignment = Alignment.Center,
@@ -182,7 +181,7 @@ fun AdminSupportChatDialog(
                             Text(
                                 text = "No chat messages yet with $subscriberId.\nSend a message below to reply directly to Rocket Care.",
                                 style = MaterialTheme.typography.bodyMedium,
-                                color = LightTextSecondary,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 textAlign = TextAlign.Center
                             )
                         }
@@ -197,50 +196,47 @@ fun AdminSupportChatDialog(
                         ) {
                             items(messages, key = { it.id.ifBlank { "${it.senderUid}_${it.text.hashCode()}_${it.createdAt?.seconds ?: 0L}" } }) { msg ->
                                 val isAdminMsg = msg.senderRole.equals("ADMIN", ignoreCase = true)
+                                val bubbleShape = RoundedCornerShape(
+                                    topStart = 18.dp,
+                                    topEnd = 18.dp,
+                                    bottomStart = if (isAdminMsg) 18.dp else 4.dp,
+                                    bottomEnd = if (isAdminMsg) 4.dp else 18.dp
+                                )
                                 Row(
                                     horizontalArrangement = if (isAdminMsg) Arrangement.End else Arrangement.Start,
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
                                     Surface(
-                                        color = if (isAdminMsg) RocketBlue else RocketNavySurface,
-                                        shape = RoundedCornerShape(
-                                            topStart = 16.dp,
-                                            topEnd = 16.dp,
-                                            bottomStart = if (isAdminMsg) 16.dp else 4.dp,
-                                            bottomEnd = if (isAdminMsg) 4.dp else 16.dp
-                                        ),
+                                        color = if (isAdminMsg) RoyalBlue else MaterialTheme.colorScheme.surface,
+                                        shape = bubbleShape,
+                                        shadowElevation = 1.dp,
                                         modifier = Modifier
                                             .fillMaxWidth(0.84f)
                                             .border(
                                                 1.dp,
-                                                if (isAdminMsg) RocketCyan.copy(alpha = 0.4f) else RocketNavyElevated,
-                                                RoundedCornerShape(
-                                                    topStart = 16.dp,
-                                                    topEnd = 16.dp,
-                                                    bottomStart = if (isAdminMsg) 16.dp else 4.dp,
-                                                    bottomEnd = if (isAdminMsg) 4.dp else 16.dp
-                                                )
+                                                if (isAdminMsg) RoyalBlue else MaterialTheme.colorScheme.outline,
+                                                bubbleShape
                                             )
                                     ) {
                                         Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp)) {
                                             Text(
                                                 text = if (isAdminMsg) "You (ISP Admin)" else msg.senderName.ifBlank { subscriberId },
                                                 style = MaterialTheme.typography.labelSmall,
-                                                color = if (isAdminMsg) RocketCyan else StatusSuccess,
+                                                color = if (isAdminMsg) CyanAccent else StatusSuccess,
                                                 fontWeight = FontWeight.Bold
                                             )
                                             Spacer(modifier = Modifier.height(2.dp))
                                             Text(
                                                 text = msg.text,
                                                 style = MaterialTheme.typography.bodyMedium,
-                                                color = PureWhite
+                                                color = if (isAdminMsg) PureWhite else MaterialTheme.colorScheme.onSurface
                                             )
                                             msg.createdAt?.toDate()?.let { date ->
                                                 Spacer(modifier = Modifier.height(3.dp))
                                                 Text(
                                                     text = timeFormat.format(date),
                                                     style = MaterialTheme.typography.labelSmall,
-                                                    color = LightTextSecondary
+                                                    color = if (isAdminMsg) PureWhite.copy(alpha = 0.78f) else MaterialTheme.colorScheme.onSurfaceVariant
                                                 )
                                             }
                                         }
@@ -250,29 +246,34 @@ fun AdminSupportChatDialog(
                         }
                     }
 
-                    HorizontalDivider(color = RocketNavyElevated)
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outline)
 
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .background(RocketNavyDeep)
+                            .background(MaterialTheme.colorScheme.surface)
                             .padding(horizontal = 12.dp, vertical = 10.dp)
                     ) {
                         OutlinedTextField(
                             value = draft,
                             onValueChange = { if (it.length <= 1000) draft = it },
-                            placeholder = { Text("Reply to customer...", color = LightTextSecondary) },
+                            placeholder = {
+                                Text(
+                                    "Reply to customer...",
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            },
                             maxLines = 3,
                             colors = OutlinedTextFieldDefaults.colors(
-                                focusedContainerColor = RocketNavySurface,
-                                unfocusedContainerColor = RocketNavySurface,
-                                focusedBorderColor = RocketCyan,
-                                unfocusedBorderColor = RocketNavyElevated,
-                                focusedTextColor = PureWhite,
-                                unfocusedTextColor = PureWhite,
-                                cursorColor = RocketCyan
+                                focusedContainerColor = MaterialTheme.colorScheme.background,
+                                unfocusedContainerColor = MaterialTheme.colorScheme.background,
+                                focusedBorderColor = RoyalBlue,
+                                unfocusedBorderColor = MaterialTheme.colorScheme.outline,
+                                focusedTextColor = MaterialTheme.colorScheme.onSurface,
+                                unfocusedTextColor = MaterialTheme.colorScheme.onSurface,
+                                cursorColor = RoyalBlue
                             ),
                             shape = RoundedCornerShape(14.dp),
                             modifier = Modifier
@@ -288,7 +289,8 @@ fun AdminSupportChatDialog(
                                 }
                             },
                             enabled = !isSending && draft.isNotBlank(),
-                            colors = ButtonDefaults.buttonColors(containerColor = RocketBlue, contentColor = PureWhite),
+                            colors = ButtonDefaults.buttonColors(containerColor = RoyalBlue, contentColor = PureWhite),
+                            shape = RoundedCornerShape(14.dp),
                             modifier = Modifier
                                 .height(52.dp)
                                 .testTag("admin_chat_send_button")
@@ -343,12 +345,13 @@ fun RemoteScreenViewerDialog(
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
         Surface(
-            color = RocketNavy,
-            shape = RoundedCornerShape(22.dp),
+            color = MaterialTheme.colorScheme.background,
+            shape = RoundedCornerShape(24.dp),
+            shadowElevation = 10.dp,
             modifier = Modifier
                 .fillMaxWidth(0.95f)
                 .fillMaxHeight(0.88f)
-                .border(1.dp, statusColor.copy(alpha = 0.55f), RoundedCornerShape(22.dp))
+                .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(24.dp))
                 .testTag("admin_remote_screen_dialog")
         ) {
             Column(modifier = Modifier.fillMaxSize()) {
@@ -357,14 +360,16 @@ fun RemoteScreenViewerDialog(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .background(RocketNavyDeep)
+                        .background(
+                            Brush.horizontalGradient(listOf(DeepNavy, RoyalBlue, ElectricBlue))
+                        )
                         .padding(horizontal = 16.dp, vertical = 12.dp)
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
                         Icon(
                             imageVector = if (status == "SHARING") Icons.Rounded.CastConnected else Icons.Rounded.ScreenShare,
                             contentDescription = null,
-                            tint = statusColor,
+                            tint = if (status == "SHARING") StatusSuccess else CyanAccent,
                             modifier = Modifier.size(22.dp)
                         )
                         Spacer(modifier = Modifier.width(10.dp))
@@ -381,7 +386,7 @@ fun RemoteScreenViewerDialog(
                                 text = "Remote Screen • ${session?.subscriberId?.ifBlank { fallbackSubId } ?: fallbackSubId}",
                                 fontFamily = JetBrainsMonoFontFamily,
                                 style = MaterialTheme.typography.labelSmall,
-                                color = RocketCyan,
+                                color = CyanAccent,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
@@ -389,14 +394,14 @@ fun RemoteScreenViewerDialog(
                     }
 
                     Surface(
-                        color = statusColor.copy(alpha = 0.16f),
+                        color = statusColor.copy(alpha = 0.22f),
                         shape = CircleShape,
-                        modifier = Modifier.border(1.dp, statusColor.copy(alpha = 0.6f), CircleShape)
+                        modifier = Modifier.border(1.dp, statusColor.copy(alpha = 0.7f), CircleShape)
                     ) {
                         Text(
                             text = status,
                             style = MaterialTheme.typography.labelSmall,
-                            color = statusColor,
+                            color = PureWhite,
                             fontWeight = FontWeight.Bold,
                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
                         )
@@ -416,14 +421,12 @@ fun RemoteScreenViewerDialog(
                     }
                 }
 
-                HorizontalDivider(color = RocketNavyElevated)
-
                 Box(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth()
-                        .background(RocketNavyDeep)
+                        .background(DeepNavy)
                         .padding(12.dp)
                 ) {
                     if (decodedBitmap != null) {
@@ -440,7 +443,7 @@ fun RemoteScreenViewerDialog(
                                 .fillMaxHeight()
                                 .aspectRatio(ratio.coerceIn(0.35f, 1.8f))
                                 .clip(RoundedCornerShape(14.dp))
-                                .border(1.dp, RocketNavyElevated, RoundedCornerShape(14.dp))
+                                .border(1.dp, CyanAccent.copy(alpha = 0.35f), RoundedCornerShape(14.dp))
                         )
                     } else {
                         Column(
@@ -449,7 +452,7 @@ fun RemoteScreenViewerDialog(
                             modifier = Modifier.padding(24.dp)
                         ) {
                             if (status == "REQUESTED" || status == "SHARING") {
-                                CircularProgressIndicator(color = RocketCyan)
+                                CircularProgressIndicator(color = CyanAccent)
                             }
                             Text(
                                 text = when (status) {
@@ -458,20 +461,20 @@ fun RemoteScreenViewerDialog(
                                     else -> "Remote screen sharing is inactive."
                                 },
                                 style = MaterialTheme.typography.bodyMedium,
-                                color = LightTextSecondary,
+                                color = PureWhite.copy(alpha = 0.85f),
                                 textAlign = TextAlign.Center
                             )
                         }
                     }
                 }
 
-                HorizontalDivider(color = RocketNavyElevated)
+                HorizontalDivider(color = MaterialTheme.colorScheme.outline)
 
                 Column(
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .background(RocketNavySurface)
+                        .background(MaterialTheme.colorScheme.surface)
                         .padding(14.dp)
                 ) {
                     if (session != null) {
@@ -482,7 +485,7 @@ fun RemoteScreenViewerDialog(
                             Text(
                                 text = session.deviceInfo.ifBlank { "Rocket Care Device" },
                                 style = MaterialTheme.typography.labelSmall,
-                                color = LightTextSecondary,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f)
@@ -491,7 +494,7 @@ fun RemoteScreenViewerDialog(
                                 text = "Frame #${session.frameSeq} (${session.frameWidth}x${session.frameHeight})",
                                 fontFamily = JetBrainsMonoFontFamily,
                                 style = MaterialTheme.typography.labelSmall,
-                                color = RocketCyan
+                                color = MaterialTheme.colorScheme.primary
                             )
                         }
                     }
@@ -502,7 +505,8 @@ fun RemoteScreenViewerDialog(
                         if (status == "ENDED") {
                             Button(
                                 onClick = onRequestShare,
-                                colors = ButtonDefaults.buttonColors(containerColor = RocketBlue, contentColor = PureWhite),
+                                colors = ButtonDefaults.buttonColors(containerColor = RoyalBlue, contentColor = PureWhite),
+                                shape = RoundedCornerShape(14.dp),
                                 modifier = Modifier
                                     .weight(1f)
                                     .height(48.dp)
@@ -515,7 +519,8 @@ fun RemoteScreenViewerDialog(
                         } else {
                             OutlinedButton(
                                 onClick = onRequestShare,
-                                colors = ButtonDefaults.outlinedButtonColors(contentColor = RocketCyan),
+                                colors = ButtonDefaults.outlinedButtonColors(contentColor = RoyalBlue),
+                                shape = RoundedCornerShape(14.dp),
                                 modifier = Modifier
                                     .weight(1f)
                                     .height(48.dp)
@@ -525,6 +530,7 @@ fun RemoteScreenViewerDialog(
                             Button(
                                 onClick = onEndShare,
                                 colors = ButtonDefaults.buttonColors(containerColor = StatusError, contentColor = PureWhite),
+                                shape = RoundedCornerShape(14.dp),
                                 modifier = Modifier
                                     .weight(1f)
                                     .height(48.dp)

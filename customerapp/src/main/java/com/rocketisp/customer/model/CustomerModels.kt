@@ -229,6 +229,10 @@ data class SyncedSubscriber(
     val txTotal: String = "",
     val nasInterface: String = "",
     val pingDetails: String = "",
+    val peakRxRate: String = "",
+    val peakTxRate: String = "",
+    val monitoringUpdatedAtMs: Long = 0L,
+    val trafficSamplesCsv: String = "",
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 )
@@ -279,3 +283,32 @@ data class ScreenShareSession(
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 )
+
+@Keep
+@IgnoreExtraProperties
+data class IspNotice(
+    @DocumentId
+    val id: String = "",
+    val title: String = "",
+    val description: String = "",
+    val publishedDateLabel: String = "",
+    val publishedAtMs: Long = 0L,
+    val updatedAtMs: Long = 0L,
+    val active: Boolean = true,
+    val pushSequence: Long = 0L,
+    val createdByUid: String = "",
+    val updatedByUid: String = "",
+    @ServerTimestamp
+    val createdAt: Timestamp? = null,
+    @ServerTimestamp
+    val updatedAt: Timestamp? = null
+) {
+    fun effectiveDateLabel(): String {
+        val trimmed = publishedDateLabel.trim()
+        if (trimmed.isNotBlank()) return trimmed
+        val ts = publishedAtMs.takeIf { it > 0L } ?: updatedAtMs.takeIf { it > 0L } ?: return ""
+        return java.text.SimpleDateFormat("dd MMM yyyy", java.util.Locale.US)
+            .format(java.util.Date(ts))
+    }
+}
+

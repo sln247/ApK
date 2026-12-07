@@ -28,10 +28,11 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.AccountBalanceWallet
 import androidx.compose.material.icons.rounded.Dashboard
+import androidx.compose.material.icons.rounded.Explore
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarDefaults
 import androidx.compose.material3.NavigationBarItem
@@ -46,7 +47,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -76,6 +76,8 @@ import com.example.admin.PanelRefreshOutcome
 import com.example.admin.ui.AdminSyncDialog
 import com.example.admin.ui.AdminSyncTab
 import com.example.admin.ui.PppoeDashboardScreen
+import com.example.browser.BrowserWebViewHolder
+import com.example.browser.IspBrowserScreen
 import com.example.customer.AdminSyncRepository
 import com.example.customer.AutoSyncSnapshot
 import com.example.customer.CustomerAuthHelper
@@ -86,8 +88,6 @@ import com.example.customer.MonitoringBackgroundSyncService
 import com.example.customer.PppoeClientListSyncService
 import com.example.customer.PppoeEndpointSyncResult
 import com.example.customer.authStateFlow
-import com.example.customer.ui.CustomerAuthScreen
-import com.example.customer.ui.CustomerPortalScreen
 import com.example.network.AndroidConnectivityObserver
 import com.example.ui.CloudPanelSyncStatus
 import com.example.ui.MainUiState
@@ -102,13 +102,8 @@ import com.example.ui.components.PopupWebViewDialog
 import com.example.ui.components.ProvideSafeTextToolbar
 import com.example.ui.components.SplashOverlay
 import com.example.ui.components.TopStatusBar
-import com.example.ui.theme.LightTextSecondary
-import com.example.ui.theme.PureWhite
-import com.example.ui.theme.RocketBlue
-import com.example.ui.theme.RocketCyan
 import com.example.ui.theme.RocketIspTheme
-import com.example.ui.theme.RocketNavy
-import com.example.ui.theme.RocketNavyDeep
+import com.example.ui.theme.RoyalBlue
 import com.example.updater.AppReleaseInfo
 import com.example.updater.AppUpdateConstants
 import com.example.updater.GitHubReleaseUpdater
@@ -126,6 +121,7 @@ import com.google.firebase.auth.auth
 class MainActivity : ComponentActivity() {
 
     private val webViewHolder = WebViewHolder(initialUrl = UrlPolicy.BASE_URL)
+    private val browserWebViewHolder = BrowserWebViewHolder()
     private var pendingFilePathCallback: ValueCallback<Array<Uri>>? = null
     private var downloadReceiver: BroadcastReceiver? = null
 
@@ -191,6 +187,7 @@ class MainActivity : ComponentActivity() {
                     RocketIspApp(
                         viewModel = viewModel,
                         webViewHolder = webViewHolder,
+                        browserWebViewHolder = browserWebViewHolder,
                         onLaunchFileChooser = { callback, params ->
                             launchFilePicker(callback, params)
                         },
@@ -259,6 +256,7 @@ class MainActivity : ComponentActivity() {
         pendingFilePathCallback = null
         if (isFinishing) {
             webViewHolder.destroy()
+            browserWebViewHolder.destroy()
         }
         super.onDestroy()
     }
@@ -267,13 +265,14 @@ class MainActivity : ComponentActivity() {
 enum class PortalTab {
     CLOUD_PANEL,
     PPPOE_DASHBOARD,
-    CUSTOMER_PORTAL
+    BROWSER
 }
 
 @Composable
 private fun RocketIspApp(
     viewModel: MainViewModel,
     webViewHolder: WebViewHolder,
+    browserWebViewHolder: BrowserWebViewHolder,
     onLaunchFileChooser: (ValueCallback<Array<Uri>>, WebChromeClient.FileChooserParams?) -> Boolean,
     onOpenDownloadedFile: (uriString: String, mimeType: String) -> Unit,
     onExitApp: () -> Unit
@@ -375,8 +374,14 @@ private fun RocketIspApp(
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
-                Lifecycle.Event.ON_RESUME -> webViewHolder.onResume()
-                Lifecycle.Event.ON_PAUSE -> webViewHolder.onPause()
+                Lifecycle.Event.ON_RESUME -> {
+                    webViewHolder.onResume()
+                    browserWebViewHolder.onResume()
+                }
+                Lifecycle.Event.ON_PAUSE -> {
+                    webViewHolder.onPause()
+                    browserWebViewHolder.onPause()
+                }
                 else -> Unit
             }
         }
@@ -419,7 +424,14 @@ private fun RocketIspApp(
             uiState.popupWebView != null -> viewModel.closePopupWebView()
             uiState.jsDialog != null -> viewModel.dismissJsDialog(confirmed = false)
             uiState.showExitDialog -> viewModel.dismissExitConfirmation()
-            activePortal == PortalTab.PPPOE_DASHBOARD || activePortal == PortalTab.CUSTOMER_PORTAL -> {
+            activePortal == PortalTab.BROWSER -> {
+                if (browserWebViewHolder.canGoBack()) {
+                    browserWebViewHolder.goBack()
+                } else {
+                    activePortal = PortalTab.CLOUD_PANEL
+                }
+            }
+            activePortal == PortalTab.PPPOE_DASHBOARD -> {
                 activePortal = PortalTab.CLOUD_PANEL
             }
             uiState.isOnline && uiState.errorState == null && webViewHolder.canGoBack() -> {
@@ -429,21 +441,22 @@ private fun RocketIspApp(
         }
     }
 
+    val colorScheme = MaterialTheme.colorScheme
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(RocketNavy)
+            .background(colorScheme.background)
     ) {
         Scaffold(
-            containerColor = RocketNavy,
+            containerColor = colorScheme.background,
             contentWindowInsets = WindowInsets(0, 0, 0, 0),
             snackbarHost = {
                 SnackbarHost(hostState = snackbarHostState)
             },
             bottomBar = {
                 NavigationBar(
-                    containerColor = RocketNavyDeep,
-                    contentColor = PureWhite,
+                    containerColor = colorScheme.surface,
+                    contentColor = colorScheme.onSurface,
                     windowInsets = NavigationBarDefaults.windowInsets
                 ) {
                     NavigationBarItem(
@@ -464,11 +477,11 @@ private fun RocketIspApp(
                             )
                         },
                         colors = NavigationBarItemDefaults.colors(
-                            selectedIconColor = RocketCyan,
-                            selectedTextColor = PureWhite,
-                            indicatorColor = RocketBlue.copy(alpha = 0.28f),
-                            unselectedIconColor = LightTextSecondary,
-                            unselectedTextColor = LightTextSecondary
+                            selectedIconColor = colorScheme.primary,
+                            selectedTextColor = colorScheme.primary,
+                            indicatorColor = colorScheme.primaryContainer,
+                            unselectedIconColor = colorScheme.onSurfaceVariant,
+                            unselectedTextColor = colorScheme.onSurfaceVariant
                         ),
                         modifier = Modifier.testTag("nav_cloud_panel")
                     )
@@ -490,39 +503,39 @@ private fun RocketIspApp(
                             )
                         },
                         colors = NavigationBarItemDefaults.colors(
-                            selectedIconColor = RocketCyan,
-                            selectedTextColor = PureWhite,
-                            indicatorColor = RocketBlue.copy(alpha = 0.28f),
-                            unselectedIconColor = LightTextSecondary,
-                            unselectedTextColor = LightTextSecondary
+                            selectedIconColor = colorScheme.primary,
+                            selectedTextColor = colorScheme.primary,
+                            indicatorColor = colorScheme.primaryContainer,
+                            unselectedIconColor = colorScheme.onSurfaceVariant,
+                            unselectedTextColor = colorScheme.onSurfaceVariant
                         ),
                         modifier = Modifier.testTag("nav_pppoe_dashboard")
                     )
                     NavigationBarItem(
-                        selected = activePortal == PortalTab.CUSTOMER_PORTAL,
-                        onClick = { activePortal = PortalTab.CUSTOMER_PORTAL },
+                        selected = activePortal == PortalTab.BROWSER,
+                        onClick = { activePortal = PortalTab.BROWSER },
                         icon = {
                             Icon(
-                                imageVector = Icons.Rounded.AccountBalanceWallet,
-                                contentDescription = stringResource(R.string.nav_customer_portal)
+                                imageVector = Icons.Rounded.Explore,
+                                contentDescription = stringResource(R.string.nav_browser)
                             )
                         },
                         label = {
                             Text(
-                                text = stringResource(R.string.nav_customer_portal),
+                                text = stringResource(R.string.nav_browser),
                                 maxLines = 1,
                                 softWrap = false,
                                 overflow = TextOverflow.Ellipsis
                             )
                         },
                         colors = NavigationBarItemDefaults.colors(
-                            selectedIconColor = RocketCyan,
-                            selectedTextColor = PureWhite,
-                            indicatorColor = RocketBlue.copy(alpha = 0.28f),
-                            unselectedIconColor = LightTextSecondary,
-                            unselectedTextColor = LightTextSecondary
+                            selectedIconColor = colorScheme.primary,
+                            selectedTextColor = colorScheme.primary,
+                            indicatorColor = colorScheme.primaryContainer,
+                            unselectedIconColor = colorScheme.onSurfaceVariant,
+                            unselectedTextColor = colorScheme.onSurfaceVariant
                         ),
-                        modifier = Modifier.testTag("nav_customer_portal")
+                        modifier = Modifier.testTag("nav_browser")
                     )
                 }
             }
@@ -625,7 +638,7 @@ private fun RocketIspApp(
                             Box(
                                 modifier = Modifier
                                     .fillMaxSize()
-                                    .background(RocketNavy)
+                                    .background(colorScheme.background)
                             )
                         }
 
@@ -734,6 +747,7 @@ private fun RocketIspApp(
                         activeScreenShareCount = uiState.activeScreenShareCount,
                         lastClientListUrl = uiState.lastClientListUrl,
                         lastActiveMonitoringUrl = uiState.lastActiveMonitoringUrl,
+                        needsPanelLogin = uiState.needsPanelLogin,
                         onOpenCloudPanel = { activePortal = PortalTab.CLOUD_PANEL },
                         onOpenCloudPanelUrl = { targetUrl ->
                             activePortal = PortalTab.CLOUD_PANEL
@@ -747,6 +761,10 @@ private fun RocketIspApp(
                         },
                         onOpenPaymentInbox = {
                             adminSyncInitialTab = AdminSyncTab.INBOX
+                            showAdminSyncDialog = true
+                        },
+                        onOpenNotices = {
+                            adminSyncInitialTab = AdminSyncTab.NOTICES
                             showAdminSyncDialog = true
                         },
                         hasAppUpdateAvailable = (effectiveManagerRelease?.versionCode ?: 0) > BuildConfig.VERSION_CODE,
@@ -845,8 +863,9 @@ private fun RocketIspApp(
                     )
                 }
 
-                if (activePortal == PortalTab.CUSTOMER_PORTAL) {
-                    CustomerPortalHost(
+                if (activePortal == PortalTab.BROWSER) {
+                    IspBrowserScreen(
+                        browserHolder = browserWebViewHolder,
                         onShowMessage = { msg -> viewModel.emitSnackbar(msg) },
                         modifier = Modifier.fillMaxSize()
                     )
@@ -870,7 +889,7 @@ private fun RocketIspApp(
             )
         }
 
-        if (showAdminSyncDialog && activePortal != PortalTab.CUSTOMER_PORTAL) {
+        if (showAdminSyncDialog) {
             AdminSyncDialog(
                 initialTab = adminSyncInitialTab,
                 onCaptureFromMainPanel = { onCaptured ->
@@ -1004,41 +1023,4 @@ private fun RocketIspApp(
     }
 }
 
-@Composable
-private fun CustomerPortalHost(
-    onShowMessage: (String) -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val context = LocalContext.current
-    val store = remember(context) { CustomerLocalBridgeStore.getInstance(context) }
-    val activeSession by store.observeActiveSession().collectAsStateWithLifecycle(
-        initialValue = store.getCurrentSession()
-    )
-    val session = activeSession
-
-    if (session == null) {
-        CustomerAuthScreen(
-            onPppoeLoginSuccess = { loggedIn ->
-                onShowMessage("Logged in as PPPoE: ${loggedIn.subscriberId}")
-            },
-            modifier = modifier
-        )
-    } else {
-        val activeUserId = if (session.isCloudCustomTokenSession) {
-            Firebase.auth.currentUser?.uid ?: session.localUserId
-        } else {
-            session.localUserId
-        }
-        key(activeUserId) {
-            CustomerPortalScreen(
-                currentUserId = activeUserId,
-                userDisplayName = session.subscriberId,
-                userEmail = "PPPoE / ID: ${session.subscriberId}",
-                fallbackSubscriberKey = session.subscriberKey,
-                onShowMessage = onShowMessage,
-                modifier = modifier
-            )
-        }
-    }
-}
 

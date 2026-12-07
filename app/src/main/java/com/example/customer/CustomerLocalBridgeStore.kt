@@ -274,6 +274,10 @@ class CustomerLocalBridgeStore(private val storageFile: File) {
                     txTotal = existing?.txTotal.orEmpty(),
                     nasInterface = existing?.nasInterface.orEmpty(),
                     pingDetails = if (keepOnline) existing?.pingDetails.orEmpty() else "",
+                    peakRxRate = existing?.peakRxRate.orEmpty(),
+                    peakTxRate = existing?.peakTxRate.orEmpty(),
+                    monitoringUpdatedAtMs = existing?.monitoringUpdatedAtMs ?: 0L,
+                    trafficSamplesCsv = existing?.trafficSamplesCsv.orEmpty(),
                     createdAt = existing?.createdAt ?: now,
                     updatedAt = now
                 )
@@ -355,7 +359,15 @@ class CustomerLocalBridgeStore(private val storageFile: File) {
                                 rxTotal = sub.rxTotal.ifBlank { existing.rxTotal },
                                 txTotal = sub.txTotal.ifBlank { existing.txTotal },
                                 nasInterface = sub.nasInterface.ifBlank { existing.nasInterface },
-                                pingDetails = sub.pingDetails.ifBlank { existing.pingDetails }
+                                pingDetails = sub.pingDetails.ifBlank { existing.pingDetails },
+                                peakRxRate = IspRateUtils.pickHigherRate(sub.peakRxRate, existing.peakRxRate),
+                                peakTxRate = IspRateUtils.pickHigherRate(sub.peakTxRate, existing.peakTxRate),
+                                monitoringUpdatedAtMs = maxOf(sub.monitoringUpdatedAtMs, existing.monitoringUpdatedAtMs),
+                                trafficSamplesCsv = if (sub.monitoringUpdatedAtMs >= existing.monitoringUpdatedAtMs && sub.trafficSamplesCsv.isNotBlank()) {
+                                    sub.trafficSamplesCsv
+                                } else {
+                                    existing.trafficSamplesCsv.ifBlank { sub.trafficSamplesCsv }
+                                }
                             )
                         } else {
                             sub.copy(
@@ -366,7 +378,15 @@ class CustomerLocalBridgeStore(private val storageFile: File) {
                                 connectionType = sub.connectionType.ifBlank { existing?.connectionType.orEmpty() },
                                 ipAddress = sub.ipAddress.ifBlank { existing?.ipAddress.orEmpty() },
                                 macAddress = sub.macAddress.ifBlank { existing?.macAddress.orEmpty() },
-                                pingDetails = sub.pingDetails.ifBlank { existing?.pingDetails.orEmpty() }
+                                pingDetails = sub.pingDetails.ifBlank { existing?.pingDetails.orEmpty() },
+                                peakRxRate = IspRateUtils.pickHigherRate(sub.peakRxRate, existing?.peakRxRate.orEmpty()),
+                                peakTxRate = IspRateUtils.pickHigherRate(sub.peakTxRate, existing?.peakTxRate.orEmpty()),
+                                monitoringUpdatedAtMs = maxOf(sub.monitoringUpdatedAtMs, existing?.monitoringUpdatedAtMs ?: 0L),
+                                trafficSamplesCsv = if (sub.monitoringUpdatedAtMs >= (existing?.monitoringUpdatedAtMs ?: 0L) && sub.trafficSamplesCsv.isNotBlank()) {
+                                    sub.trafficSamplesCsv
+                                } else {
+                                    existing?.trafficSamplesCsv.orEmpty().ifBlank { sub.trafficSamplesCsv }
+                                }
                             )
                         }
                         val sanitizedResolved = if (
@@ -415,7 +435,11 @@ class CustomerLocalBridgeStore(private val storageFile: File) {
             a.rxTotal != b.rxTotal ||
             a.txTotal != b.txTotal ||
             a.nasInterface != b.nasInterface ||
-            a.pingDetails != b.pingDetails
+            a.pingDetails != b.pingDetails ||
+            a.peakRxRate != b.peakRxRate ||
+            a.peakTxRate != b.peakTxRate ||
+            kotlin.math.abs(a.monitoringUpdatedAtMs - b.monitoringUpdatedAtMs) >= 20_000L ||
+            a.trafficSamplesCsv != b.trafficSamplesCsv
     }
 
     suspend fun applyAutoSyncSnapshot(
@@ -552,6 +576,10 @@ class CustomerLocalBridgeStore(private val storageFile: File) {
                     txTotal = existing?.txTotal.orEmpty(),
                     nasInterface = existing?.nasInterface.orEmpty(),
                     pingDetails = existing?.pingDetails.orEmpty(),
+                    peakRxRate = existing?.peakRxRate.orEmpty(),
+                    peakTxRate = existing?.peakTxRate.orEmpty(),
+                    monitoringUpdatedAtMs = existing?.monitoringUpdatedAtMs ?: 0L,
+                    trafficSamplesCsv = existing?.trafficSamplesCsv.orEmpty(),
                     createdAt = existing?.createdAt ?: now,
                     updatedAt = now
                 )
@@ -588,12 +616,50 @@ class CustomerLocalBridgeStore(private val storageFile: File) {
                     .associateBy { MainPanelDomBridge.normalizeSubscriberKey(it.subscriberId) }
                 activeMonitoringCount = monitoringByKey.values.count { it.isConnected }
 
+                val captureNowMs = System.currentTimeMillis()
                 updatedSubs.keys.toList().forEach { subKey ->
                     val sub = updatedSubs[subKey] ?: return@forEach
                     val isSuspended = com.example.admin.PppoeDashboardViewModel.isSubscriberSuspended(sub)
                     val entry = monitoringByKey[subKey]
                     val candidate = if (entry != null) {
                         val isOnlineNow = entry.isConnected && !isSuspended
+                        val nextRxRate = if (isOnlineNow) entry.rxRate.trim().take(32) else ""
+                        val nextTxRate = if (isOnlineNow) entry.txRate.trim().take(32) else ""
+                        val nextPing = if (isOnlineNow) entry.pingDetails.trim().take(120) else ""
+                        val hasGenuineTelemetry = !isOnlineNow ||
+                            nextRxRate.isNotBlank() ||
+                            nextTxRate.isNotBlank() ||
+                            nextPing.isNotBlank() ||
+                            entry.liveIp.isNotBlank() ||
+                            entry.uptime.isNotBlank() ||
+                            entry.rxTotal.isNotBlank() ||
+                            entry.txTotal.isNotBlank()
+                        val nextPeakRx = if (isOnlineNow && nextRxRate.isNotBlank()) {
+                            IspRateUtils.pickHigherRate(nextRxRate, sub.peakRxRate)
+                        } else {
+                            sub.peakRxRate
+                        }
+                        val nextPeakTx = if (isOnlineNow && nextTxRate.isNotBlank()) {
+                            IspRateUtils.pickHigherRate(nextTxRate, sub.peakTxRate)
+                        } else {
+                            sub.peakTxRate
+                        }
+                        val lastSampleTs = IspRateUtils.parseTrafficSamples(sub.trafficSamplesCsv)
+                            .lastOrNull()?.timestampMs ?: 0L
+                        val shouldAppendSample = isOnlineNow &&
+                            (nextRxRate.isNotBlank() || nextTxRate.isNotBlank()) &&
+                            (nextRxRate != sub.rxRate || nextTxRate != sub.txRate ||
+                                lastSampleTs == 0L || (captureNowMs - lastSampleTs) >= 10_000L)
+                        val nextCsv = if (shouldAppendSample) {
+                            IspRateUtils.appendTrafficSample(
+                                existingCsv = sub.trafficSamplesCsv,
+                                rxRate = nextRxRate,
+                                txRate = nextTxRate,
+                                timestampMs = captureNowMs
+                            )
+                        } else {
+                            sub.trafficSamplesCsv
+                        }
                         sub.copy(
                             customerName = sub.customerName.ifBlank { entry.customerName.ifBlank { sub.subscriberId } },
                             packageName = if (sub.packageName.isBlank() || sub.packageName == "Rocket Fiber Broadband") {
@@ -606,12 +672,16 @@ class CustomerLocalBridgeStore(private val storageFile: File) {
                             liveIp = if (isOnlineNow) entry.liveIp.ifBlank { sub.liveIp } else "",
                             uptime = if (isOnlineNow) entry.uptime.ifBlank { sub.uptime } else "",
                             callerIdMac = entry.callerIdMac.ifBlank { sub.callerIdMac },
-                            rxRate = if (isOnlineNow) entry.rxRate.ifBlank { sub.rxRate } else "",
-                            txRate = if (isOnlineNow) entry.txRate.ifBlank { sub.txRate } else "",
+                            rxRate = nextRxRate,
+                            txRate = nextTxRate,
                             rxTotal = entry.rxTotal.ifBlank { sub.rxTotal },
                             txTotal = entry.txTotal.ifBlank { sub.txTotal },
                             nasInterface = entry.nasInterface.ifBlank { sub.nasInterface },
-                            pingDetails = if (isOnlineNow) entry.pingDetails.ifBlank { sub.pingDetails } else "",
+                            pingDetails = nextPing,
+                            peakRxRate = nextPeakRx,
+                            peakTxRate = nextPeakTx,
+                            monitoringUpdatedAtMs = if (hasGenuineTelemetry) captureNowMs else sub.monitoringUpdatedAtMs,
+                            trafficSamplesCsv = nextCsv,
                             updatedAt = now
                         )
                     } else {
@@ -626,7 +696,8 @@ class CustomerLocalBridgeStore(private val storageFile: File) {
                             rxTotal = "",
                             txTotal = "",
                             nasInterface = "",
-                            pingDetails = ""
+                            pingDetails = "",
+                            monitoringUpdatedAtMs = captureNowMs
                         )
                     }
                     if (hasMeaningfulSubscriberDiff(sub, candidate)) {
@@ -640,6 +711,11 @@ class CustomerLocalBridgeStore(private val storageFile: File) {
                             MainPanelDomBridge.computeClaimToken(subKey, trimmedFallback)
                         } else ""
                         val isOnlineNow = entry.isConnected
+                        val nextRxRate = if (isOnlineNow) entry.rxRate.trim().take(32) else ""
+                        val nextTxRate = if (isOnlineNow) entry.txRate.trim().take(32) else ""
+                        val nextCsv = if (isOnlineNow && (nextRxRate.isNotBlank() || nextTxRate.isNotBlank())) {
+                            IspRateUtils.appendTrafficSample("", nextRxRate, nextTxRate, captureNowMs)
+                        } else ""
                         newCount++
                         updatedSubs[subKey] = SyncedSubscriber(
                             subscriberKey = subKey,
@@ -658,12 +734,16 @@ class CustomerLocalBridgeStore(private val storageFile: File) {
                             liveIp = if (isOnlineNow) entry.liveIp else "",
                             uptime = if (isOnlineNow) entry.uptime else "",
                             callerIdMac = entry.callerIdMac,
-                            rxRate = if (isOnlineNow) entry.rxRate else "",
-                            txRate = if (isOnlineNow) entry.txRate else "",
+                            rxRate = nextRxRate,
+                            txRate = nextTxRate,
                             rxTotal = entry.rxTotal,
                             txTotal = entry.txTotal,
                             nasInterface = entry.nasInterface,
                             pingDetails = if (isOnlineNow) entry.pingDetails else "",
+                            peakRxRate = nextRxRate,
+                            peakTxRate = nextTxRate,
+                            monitoringUpdatedAtMs = captureNowMs,
+                            trafficSamplesCsv = nextCsv,
                             createdAt = now,
                             updatedAt = now
                         )
@@ -791,6 +871,10 @@ class CustomerLocalBridgeStore(private val storageFile: File) {
                 txTotal = existing?.txTotal.orEmpty(),
                 nasInterface = existing?.nasInterface.orEmpty(),
                 pingDetails = existing?.pingDetails.orEmpty(),
+                peakRxRate = existing?.peakRxRate.orEmpty(),
+                peakTxRate = existing?.peakTxRate.orEmpty(),
+                monitoringUpdatedAtMs = existing?.monitoringUpdatedAtMs ?: 0L,
+                trafficSamplesCsv = existing?.trafficSamplesCsv.orEmpty(),
                 createdAt = existing?.createdAt ?: now,
                 updatedAt = now
             )
@@ -1388,6 +1472,10 @@ class CustomerLocalBridgeStore(private val storageFile: File) {
                         txTotal = o.optString("txTotal"),
                         nasInterface = o.optString("nasInterface"),
                         pingDetails = o.optString("pingDetails"),
+                        peakRxRate = o.optString("peakRxRate"),
+                        peakTxRate = o.optString("peakTxRate"),
+                        monitoringUpdatedAtMs = o.optLong("monitoringUpdatedAtMs", 0L),
+                        trafficSamplesCsv = o.optString("trafficSamplesCsv"),
                         createdAt = millisToTimestamp(o.optLong("createdAtMillis", 0L)),
                         updatedAt = millisToTimestamp(o.optLong("updatedAtMillis", 0L))
                     )
@@ -1545,6 +1633,10 @@ class CustomerLocalBridgeStore(private val storageFile: File) {
                         .put("txTotal", s.txTotal)
                         .put("nasInterface", s.nasInterface)
                         .put("pingDetails", s.pingDetails)
+                        .put("peakRxRate", s.peakRxRate)
+                        .put("peakTxRate", s.peakTxRate)
+                        .put("monitoringUpdatedAtMs", s.monitoringUpdatedAtMs)
+                        .put("trafficSamplesCsv", s.trafficSamplesCsv)
                         .put("createdAtMillis", timestampToMillis(s.createdAt))
                         .put("updatedAtMillis", timestampToMillis(s.updatedAt))
                 )

@@ -387,6 +387,22 @@
           "type": "string",
           "description": "Online Monitoring ping latency and packet loss telemetry"
         },
+        "peakRxRate": {
+          "type": "string",
+          "description": "Peak ISP download speed observed from Online Monitoring"
+        },
+        "peakTxRate": {
+          "type": "string",
+          "description": "Peak ISP upload speed observed from Online Monitoring"
+        },
+        "monitoringUpdatedAtMs": {
+          "type": "integer",
+          "description": "Epoch milliseconds of the latest genuine ISP Panel monitoring snapshot"
+        },
+        "trafficSamplesCsv": {
+          "type": "string",
+          "description": "Ring buffer of genuine ISP Panel rxBps|txBps|timestampMs samples"
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time",
@@ -599,6 +615,44 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["appId", "packageBundleId", "chunkIndex", "dataBase64", "updatedAt"]
+    },
+    "IspNotice": {
+      "title": "IspNotice",
+      "description": "ISP Admin broadcast notice displayed as a persistent banner and local/FCM notification in Rocket Care",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string" },
+        "description": { "type": "string" },
+        "publishedDateLabel": { "type": "string" },
+        "publishedAtMs": { "type": "integer" },
+        "updatedAtMs": { "type": "integer" },
+        "active": { "type": "boolean" },
+        "pushSequence": { "type": "integer" },
+        "createdByUid": { "type": "string" },
+        "updatedByUid": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "title", "description", "publishedDateLabel", "publishedAtMs",
+        "updatedAtMs", "active", "pushSequence", "createdByUid",
+        "updatedByUid", "createdAt", "updatedAt"
+      ]
+    },
+    "FcmDeviceToken": {
+      "title": "FcmDeviceToken",
+      "description": "Per-user Firebase Cloud Messaging registration token for push notification readiness",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "subscriberKey": { "type": "string" },
+        "token": { "type": "string" },
+        "platform": { "type": "string", "enum": ["ANDROID"] },
+        "appId": { "type": "string", "enum": ["rocket_care", "rocket_isp_manager"] },
+        "appVersionCode": { "type": "integer" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "subscriberKey", "token", "platform", "appId", "appVersionCode", "updatedAt"]
     }
   },
   "firestore": {
@@ -614,9 +668,17 @@
       "schema": { "$ref": "#/entities/CustomerComplaint" },
       "description": "Per-user ISP subscriber complaints and support tickets"
     },
+    "/users/{userId}/fcm_tokens/{tokenId}": {
+      "schema": { "$ref": "#/entities/FcmDeviceToken" },
+      "description": "Per-user registered FCM push tokens keyed by SHA-256 hash"
+    },
     "/isp_config/{configId}": {
       "schema": { "$ref": "#/entities/IspPublicConfig" },
       "description": "Admin-published ISP official Send Money wallet numbers and notice"
+    },
+    "/notices/{noticeId}": {
+      "schema": { "$ref": "#/entities/IspNotice" },
+      "description": "Admin-published ISP broadcast notices with active toggle and push sequence"
     },
     "/subscribers/{subscriberKey}": {
       "schema": { "$ref": "#/entities/SyncedSubscriber" },

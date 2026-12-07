@@ -17,6 +17,7 @@ import com.rocketisp.customer.model.ComplaintPriority
 import com.rocketisp.customer.model.ComplaintStatus
 import com.rocketisp.customer.model.ConnectionStatus
 import com.rocketisp.customer.model.CustomerComplaint
+import com.rocketisp.customer.model.IspNotice
 import com.rocketisp.customer.model.IspPublicConfig
 import com.rocketisp.customer.model.MfsGateway
 import com.rocketisp.customer.model.MfsPayment
@@ -119,6 +120,72 @@ class CustomerPortalRepository(
                         emit(null)
                     }
             )
+        }
+    }
+
+    fun observeNotices(): Flow<List<IspNotice>> {
+        return flow {
+            val colRef = db.collection("notices")
+            emitAll(
+                colRef.snapshots()
+                    .map { snapshot ->
+                        snapshot.documents.mapNotNull { it.toSafeIspNotice() }
+                            .sortedWith(
+                                compareByDescending<IspNotice> { it.updatedAtMs }
+                                    .thenByDescending { it.publishedAtMs }
+                            )
+                    }
+                    .retryTransientFirestore()
+                    .catch { error ->
+                        val firestoreError = generateSequence(error) { it.cause }
+                            .filterIsInstance<FirebaseFirestoreException>()
+                            .firstOrNull()
+                        if (firestoreError == null && error is CancellationException) throw error
+                        val exceptionToLog = firestoreError ?: (error as? Exception)
+                        if (exceptionToLog != null && auth.currentUser != null) {
+                            handleFirestoreError(exceptionToLog, OperationType.LIST, colRef.path)
+                        }
+                        throw error
+                    }
+            )
+        }
+    }
+
+    suspend fun registerFcmToken(
+        userId: String,
+        subscriberKey: String,
+        token: String,
+        appVersionCode: Int
+    ): Result<Unit> {
+        val cleanToken = token.trim().take(512)
+        if (cleanToken.length < 20) return Result.success(Unit)
+        val cleanSubKey = PppoeClaimUtils.normalizeSubscriberKey(subscriberKey).take(40)
+        val tokenId = sha256Hex(cleanToken).take(64)
+        val path = "users/$userId/fcm_tokens/$tokenId"
+        return try {
+            val uid = auth.currentUser?.uid ?: return Result.success(Unit)
+            if (uid != userId) return Result.success(Unit)
+            val safeVersion = appVersionCode.coerceIn(1, 1_000_000)
+            db.collection("users").document(uid)
+                .collection("fcm_tokens").document(tokenId)
+                .set(
+                    mapOf(
+                        "userId" to uid,
+                        "subscriberKey" to cleanSubKey,
+                        "token" to cleanToken,
+                        "platform" to "ANDROID",
+                        "appId" to "rocket_care",
+                        "appVersionCode" to safeVersion,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+                .await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(mapFriendlyError(e))
         }
     }
 
@@ -985,6 +1052,10 @@ class CustomerPortalRepository(
             txTotal = safeStr("txTotal"),
             nasInterface = safeStr("nasInterface"),
             pingDetails = safeStr("pingDetails"),
+            peakRxRate = safeStr("peakRxRate"),
+            peakTxRate = safeStr("peakTxRate"),
+            monitoringUpdatedAtMs = safeLong("monitoringUpdatedAtMs").coerceAtLeast(0L),
+            trafficSamplesCsv = safeStr("trafficSamplesCsv"),
             createdAt = safeTs("createdAt"),
             updatedAt = safeTs("updatedAt")
         )
@@ -1085,6 +1156,32 @@ class CustomerPortalRepository(
             createdAt = safeTs("createdAt"),
             updatedAt = safeTs("updatedAt")
         )
+    }
+
+    private fun DocumentSnapshot.toSafeIspNotice(): IspNotice? {
+        if (!exists()) return null
+        val title = safeStr("title").trim()
+        if (title.isBlank()) return null
+        return IspNotice(
+            id = id,
+            title = title,
+            description = safeStr("description"),
+            publishedDateLabel = safeStr("publishedDateLabel"),
+            publishedAtMs = safeLong("publishedAtMs").coerceAtLeast(0L),
+            updatedAtMs = safeLong("updatedAtMs").coerceAtLeast(0L),
+            active = safeBool("active", default = false),
+            pushSequence = safeLong("pushSequence").coerceAtLeast(0L),
+            createdByUid = safeStr("createdByUid"),
+            updatedByUid = safeStr("updatedByUid"),
+            createdAt = safeTs("createdAt"),
+            updatedAt = safeTs("updatedAt")
+        )
+    }
+
+    private fun sha256Hex(raw: String): String {
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+            .digest(raw.toByteArray(Charsets.UTF_8))
+        return digest.joinToString("") { "%02x".format(it) }
     }
 
     companion object {

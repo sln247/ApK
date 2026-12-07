@@ -95,12 +95,13 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
+import com.google.firebase.messaging.FirebaseMessaging
+import com.rocketisp.customer.BuildConfig
 import com.rocketisp.customer.R
 import com.rocketisp.customer.data.CustomerAuthHelper
 import com.rocketisp.customer.data.CustomerNetworkDiagnostics
 import com.rocketisp.customer.data.CustomerPortalRepository
 import com.rocketisp.customer.data.CustomerSessionPrefs
-import com.rocketisp.customer.data.LiveTrafficSample
 import com.rocketisp.customer.data.NetworkDiagnosticReport
 import com.rocketisp.customer.data.PppoeClaimUtils
 import com.rocketisp.customer.model.ComplaintCategory
@@ -110,6 +111,7 @@ import com.rocketisp.customer.model.MfsPayment
 import com.rocketisp.customer.model.PaymentCategory
 import com.rocketisp.customer.model.PaymentStatus
 import com.rocketisp.customer.model.SupportChatMessage
+import com.rocketisp.customer.notifications.NoticeNotificationHelper
 import com.rocketisp.customer.service.ScreenShareService
 import com.rocketisp.customer.ui.components.LanguageToggleChip
 import com.rocketisp.customer.ui.components.ProvideSafeTextToolbar
@@ -186,20 +188,9 @@ fun CustomerPortalScreen(
     val gatewayFilter by viewModel.gatewayFilter.collectAsStateWithLifecycle()
     val complaintFilter by viewModel.complaintFilter.collectAsStateWithLifecycle()
     val syncedSubscriber by viewModel.syncedSubscriber.collectAsStateWithLifecycle()
-
-    val liveTraffic by remember {
-        CustomerNetworkDiagnostics.observeLiveTrafficSpeed(intervalMs = 1500L)
-    }.collectAsStateWithLifecycle(initialValue = LiveTrafficSample())
-
-    val trafficHistory = remember { mutableStateListOf<Float>() }
-    LaunchedEffect(liveTraffic.rxBps, liveTraffic.txBps) {
-        val sampleVal = ((liveTraffic.rxBps + liveTraffic.txBps).toFloat() / 1_000_000f)
-            .coerceIn(0.15f, 100f)
-        trafficHistory.add(sampleVal)
-        if (trafficHistory.size > 14) {
-            trafficHistory.removeAt(0)
-        }
-    }
+    val ispTelemetry by viewModel.ispTelemetryState.collectAsStateWithLifecycle()
+    val activeNotices by viewModel.activeNotices.collectAsStateWithLifecycle()
+    val hasLiveNoticeSnapshot by viewModel.hasLiveNoticeSnapshot.collectAsStateWithLifecycle()
 
     var activeSection by rememberSaveable { mutableStateOf(CustomerCareSection.OVERVIEW) }
     var showContactDialog by remember { mutableStateOf(false) }
@@ -315,11 +306,48 @@ fun CustomerPortalScreen(
         )
     }
 
+    var askedNoticeNotificationPermission by rememberSaveable { mutableStateOf(false) }
+    val noticePermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { _ -> }
+
     LaunchedEffect(Unit) {
+        NoticeNotificationHelper.ensureChannel(context)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            !NoticeNotificationHelper.hasNotificationPermission(context) &&
+            !askedNoticeNotificationPermission
+        ) {
+            askedNoticeNotificationPermission = true
+            noticePermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
         if (diagnosticReport == null) {
             isRunningDiagnostics = true
             diagnosticReport = CustomerNetworkDiagnostics.runFullCheck(context)
             isRunningDiagnostics = false
+        }
+    }
+
+    LaunchedEffect(currentUserId, resolvedShareKey) {
+        val cachedToken = CustomerSessionPrefs.getPendingFcmToken(context)
+        if (cachedToken.isNotBlank()) {
+            viewModel.syncFcmToken(cachedToken, resolvedShareKey, BuildConfig.VERSION_CODE)
+        }
+        runCatching {
+            FirebaseMessaging.getInstance().token.addOnSuccessListener { token ->
+                if (!token.isNullOrBlank()) {
+                    CustomerSessionPrefs.savePendingFcmToken(context, token)
+                    viewModel.syncFcmToken(token, resolvedShareKey, BuildConfig.VERSION_CODE)
+                }
+            }
+        }
+    }
+
+    LaunchedEffect(activeNotices, hasLiveNoticeSnapshot) {
+        if (!hasLiveNoticeSnapshot) return@LaunchedEffect
+        activeNotices.forEach { notice ->
+            if (notice.active && notice.pushSequence > 0L) {
+                NoticeNotificationHelper.showNoticeIfNew(context, notice)
+            }
         }
     }
 
@@ -358,20 +386,21 @@ fun CustomerPortalScreen(
             onSignOut = signOutAction
         )
 
+        PersistentFloatingNoticeBanner(notices = activeNotices)
+
         Box(modifier = Modifier.weight(1f)) {
             when (activeSection) {
                 CustomerCareSection.OVERVIEW -> {
                     CustomerOverviewTab(
                         profileState = profileState,
                         syncedSubscriber = syncedSubscriber,
+                        ispTelemetry = ispTelemetry,
                         ispConfig = ispConfig,
                         payments = allPayments,
                         complaints = allComplaints,
                         unreadChatCount = unreadChatCount,
                         screenShareSession = screenShareSession,
                         isScreenSharing = isScreenSharingActive,
-                        liveTraffic = liveTraffic,
-                        diagnosticReport = diagnosticReport,
                         onRunDiagnosticsAndOpenUsage = {
                             runDiagnosticsCheck()
                             activeSection = CustomerCareSection.USAGE
@@ -408,8 +437,7 @@ fun CustomerPortalScreen(
                     CustomerUsageTab(
                         profile = currentProfile,
                         syncedSubscriber = syncedSubscriber,
-                        liveTraffic = liveTraffic,
-                        trafficHistory = trafficHistory,
+                        ispTelemetry = ispTelemetry,
                         diagnosticReport = diagnosticReport,
                         isRunningDiagnostics = isRunningDiagnostics,
                         onRunDiagnostics = runDiagnosticsCheck,

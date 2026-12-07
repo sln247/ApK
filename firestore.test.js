@@ -1130,4 +1130,188 @@ test("app_releases and APK chunks allow admin publish, signed-in read-only, and 
   );
 });
 
+test("Verified Admin syncs genuine ISP monitoring telemetry (peaks, timestamp, samples) and customers cannot tamper with it", async () => {
+  const adminDb = testEnv
+    .authenticatedContext(ADMIN_UID, {
+      email: ADMIN_EMAIL,
+      email_verified: true,
+    })
+    .firestore();
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+
+  const subKey = "tariq_mon";
+  const claimToken = sha256Hex(`${subKey}:Pass1234`);
+  const ts = Date.now() - 1000;
+
+  await assertSucceeds(
+    adminDb
+      .collection("subscriber_claims")
+      .doc(claimToken)
+      .set(buildValidClaim(ADMIN_UID, subKey, claimToken))
+  );
+  await assertSucceeds(
+    adminDb
+      .collection("subscribers")
+      .doc(subKey)
+      .set(
+        buildValidSyncedSubscriber(ADMIN_UID, subKey, claimToken, {
+          activeOnline: true,
+          hasMonitoringSnapshot: true,
+          rxRate: "18.4 Mbps",
+          txRate: "9.2 Mbps",
+          rxTotal: "12.4 GB",
+          txTotal: "2.1 GB",
+          peakRxRate: "24.6 Mbps",
+          peakTxRate: "11.5 Mbps",
+          monitoringUpdatedAtMs: ts,
+          trafficSamplesCsv: `18400000|9200000|${ts}`,
+          pingDetails: "14 ms • 0% loss",
+        })
+      )
+  );
+
+  // Reject negative monitoringUpdatedAtMs and oversized trafficSamplesCsv
+  await assertFails(
+    adminDb.collection("subscribers").doc(subKey).update({
+      monitoringUpdatedAtMs: -5,
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+  await assertFails(
+    adminDb.collection("subscribers").doc(subKey).update({
+      trafficSamplesCsv: "x".repeat(520),
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+
+  // Customer claims and reads their own telemetry, but cannot tamper with monitoring fields
+  await assertSucceeds(
+    aliceDb.collection("subscriber_claims").doc(claimToken).update({
+      linkedUserId: ALICE_UID,
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+  await assertSucceeds(
+    aliceDb.collection("subscribers").doc(subKey).update({
+      linkedUserId: ALICE_UID,
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+  await assertSucceeds(aliceDb.collection("subscribers").doc(subKey).get());
+  await assertFails(
+    aliceDb.collection("subscribers").doc(subKey).update({
+      rxRate: "999 Mbps",
+      peakRxRate: "999 Mbps",
+      updatedAt: new Date(Date.now() - 400),
+    })
+  );
+});
+
+test("notices allow Admin CRUD/toggle/push and authenticated read-only while blocking unauth and customer tampering", async () => {
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const adminDb = testEnv
+    .authenticatedContext(ADMIN_UID, {
+      email: ADMIN_EMAIL,
+      email_verified: true,
+    })
+    .firestore();
+
+  const nowMs = Date.now() - 2000;
+  const now = new Date(nowMs);
+  const noticeDoc = {
+    title: "Fiber Maintenance Tonight",
+    description: "Core router upgrade between 2:00 AM and 2:30 AM.",
+    publishedDateLabel: "06 Dec 2026",
+    publishedAtMs: nowMs,
+    updatedAtMs: nowMs,
+    active: true,
+    pushSequence: 1,
+    createdByUid: ADMIN_UID,
+    updatedByUid: ADMIN_UID,
+    createdAt: now,
+    updatedAt: now,
+  };
+
+  // Unauthenticated reads & writes rejected
+  await assertFails(unauthDb.collection("notices").get());
+  await assertFails(unauthDb.collection("notices").doc("notice_1").set(noticeDoc));
+
+  // Customer cannot create, update, or delete notices
+  await assertFails(aliceDb.collection("notices").doc("notice_1").set(noticeDoc));
+
+  // Admin creates active notice
+  await assertSucceeds(adminDb.collection("notices").doc("notice_1").set(noticeDoc));
+
+  // Authenticated customer can list & read notices
+  await assertSucceeds(aliceDb.collection("notices").get());
+  await assertSucceeds(aliceDb.collection("notices").doc("notice_1").get());
+
+  // Customer cannot deactivate, spoof, or delete notice
+  await assertFails(
+    aliceDb.collection("notices").doc("notice_1").update({
+      active: false,
+      updatedByUid: ALICE_UID,
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+  await assertFails(aliceDb.collection("notices").doc("notice_1").delete());
+
+  // Admin can deactivate and bump pushSequence while keeping createdAt/createdByUid immutable
+  await assertSucceeds(
+    adminDb.collection("notices").doc("notice_1").update({
+      active: false,
+      pushSequence: 2,
+      updatedAtMs: Date.now() - 500,
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+  await assertFails(
+    adminDb.collection("notices").doc("notice_1").update({
+      createdByUid: "other_admin",
+      updatedAt: new Date(Date.now() - 400),
+    })
+  );
+  await assertSucceeds(adminDb.collection("notices").doc("notice_1").delete());
+});
+
+test("fcm_tokens enforce strict owner-only registration and cross-user isolation", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+
+  const tokenStr = "fcm_sample_token_value_1234567890_abcdef";
+  const tokenId = sha256Hex(tokenStr);
+  const now = new Date(Date.now() - 1000);
+  const payload = {
+    userId: ALICE_UID,
+    subscriberKey: "sl_110",
+    token: tokenStr,
+    platform: "ANDROID",
+    appId: "rocket_care",
+    appVersionCode: 3,
+    updatedAt: now,
+  };
+
+  await assertFails(
+    unauthDb.collection("users").doc(ALICE_UID).collection("fcm_tokens").doc(tokenId).set(payload)
+  );
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("fcm_tokens").doc(tokenId).set(payload)
+  );
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("fcm_tokens").doc(tokenId).get()
+  );
+
+  // Cross-user access denied
+  await assertFails(
+    bobDb.collection("users").doc(ALICE_UID).collection("fcm_tokens").doc(tokenId).get()
+  );
+  await assertFails(
+    bobDb.collection("users").doc(ALICE_UID).collection("fcm_tokens").doc(tokenId).set({
+      ...payload,
+      userId: BOB_UID,
+    })
+  );
+});
 

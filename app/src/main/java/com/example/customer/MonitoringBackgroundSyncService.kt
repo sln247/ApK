@@ -88,7 +88,7 @@ class MonitoringBackgroundSyncService : Service() {
                 adminSyncRepository = adminRepo
             )
 
-            delay(3_500L)
+            delay(2_000L)
             while (isActive) {
                 if (isUserPaused(appCtx)) {
                     stopSelf()
@@ -100,9 +100,10 @@ class MonitoringBackgroundSyncService : Service() {
                 }.getOrDefault(false)
                 val hasKnownSubscribers = localStore.getLocalSubscribersSnapshot().isNotEmpty()
 
+                var nextDelayMs = HTTP_POLL_INTERVAL_MS
                 if (isOnline && (hasPanelCookies || hasKnownSubscribers)) {
                     try {
-                        syncService.synchronizeMonitoringOnly(
+                        val syncRes = syncService.synchronizeMonitoringOnly(
                             monitoringUrl = UrlPolicy.ACTIVE_MONITORING_URL,
                             fallbackPortalPassword = MainPanelDomBridge.defaultPppoePortalPassword(),
                             webViewMonitoringFetcher = {
@@ -112,13 +113,20 @@ class MonitoringBackgroundSyncService : Service() {
                                 )
                             }
                         )
+                        nextDelayMs = when {
+                            !syncRes.success -> ERROR_BACKOFF_INTERVAL_MS
+                            syncRes.usedWebViewFallback -> WEBVIEW_POLL_INTERVAL_MS
+                            else -> HTTP_POLL_INTERVAL_MS
+                        }
                     } catch (err: CancellationException) {
                         throw err
                     } catch (_: Exception) {
-                        // Best-effort background loop; retry on next poll interval.
+                        nextDelayMs = ERROR_BACKOFF_INTERVAL_MS
                     }
+                } else {
+                    nextDelayMs = ERROR_BACKOFF_INTERVAL_MS
                 }
-                delay(POLL_INTERVAL_MS)
+                delay(nextDelayMs)
             }
         }
     }
@@ -198,7 +206,9 @@ class MonitoringBackgroundSyncService : Service() {
         private const val ACTION_STOP_SYNC = "com.example.customer.ACTION_STOP_MONITORING_SYNC"
         private const val PREFS_NAME = "monitoring_bg_sync_prefs"
         private const val KEY_USER_PAUSED = "user_paused"
-        private const val POLL_INTERVAL_MS = 18_000L
+        private const val HTTP_POLL_INTERVAL_MS = 3_000L
+        private const val WEBVIEW_POLL_INTERVAL_MS = 10_000L
+        private const val ERROR_BACKOFF_INTERVAL_MS = 12_000L
 
         fun start(context: Context) {
             val appCtx = context.applicationContext

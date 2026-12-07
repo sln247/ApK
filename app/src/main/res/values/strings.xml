@@ -170,4 +170,23 @@
     <string name="monitoring_sync_notification_title">Rocket ISP Live Sync Active</string>
     <string name="monitoring_sync_notification_text">Syncing Online Monitoring, Live Traffic &amp; Ping telemetry to cloud…</string>
     <string name="monitoring_sync_action_stop">Pause Sync</string>
+    <string name="nav_browser">Browser</string>
+    <string name="browser_title">ISP Web Browser</string>
+    <string name="browser_subtitle">Isolated browsing session</string>
+    <string name="browser_url_placeholder">Search or type website URL…</string>
+    <string name="browser_cd_back">Go back</string>
+    <string name="browser_cd_forward">Go forward</string>
+    <string name="browser_cd_refresh">Reload page</string>
+    <string name="browser_cd_home">Browser home</string>
+    <string name="browser_cd_desktop">Toggle desktop view</string>
+    <string name="browser_cd_chrome">Open in Chrome</string>
+    <string name="browser_cd_clear">Clear address</string>
+    <string name="browser_cd_go">Open URL or search</string>
+    <string name="browser_blocked_scheme">Blocked unsupported URL scheme for your safety.</string>
+    <string name="browser_chrome_unavailable">Chrome or compatible browser is unavailable on this device.</string>
+    <string name="browser_error_title">Unable to Load Page</string>
+    <string name="dashboard_notices_cd">Manage Rocket Care Notices</string>
+    <string name="dashboard_session_expired_title">Cloud Panel Session Expired</string>
+    <string name="dashboard_session_expired_subtitle">Log in to Rocket Cloud Panel again to resume live PPPoE &amp; Monitoring sync. Showing last cached snapshot.</string>
+    <string name="dashboard_session_expired_cta">Open Cloud Panel</string>
 </resources>

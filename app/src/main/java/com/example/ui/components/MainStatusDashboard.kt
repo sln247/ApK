@@ -54,11 +54,7 @@ import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.ui.CloudPanelSyncStatus
 import com.example.ui.theme.JetBrainsMonoFontFamily
-import com.example.ui.theme.LightTextSecondary
-import com.example.ui.theme.PureWhite
-import com.example.ui.theme.RocketCyan
-import com.example.ui.theme.RocketNavyDeep
-import com.example.ui.theme.RocketNavySurface
+import com.example.ui.theme.RoyalBlue
 import com.example.ui.theme.StatusError
 import com.example.ui.theme.StatusSuccess
 import com.example.ui.theme.StatusWarning
@@ -120,7 +116,7 @@ fun MainStatusDashboard(
     val syncTitle: String
     when (effectiveSyncStatus) {
         CloudPanelSyncStatus.SYNCING -> {
-            syncAccent = RocketCyan
+            syncAccent = RoyalBlue
             syncIcon = Icons.Rounded.Sync
             syncTitle = stringResource(R.string.status_dashboard_sync_syncing)
         }
@@ -145,7 +141,7 @@ fun MainStatusDashboard(
             syncTitle = stringResource(R.string.status_dashboard_sync_error)
         }
         CloudPanelSyncStatus.IDLE -> {
-            syncAccent = RocketCyan
+            syncAccent = RoyalBlue
             syncIcon = Icons.Rounded.CloudQueue
             syncTitle = stringResource(R.string.status_dashboard_sync_ready)
         }
@@ -173,8 +169,8 @@ fun MainStatusDashboard(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         modifier = modifier
             .fillMaxWidth()
-            .background(RocketNavyDeep)
-            .padding(horizontal = 12.dp, vertical = 6.dp)
+            .background(MaterialTheme.colorScheme.background)
+            .padding(horizontal = 12.dp, vertical = 8.dp)
             .testTag("main_status_dashboard")
     ) {
         StatusIndicatorTile(
@@ -219,12 +215,13 @@ private fun StatusIndicatorTile(
     modifier: Modifier = Modifier
 ) {
     Surface(
-        color = RocketNavySurface,
-        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.surface,
+        shape = RoundedCornerShape(14.dp),
+        shadowElevation = 2.dp,
         modifier = modifier
             .heightIn(min = 48.dp)
-            .clip(RoundedCornerShape(12.dp))
-            .border(1.dp, accentColor.copy(alpha = 0.42f), RoundedCornerShape(12.dp))
+            .clip(RoundedCornerShape(14.dp))
+            .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(14.dp))
             .clickable(onClick = onClick)
             .testTag(cardTestTag)
     ) {
@@ -233,7 +230,7 @@ private fun StatusIndicatorTile(
             modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)
         ) {
             Surface(
-                color = accentColor.copy(alpha = 0.16f),
+                color = accentColor.copy(alpha = 0.14f),
                 shape = CircleShape,
                 modifier = Modifier.size(30.dp)
             ) {
@@ -264,7 +261,7 @@ private fun StatusIndicatorTile(
                     Text(
                         text = label,
                         style = MaterialTheme.typography.labelSmall,
-                        color = LightTextSecondary,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -273,7 +270,7 @@ private fun StatusIndicatorTile(
                     text = value,
                     fontFamily = JetBrainsMonoFontFamily,
                     style = MaterialTheme.typography.labelMedium,
-                    color = PureWhite,
+                    color = MaterialTheme.colorScheme.onSurface,
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
