@@ -16,4 +16,11 @@
 local.properties
 .env
 debug.keystore
+*.jks
+*.keystore
+keystore.properties
 *-debug.log
+cloud-backend/node_modules/
+cloud-backend/dist/
+.build-outputs/
+

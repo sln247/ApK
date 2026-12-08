@@ -200,4 +200,55 @@ class CustomerInAppUpdateTest {
         composeRule.onNodeWithTag("customer_login_check_update_button").assertIsDisplayed().performClick()
         assertTrue(clicked)
     }
+
+    @Test
+    fun centralUpdateParser_enforcesMinSupportedDisabledAndSignatureChecks() {
+        val centralJson = """
+            {
+              "ok": true,
+              "available": true,
+              "releaseStatus": "ACTIVE",
+              "release": {
+                "appId": "rocket_care",
+                "appName": "Rocket Care",
+                "packageName": "com.rocketisp.customer",
+                "versionCode": 9,
+                "versionName": "1.5.0",
+                "releaseTag": "care-v1.5.0",
+                "apkDownloadUrl": "https://github.com/rocketisp/apps/releases/download/care-v1.5.0/RocketCare.apk",
+                "apkSha256": "${"a".repeat(64)}",
+                "signingCertSha256": "${"b".repeat(64)}",
+                "apkSizeBytes": 18000000,
+                "mandatory": false,
+                "minSupportedVersionCode": 5,
+                "releaseStatus": "ACTIVE",
+                "deliveryMode": "DIRECT_HTTPS"
+              }
+            }
+        """.trimIndent()
+        val parsed = InAppUpdateManager.parseCentralUpdateJson(centralJson, AppUpdateConstants.APP_ID_CARE)!!
+        assertEquals("care-v1.5.0", parsed.releaseTag)
+        assertEquals(5, parsed.minSupportedVersionCode)
+        assertTrue(InAppUpdateManager.isEffectiveMandatory(parsed, currentVersionCode = 4))
+        assertFalse(InAppUpdateManager.isEffectiveMandatory(parsed, currentVersionCode = 5))
+        assertTrue(InAppUpdateManager.shouldPromptUpdate(parsed, currentVersionCode = 4, dismissedVersionCode = 9))
+        assertFalse(InAppUpdateManager.shouldPromptUpdate(parsed, currentVersionCode = 6, dismissedVersionCode = 9))
+
+        val disabled = parsed.copy(releaseStatus = "DISABLED")
+        assertFalse(InAppUpdateManager.shouldPromptUpdate(disabled, currentVersionCode = 1, dismissedVersionCode = 0))
+        assertEquals("1.5.0", GitHubReleaseUpdater.extractVersionNameFromTag("care-v1.5.0"))
+
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val corruptApk = java.io.File.createTempFile("bad_care_", ".apk").apply {
+            writeText("invalid-apk")
+            deleteOnExit()
+        }
+        val verifyRes = InAppUpdateManager.verifyDownloadedApkPackageAndSignature(
+            context = context,
+            apkFile = corruptApk,
+            expectedPackageName = "com.rocketisp.customer",
+            expectedCertSha256 = "b".repeat(64)
+        )
+        assertTrue(verifyRes.isFailure)
+    }
 }

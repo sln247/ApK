@@ -1,0 +1,461 @@
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const crypto = require("node:crypto");
+
+const {
+  encryptVaultSecret,
+  decryptVaultSecret,
+  assertSafePanelUrl,
+  resolveMasterKey,
+  sha256Hex,
+} = require("../dist/crypto/vault");
+
+const {
+  extractSubscribersFromHtml,
+  extractMonitoringFromHtml,
+  normalizeSubscriberKey,
+} = require("../dist/panel/ispPanelClient");
+
+const {
+  CloudSyncEngine,
+  shouldAcceptMonitoringUpdate,
+} = require("../dist/sync/syncEngine");
+
+const { SlidingWindowRateLimiter } = require("../dist/api/server");
+
+const TEST_MASTER_KEY = crypto.randomBytes(32).toString("hex");
+
+function createMemoryFirestore(initialDocs = {}) {
+  const store = new Map(Object.entries(initialDocs));
+
+  const docRef = (path) => ({
+    id: path.split("/").pop(),
+    path,
+    collection: (sub) => colRef(`${path}/${sub}`),
+    async get() {
+      const data = store.get(path);
+      return {
+        id: path.split("/").pop(),
+        exists: data !== undefined,
+        data: () => (data ? { ...data } : undefined),
+        get: (field) => (data ? data[field] : undefined),
+      };
+    },
+    async set(data, opts) {
+      if (opts && opts.merge && store.has(path)) {
+        store.set(path, { ...store.get(path), ...data });
+      } else {
+        store.set(path, { ...data });
+      }
+    },
+    async update(data) {
+      if (!store.has(path)) {
+        throw new Error(`Missing document at ${path}`);
+      }
+      store.set(path, { ...store.get(path), ...data });
+    },
+    async delete() {
+      store.delete(path);
+    },
+  });
+
+  const colRef = (path) => {
+    const queryDocs = (filters = []) => {
+      const prefix = `${path}/`;
+      const out = [];
+      for (const [k, v] of store.entries()) {
+        if (!k.startsWith(prefix)) continue;
+        const remainder = k.slice(prefix.length);
+        if (remainder.includes("/")) continue;
+        const matches = filters.every(([field, op, val]) => op === "==" && v[field] === val);
+        if (matches) {
+          out.push({
+            id: remainder,
+            ref: docRef(k),
+            data: () => ({ ...v }),
+            get: (field) => v[field],
+          });
+        }
+      }
+      return {
+        docs: out,
+        size: out.length,
+        empty: out.length === 0,
+      };
+    };
+
+    return {
+      doc: (id) => docRef(`${path}/${id}`),
+      where: (field, op, val) => ({
+        async get() {
+          return queryDocs([[field, op, val]]);
+        },
+      }),
+      async get() {
+        return queryDocs([]);
+      },
+    };
+  };
+
+  return {
+    store,
+    collection: (name) => colRef(name),
+    collectionGroup: () => ({
+      async get() {
+        return { docs: [] };
+      },
+    }),
+    batch: () => {
+      const ops = [];
+      return {
+        set: (ref, data, opts) => ops.push(() => ref.set(data, opts)),
+        update: (ref, data) => ops.push(() => ref.update(data)),
+        delete: (ref) => ops.push(() => ref.delete()),
+        async commit() {
+          for (const op of ops) {
+            await op();
+          }
+        },
+      };
+    },
+  };
+}
+
+test("Vault encryption/decryption uses AES-256-GCM and fails closed on tampering or missing key", () => {
+  const prev = process.env.CLOUD_CONNECT_MASTER_KEY;
+  process.env.CLOUD_CONNECT_MASTER_KEY = TEST_MASTER_KEY;
+  try {
+    const secret = JSON.stringify({
+      panelUrl: "https://rocketinternet.ispdigital.cloud",
+      username: "admin_user",
+      password: "super-secret-password",
+    });
+    const encrypted = encryptVaultSecret(secret);
+    assert.ok(encrypted.startsWith("v1:"));
+    assert.equal(encrypted.includes("super-secret-password"), false);
+
+    const decrypted = decryptVaultSecret(encrypted);
+    assert.equal(decrypted, secret);
+
+    // Tamper with ciphertext
+    const parts = encrypted.split(":");
+    parts[3] = parts[3].slice(0, -2) + (parts[3].endsWith("00") ? "ff" : "00");
+    assert.throws(() => decryptVaultSecret(parts.join(":")));
+
+    // Missing master key must throw
+    assert.throws(() => resolveMasterKey(""));
+  } finally {
+    if (prev === undefined) {
+      delete process.env.CLOUD_CONNECT_MASTER_KEY;
+    } else {
+      process.env.CLOUD_CONNECT_MASTER_KEY = prev;
+    }
+  }
+});
+
+test("SSRF guard rejects http, loopback, private LAN, and metadata endpoints", () => {
+  assert.throws(() => assertSafePanelUrl("http://rocketinternet.ispdigital.cloud"));
+  assert.throws(() => assertSafePanelUrl("https://localhost:8443"));
+  assert.throws(() => assertSafePanelUrl("https://127.0.0.1/Account/Login"));
+  assert.throws(() => assertSafePanelUrl("https://169.254.169.254/latest/meta-data"));
+  assert.throws(() => assertSafePanelUrl("https://10.0.0.5/panel"));
+  assert.throws(() => assertSafePanelUrl("https://192.168.1.1/panel"));
+  assert.throws(() => assertSafePanelUrl("https://admin:pass@rocketinternet.ispdigital.cloud"));
+
+  const ok = assertSafePanelUrl("https://rocketinternet.ispdigital.cloud/Account/Login");
+  assert.equal(ok.host, "rocketinternet.ispdigital.cloud");
+});
+
+test("HTML parsers extract real subscriber and monitoring rows cleanly", () => {
+  const clientHtml = `
+    <table>
+      <tr><th>SL</th><th>ID/IP</th><th>Customer Name</th><th>Phone</th><th>Package</th><th>Monthly Bill</th><th>Due</th><th>Status</th></tr>
+      <tr><td>1</td><td>Rocket.Raihan</td><td>Md Raihan</td><td>01711000111</td><td>30 Mbps Home</td><td>800</td><td>0</td><td>Active</td></tr>
+      <tr><td>2</td><td>Rocket.Karim</td><td>Karim Uddin</td><td>01822000222</td><td>20 Mbps Basic</td><td>600</td><td>600</td><td>Active</td></tr>
+    </table>
+  `;
+  const subs = extractSubscribersFromHtml(clientHtml);
+  assert.equal(subs.length, 2);
+  assert.equal(subs[0].subscriberKey, normalizeSubscriberKey("Rocket.Raihan"));
+  assert.equal(subs[0].connectionStatus, "ACTIVE");
+  assert.equal(subs[1].connectionStatus, "DUE");
+  assert.equal(subs[1].dueAmountBdt, 600);
+
+  const monHtml = `
+    <table>
+      <tr><th>SL</th><th>PPPoE ID</th><th>IP Address</th><th>Caller ID</th><th>Uptime</th><th>RX Rate</th><th>TX Rate</th><th>Ping</th></tr>
+      <tr><td>1</td><td>Rocket.Raihan</td><td>103.112.4.18</td><td>AA:BB:CC:11:22:33</td><td>2d 04:15:10</td><td>18.4 Mbps</td><td>4.2 Mbps</td><td>11 ms • 0% loss</td></tr>
+    </table>
+  `;
+  const mon = extractMonitoringFromHtml(monHtml, 1_700_000_000_000);
+  const raihanMon = mon["rocket_raihan"];
+  assert.ok(raihanMon);
+  assert.equal(raihanMon.rxRate, "18.4 Mbps");
+  assert.equal(raihanMon.txRate, "4.2 Mbps");
+  assert.equal(raihanMon.pingDetails, "11 ms • 0% loss");
+});
+
+test("Conflict resolution rejects stale monitoring timestamps and accepts newer ones", () => {
+  assert.equal(
+    shouldAcceptMonitoringUpdate({
+      existingMonitoringUpdatedAtMs: 5000,
+      incomingMonitoringUpdatedAtMs: 4000,
+    }),
+    false
+  );
+  assert.equal(
+    shouldAcceptMonitoringUpdate({
+      existingMonitoringUpdatedAtMs: 5000,
+      incomingMonitoringUpdatedAtMs: 5500,
+    }),
+    true
+  );
+});
+
+test("Rate limiter enforces max requests per window", () => {
+  const limiter = new SlidingWindowRateLimiter(3, 60_000);
+  assert.equal(limiter.allow("u1", 1000), true);
+  assert.equal(limiter.allow("u1", 2000), true);
+  assert.equal(limiter.allow("u1", 3000), true);
+  assert.equal(limiter.allow("u1", 4000), false);
+  assert.equal(limiter.allow("u1", 65_000), true);
+});
+
+test("Failed panel authentication preserves existing active panel without overwriting vault", async () => {
+  const prevKey = process.env.CLOUD_CONNECT_MASTER_KEY;
+  process.env.CLOUD_CONNECT_MASTER_KEY = TEST_MASTER_KEY;
+  try {
+    const db = createMemoryFirestore({
+      "cloud_accounts/admin_1": {
+        userId: "admin_1",
+        email: "admin@rocket.net",
+        role: "ADMIN",
+        activePanelId: "panel_existing",
+        syncStatus: "CONNECTED",
+      },
+      "cloud_accounts/admin_1/panels/panel_existing": {
+        panelId: "panel_existing",
+        userId: "admin_1",
+        panelName: "Primary Panel",
+        panelUrl: "https://old.example.com",
+        status: "ACTIVE",
+      },
+    });
+
+    const failingPanelClient = {
+      async verifyAndProbe() {
+        throw new Error("ISP Panel rejected credentials");
+      },
+    };
+    const engine = new CloudSyncEngine(db, null, failingPanelClient);
+
+    await assert.rejects(
+      () =>
+        engine.connectOrReplacePanel({
+          userId: "admin_1",
+          email: "admin@rocket.net",
+          displayName: "Admin",
+          panelName: "New Panel",
+          panelUrl: "https://new.example.com",
+          username: "bad",
+          password: "wrong",
+        }),
+      /rejected credentials/
+    );
+
+    const acc = await db.collection("cloud_accounts").doc("admin_1").get();
+    const existingPanel = await db
+      .collection("cloud_accounts")
+      .doc("admin_1")
+      .collection("panels")
+      .doc("panel_existing")
+      .get();
+    assert.equal(acc.get("activePanelId"), "panel_existing");
+    assert.equal(existingPanel.get("status"), "ACTIVE");
+    assert.equal(sha256Hex("abc").length, 64);
+  } finally {
+    if (prevKey === undefined) delete process.env.CLOUD_CONNECT_MASTER_KEY;
+    else process.env.CLOUD_CONNECT_MASTER_KEY = prevKey;
+  }
+});
+
+const { UpdateManager } = require("../dist/updates/updateManager");
+
+test("UpdateManager supports independent publish, public metadata check, rollback, and disable controls", async () => {
+  const db = createMemoryFirestore();
+  const manager = new UpdateManager(db);
+
+  // Publish Manager v4
+  const m1 = await manager.publishRelease({
+    appId: "rocket_isp_manager",
+    versionCode: 4,
+    versionName: "1.3.0",
+    releaseTag: "manager-v1.3.0",
+    apkDownloadUrl: "https://github.com/rocket/repo/releases/download/manager-v1.3.0/RocketISPManager.apk",
+    apkSha256: sha256Hex("manager-v4"),
+    signingCertSha256: sha256Hex("cert-manager"),
+    apkSizeBytes: 24_000_000,
+    releaseNotes: "Manager v1.3.0 stability release",
+    mandatory: false,
+    minSupportedVersionCode: 2,
+    actorUid: "github_actions_ci",
+  });
+  assert.equal(m1.versionCode, 4);
+
+  // Publish Care v5 independently (must not overwrite Manager)
+  await manager.publishRelease({
+    appId: "rocket_care",
+    versionCode: 5,
+    versionName: "1.4.0",
+    releaseTag: "care-v1.4.0",
+    apkDownloadUrl: "https://github.com/rocket/repo/releases/download/care-v1.4.0/RocketCare.apk",
+    apkSha256: sha256Hex("care-v5"),
+    signingCertSha256: sha256Hex("cert-care"),
+    mandatory: true,
+    actorUid: "github_actions_ci",
+  });
+
+  // Publish Care v6 on top of v5, then roll back via forward rollback build v7
+  await manager.publishRelease({
+    appId: "rocket_care",
+    versionCode: 6,
+    versionName: "1.5.0",
+    releaseTag: "care-v1.5.0",
+    apkDownloadUrl: "https://github.com/rocket/repo/releases/download/care-v1.5.0/RocketCare.apk",
+    apkSha256: sha256Hex("care-v6"),
+    signingCertSha256: sha256Hex("cert-care"),
+    actorUid: "github_actions_ci",
+  });
+
+  const pubMgr = await manager.getPublicCurrentUpdate("rocket_isp_manager");
+  assert.equal(pubMgr.available, true);
+  assert.equal(pubMgr.release.versionCode, 4);
+  assert.equal(pubMgr.release.publishedByUid, undefined);
+
+  // Pointer rollback to v_000005 marks v_000006 ROLLED_BACK and flags requiresHigherVersionBuild
+  const ptrRollback = await manager.rollbackRelease({
+    appId: "rocket_care",
+    targetVersionId: "v_000005",
+    reason: "Regression in v6",
+    actorUid: "admin_uid",
+  });
+  assert.equal(ptrRollback.mode, "POINTER_ROLLBACK");
+  assert.equal(ptrRollback.requiresHigherVersionBuild, true);
+
+  // Forward rollback build (v7 > v6)
+  const fwdRollback = await manager.rollbackRelease({
+    appId: "rocket_care",
+    targetVersionId: "v_000005",
+    newVersionCode: 7,
+    newVersionName: "1.4.1-rollback",
+    reason: "Safe higher-version rollback build from v1.4.0",
+    actorUid: "admin_uid",
+  });
+  assert.equal(fwdRollback.mode, "FORWARD_ROLLBACK_BUILD");
+  assert.equal(fwdRollback.activeRelease.versionCode, 7);
+
+  // Disable Manager release hides it from public update check
+  await manager.updateReleaseStatus({
+    appId: "rocket_isp_manager",
+    releaseStatus: "DISABLED",
+    actorUid: "admin_uid",
+  });
+  const disabledPub = await manager.getPublicCurrentUpdate("rocket_isp_manager");
+  assert.equal(disabledPub.available, false);
+  assert.equal(disabledPub.releaseStatus, "DISABLED");
+
+  const history = await manager.getReleaseHistory("rocket_care");
+  assert.equal(history.versions.length, 3);
+});
+
+const { createCloudConnectApp } = require("../dist/api/server");
+
+test("Express Update API enforces public read safety, CI publish token, and Admin RBAC for history/rollback", async () => {
+  const prevCiToken = process.env.CLOUD_CONNECT_CI_TOKEN;
+  process.env.CLOUD_CONNECT_CI_TOKEN = "ci-super-secret-token-for-unit-test-only";
+  const db = createMemoryFirestore({
+    "admins/admin_uid": { uid: "admin_uid", email: "sidratulmuntahahumaysha@gmail.com" },
+  });
+  const fakeAuth = {
+    async verifyIdToken(token) {
+      if (token === "admin-token") {
+        return { uid: "admin_uid", email: "sidratulmuntahahumaysha@gmail.com", email_verified: true, name: "Admin" };
+      }
+      if (token === "customer-token") {
+        return { uid: "customer_uid", email: "customer@gmail.com", email_verified: true, name: "Customer" };
+      }
+      throw new Error("Invalid token");
+    },
+  };
+
+  const app = createCloudConnectApp({ db, auth: fakeAuth });
+  const server = await new Promise((resolve) => {
+    const s = app.listen(0, "127.0.0.1", () => resolve(s));
+  });
+  try {
+    const port = server.address().port;
+    const base = `http://127.0.0.1:${port}`;
+
+    // Unauthorized CI publish must fail 401
+    const unauthPub = await fetch(`${base}/v1/updates/rocket_care/publish`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ versionCode: 8, versionName: "1.6.0", apkDownloadUrl: "https://github.com/a/b/releases/download/care-v1.6.0/RocketCare.apk" }),
+    });
+    assert.equal(unauthPub.status, 401);
+
+    // Valid CI token publish succeeds 200
+    const ciPub = await fetch(`${base}/v1/updates/rocket_care/publish`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-CI-Publish-Token": process.env.CLOUD_CONNECT_CI_TOKEN,
+      },
+      body: JSON.stringify({
+        versionCode: 8,
+        versionName: "1.6.0",
+        releaseTag: "care-v1.6.0",
+        apkDownloadUrl: "https://github.com/a/b/releases/download/care-v1.6.0/RocketCare.apk",
+        apkSha256: sha256Hex("care-v8"),
+        signingCertSha256: sha256Hex("cert-care"),
+        mandatory: false,
+      }),
+    });
+    assert.equal(ciPub.status, 200);
+
+    // Public GET succeeds with 200 and exposes no credentials
+    const pubRes = await fetch(`${base}/v1/updates/rocket_care`);
+    assert.equal(pubRes.status, 200);
+    const pubJson = await pubRes.json();
+    assert.equal(pubJson.available, true);
+    assert.equal(pubJson.release.versionCode, 8);
+    assert.equal(pubJson.release.publishedByUid, undefined);
+
+    // Customer cannot access history or rollback (403)
+    const custHistory = await fetch(`${base}/v1/updates/rocket_care/history`, {
+      headers: { Authorization: "Bearer customer-token" },
+    });
+    assert.equal(custHistory.status, 403);
+
+    const custRollback = await fetch(`${base}/v1/updates/rocket_care/rollback`, {
+      method: "POST",
+      headers: { Authorization: "Bearer customer-token", "Content-Type": "application/json" },
+      body: JSON.stringify({ targetVersionId: "v_000008" }),
+    });
+    assert.equal(custRollback.status, 403);
+
+    // Admin can access history (200)
+    const adminHistory = await fetch(`${base}/v1/updates/rocket_care/history`, {
+      headers: { Authorization: "Bearer admin-token" },
+    });
+    assert.equal(adminHistory.status, 200);
+    const histJson = await adminHistory.json();
+    assert.equal(histJson.versions.length, 1);
+  } finally {
+    server.close();
+    if (prevCiToken === undefined) delete process.env.CLOUD_CONNECT_CI_TOKEN;
+    else process.env.CLOUD_CONNECT_CI_TOKEN = prevCiToken;
+  }
+});
+
+

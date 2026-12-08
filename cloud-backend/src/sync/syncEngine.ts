@@ -1,0 +1,600 @@
+import { FieldValue, Firestore } from "firebase-admin/firestore";
+import { Messaging } from "firebase-admin/messaging";
+import {
+  assertSafePanelUrl,
+  decryptVaultSecret,
+  encryptVaultSecret,
+  sha256Hex,
+} from "../crypto/vault";
+import {
+  IspPanelClient,
+  PanelCredentials,
+  PanelMonitoringRow,
+  PanelSubscriberRow,
+} from "../panel/ispPanelClient";
+
+export interface ConflictMergeInput {
+  existingMonitoringUpdatedAtMs?: number;
+  incomingMonitoringUpdatedAtMs?: number;
+  existingRxRate?: string;
+  incomingRxRate?: string;
+}
+
+export function shouldAcceptMonitoringUpdate(input: ConflictMergeInput): boolean {
+  const existingTs = input.existingMonitoringUpdatedAtMs || 0;
+  const incomingTs = input.incomingMonitoringUpdatedAtMs || 0;
+  if (incomingTs <= 0) return false;
+  return incomingTs >= existingTs;
+}
+
+export function buildPanelNamespaceId(panelUrl: string, username: string): string {
+  const cleanUrl = panelUrl.trim().toLowerCase().replace(/\/+$/, "");
+  const cleanUser = username.trim().toLowerCase();
+  const suffix = sha256Hex(`${cleanUrl}|${cleanUser}|${Date.now()}`).slice(0, 10);
+  const hostSlug = new URL(cleanUrl).host
+    .replace(/[^a-z0-9]+/g, "_")
+    .replace(/^_+|_+$/g, "")
+    .slice(0, 18);
+  return `pnl_${hostSlug}_${suffix}`;
+}
+
+export class CloudSyncEngine {
+  constructor(
+    private readonly db: Firestore,
+    private readonly messaging: Messaging | null = null,
+    private readonly panelClient: IspPanelClient = new IspPanelClient()
+  ) {}
+
+  async connectOrReplacePanel(params: {
+    userId: string;
+    email: string;
+    displayName: string;
+    panelName: string;
+    panelUrl: string;
+    username: string;
+    password: string;
+    apiKey?: string;
+  }): Promise<{
+    panelId: string;
+    archivedPanelIds: string[];
+    verificationMessage: string;
+  }> {
+    const parsedUrl = assertSafePanelUrl(params.panelUrl);
+    const cleanUrl = `${parsedUrl.protocol}//${parsedUrl.host}`;
+    const creds: PanelCredentials = {
+      panelUrl: cleanUrl,
+      username: params.username.trim(),
+      password: params.password,
+      apiKey: params.apiKey?.trim() || undefined,
+    };
+
+    // CRITICAL PHASE 5 RULE: Authentication MUST succeed BEFORE switching or archiving active panel.
+    const probe = await this.panelClient.verifyAndProbe(creds);
+
+    const accountRef = this.db.collection("cloud_accounts").doc(params.userId);
+    const accountSnap = await accountRef.get();
+    const existingPanelsSnap = await accountRef
+      .collection("panels")
+      .where("status", "==", "ACTIVE")
+      .get();
+
+    const nowMs = Date.now();
+    const archivedPanelIds: string[] = [];
+
+    // Backup & archive any previously active panels cleanly without deleting history.
+    for (const prevDoc of existingPanelsSnap.docs) {
+      const prevId = prevDoc.id;
+      archivedPanelIds.push(prevId);
+      await this.createBackupSnapshot({
+        userId: params.userId,
+        panelId: prevId,
+        backupType: "PRE_PANEL_SWITCH",
+        reason: `Pre-switch backup before activating ${cleanUrl}`,
+      });
+      await prevDoc.ref.update({
+        status: "ARCHIVED",
+        archivedAtMs: nowMs,
+        updatedAt: FieldValue.serverTimestamp(),
+      });
+    }
+
+    const newPanelId = buildPanelNamespaceId(cleanUrl, creds.username);
+    const encryptedPayload = encryptVaultSecret(JSON.stringify(creds));
+
+    const batch = this.db.batch();
+    batch.set(
+      this.db
+        .collection("server_vault")
+        .doc(params.userId)
+        .collection("panels")
+        .doc(newPanelId),
+      {
+        panelId: newPanelId,
+        userId: params.userId,
+        encryptedCredentials: encryptedPayload,
+        updatedAt: FieldValue.serverTimestamp(),
+      }
+    );
+
+    batch.set(accountRef.collection("panels").doc(newPanelId), {
+      panelId: newPanelId,
+      userId: params.userId,
+      panelName: params.panelName.trim().slice(0, 80) || parsedUrl.host,
+      panelUrl: cleanUrl,
+      panelUsername: creds.username.slice(0, 120),
+      status: "ACTIVE",
+      credentialStatus: "VAULT_ENCRYPTED",
+      lastSuccessfulConnectionMs: nowMs,
+      lastSyncAtMs: 0,
+      lastSyncError: "",
+      subscriberCount: probe.clientCount,
+      onlineCount: probe.onlineCount,
+      offlineCount: Math.max(0, probe.clientCount - probe.onlineCount),
+      archivedAtMs: 0,
+      createdAt: FieldValue.serverTimestamp(),
+      updatedAt: FieldValue.serverTimestamp(),
+    });
+
+    if (!accountSnap.exists) {
+      batch.set(accountRef, {
+        userId: params.userId,
+        email: params.email,
+        displayName: params.displayName || params.email,
+        role: "ADMIN",
+        activePanelId: newPanelId,
+        syncStatus: "CONNECTED",
+        syncErrorMessage: "",
+        lastSyncAtMs: 0,
+        lastBackupAtMs: 0,
+        autoBackupEnabled: true,
+        createdAt: FieldValue.serverTimestamp(),
+        updatedAt: FieldValue.serverTimestamp(),
+      });
+    } else {
+      batch.update(accountRef, {
+        activePanelId: newPanelId,
+        syncStatus: "CONNECTED",
+        syncErrorMessage: "",
+        updatedAt: FieldValue.serverTimestamp(),
+      });
+    }
+
+    const logId = `log_${nowMs}`;
+    batch.set(accountRef.collection("sync_logs").doc(logId), {
+      logId,
+      userId: params.userId,
+      panelId: newPanelId,
+      eventType: archivedPanelIds.length > 0 ? "PANEL_REPLACED" : "PANEL_CONNECTED",
+      status: "SUCCESS",
+      syncedCount: probe.clientCount,
+      onlineCount: probe.onlineCount,
+      offlineCount: Math.max(0, probe.clientCount - probe.onlineCount),
+      message: probe.message,
+      source: "CLOUD_BACKEND",
+      timestampMs: nowMs,
+      createdAt: FieldValue.serverTimestamp(),
+    });
+
+    await batch.commit();
+
+    // Perform initial server-side sync immediately.
+    await this.syncPanelWithRetry(params.userId, newPanelId, "CLOUD_CONNECT_INIT");
+
+    return {
+      panelId: newPanelId,
+      archivedPanelIds,
+      verificationMessage: probe.message,
+    };
+  }
+
+  async syncPanelWithRetry(
+    userId: string,
+    panelId: string,
+    source: string,
+    maxAttempts = 3
+  ): Promise<{ syncedCount: number; onlineCount: number }> {
+    let lastError: unknown;
+    for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+      try {
+        return await this.syncPanelOnce(userId, panelId, source);
+      } catch (err) {
+        lastError = err;
+        const msg = err instanceof Error ? err.message : String(err);
+        if (msg.toLowerCase().includes("rejected credentials")) {
+          break;
+        }
+        if (attempt < maxAttempts) {
+          await new Promise((resolve) => setTimeout(resolve, 1000 * attempt));
+        }
+      }
+    }
+
+    const errMsg =
+      lastError instanceof Error ? lastError.message : "Cloud sync failed";
+    const nowMs = Date.now();
+    const isAuthFailure =
+      errMsg.toLowerCase().includes("rejected credentials") ||
+      errMsg.toLowerCase().includes("authentication required");
+
+    const accountRef = this.db.collection("cloud_accounts").doc(userId);
+    const panelRef = accountRef.collection("panels").doc(panelId);
+
+    await panelRef.update({
+      status: isAuthFailure ? "AUTH_REQUIRED" : "ACTIVE",
+      credentialStatus: isAuthFailure ? "AUTH_FAILED" : "VAULT_ENCRYPTED",
+      lastSyncError: errMsg.slice(0, 300),
+      updatedAt: FieldValue.serverTimestamp(),
+    });
+    await accountRef.update({
+      syncStatus: isAuthFailure ? "PANEL_AUTH_REQUIRED" : "ERROR",
+      syncErrorMessage: errMsg.slice(0, 300),
+      updatedAt: FieldValue.serverTimestamp(),
+    });
+    const logId = `err_${nowMs}`;
+    await accountRef.collection("sync_logs").doc(logId).set({
+      logId,
+      userId,
+      panelId,
+      eventType: "PANEL_SYNC_FAILURE",
+      status: "ERROR",
+      syncedCount: 0,
+      onlineCount: 0,
+      offlineCount: 0,
+      message: errMsg.slice(0, 400),
+      source,
+      timestampMs: nowMs,
+      createdAt: FieldValue.serverTimestamp(),
+    });
+
+    throw lastError instanceof Error ? lastError : new Error(errMsg);
+  }
+
+  private async syncPanelOnce(
+    userId: string,
+    panelId: string,
+    source: string
+  ): Promise<{ syncedCount: number; onlineCount: number }> {
+    const vaultSnap = await this.db
+      .collection("server_vault")
+      .doc(userId)
+      .collection("panels")
+      .doc(panelId)
+      .get();
+
+    if (!vaultSnap.exists) {
+      throw new Error("Encrypted panel credentials not found in server vault.");
+    }
+    const encrypted = vaultSnap.get("encryptedCredentials") as string;
+    const creds = JSON.parse(decryptVaultSecret(encrypted)) as PanelCredentials;
+    const snapshot = await this.panelClient.fetchFullSnapshot(creds);
+
+    const accountRef = this.db.collection("cloud_accounts").doc(userId);
+    const panelRef = accountRef.collection("panels").doc(panelId);
+    const panelSubsCol = panelRef.collection("subscribers");
+
+    let batch = this.db.batch();
+    let ops = 0;
+    let onlineCount = 0;
+
+    const flushBatch = async () => {
+      if (ops > 0) {
+        await batch.commit();
+        batch = this.db.batch();
+        ops = 0;
+      }
+    };
+
+    for (const row of snapshot.subscribers) {
+      const mon: PanelMonitoringRow | undefined =
+        snapshot.monitoringByKey[row.subscriberKey];
+      const isOnline = Boolean(mon?.activeOnline);
+      if (isOnline) onlineCount += 1;
+
+      const existingSubSnap = await panelSubsCol.doc(row.subscriberKey).get();
+      const existingMonTs = (existingSubSnap.get("monitoringUpdatedAtMs") as number) || 0;
+      const incomingMonTs = mon?.observedAtMs || snapshot.fetchedAtMs;
+
+      const payload: Record<string, unknown> = {
+        subscriberKey: row.subscriberKey,
+        subscriberId: row.subscriberId,
+        customerName: row.customerName,
+        phoneNumber: row.phoneNumber,
+        packageName: row.packageName,
+        monthlyFeeBdt: row.monthlyFeeBdt,
+        dueAmountBdt: row.dueAmountBdt,
+        billingCycle: row.billingCycle,
+        connectionStatus: row.connectionStatus,
+        claimToken: sha256Hex(`${row.subscriberKey}:${process.env.DEFAULT_PPPOE_PORTAL_PASSWORD || "1133"}`),
+        linkedUserId: (existingSubSnap.get("linkedUserId") as string) || "",
+        syncedByAdminUid: userId,
+        rawPanelStatus: row.rawPanelStatus,
+        zoneArea: row.zoneArea,
+        subZoneBox: row.subZoneBox,
+        connectionType: row.connectionType,
+        ipAddress: row.ipAddress,
+        macAddress: row.macAddress,
+        activeOnline: isOnline,
+        hasMonitoringSnapshot: Boolean(mon),
+        updatedAt: FieldValue.serverTimestamp(),
+      };
+
+      if (mon && shouldAcceptMonitoringUpdate({
+        existingMonitoringUpdatedAtMs: existingMonTs,
+        incomingMonitoringUpdatedAtMs: incomingMonTs,
+      })) {
+        payload.liveIp = mon.liveIp;
+        payload.uptime = mon.uptime;
+        payload.callerIdMac = mon.callerIdMac;
+        payload.rxRate = mon.rxRate;
+        payload.txRate = mon.txRate;
+        payload.rxTotal = mon.rxTotal;
+        payload.txTotal = mon.txTotal;
+        payload.nasInterface = mon.nasInterface;
+        payload.pingDetails = mon.pingDetails;
+        payload.monitoringUpdatedAtMs = incomingMonTs;
+      }
+
+      if (!existingSubSnap.exists) {
+        payload.createdAt = FieldValue.serverTimestamp();
+      }
+
+      batch.set(panelSubsCol.doc(row.subscriberKey), payload, { merge: true });
+      ops += 1;
+
+      // Mirror active panel subscribers to top-level /subscribers for Rocket Care live telemetry
+      const globalSubRef = this.db.collection("subscribers").doc(row.subscriberKey);
+      batch.set(globalSubRef, payload, { merge: true });
+      ops += 1;
+
+      if (ops >= 400) {
+        await flushBatch();
+      }
+    }
+    await flushBatch();
+
+    const offlineCount = Math.max(0, snapshot.subscribers.length - onlineCount);
+    await panelRef.update({
+      status: "ACTIVE",
+      credentialStatus: "VAULT_ENCRYPTED",
+      lastSuccessfulConnectionMs: snapshot.fetchedAtMs,
+      lastSyncAtMs: snapshot.fetchedAtMs,
+      lastSyncError: "",
+      subscriberCount: snapshot.subscribers.length,
+      onlineCount,
+      offlineCount,
+      updatedAt: FieldValue.serverTimestamp(),
+    });
+    await accountRef.update({
+      syncStatus: "CONNECTED",
+      syncErrorMessage: "",
+      lastSyncAtMs: snapshot.fetchedAtMs,
+      updatedAt: FieldValue.serverTimestamp(),
+    });
+
+    const logId = `sync_${snapshot.fetchedAtMs}`;
+    await accountRef.collection("sync_logs").doc(logId).set({
+      logId,
+      userId,
+      panelId,
+      eventType: "PANEL_SYNC",
+      status: "SUCCESS",
+      syncedCount: snapshot.subscribers.length,
+      onlineCount,
+      offlineCount,
+      message: `Server worker synced ${snapshot.subscribers.length} subscribers (${onlineCount} online).`,
+      source,
+      timestampMs: snapshot.fetchedAtMs,
+      createdAt: FieldValue.serverTimestamp(),
+    });
+
+    return { syncedCount: snapshot.subscribers.length, onlineCount };
+  }
+
+  async runScheduledSyncAll(): Promise<number> {
+    const accountsSnap = await this.db
+      .collection("cloud_accounts")
+      .where("role", "==", "ADMIN")
+      .get();
+    let syncedAccounts = 0;
+
+    for (const acc of accountsSnap.docs) {
+      const activePanelId = acc.get("activePanelId") as string;
+      if (!activePanelId) continue;
+      try {
+        await this.syncPanelWithRetry(acc.id, activePanelId, "CLOUD_SCHEDULER", 2);
+        if (acc.get("autoBackupEnabled") === true) {
+          await this.createBackupSnapshot({
+            userId: acc.id,
+            panelId: activePanelId,
+            backupType: "AUTO",
+            reason: "Automated scheduled backup",
+          });
+        }
+        syncedAccounts += 1;
+      } catch {
+        // Error already logged to sync_logs and account syncStatus.
+      }
+    }
+    return syncedAccounts;
+  }
+
+  async createBackupSnapshot(params: {
+    userId: string;
+    panelId: string;
+    backupType: "AUTO" | "MANUAL" | "PRE_PANEL_SWITCH";
+    reason?: string;
+  }): Promise<string> {
+    const accountRef = this.db.collection("cloud_accounts").doc(params.userId);
+    const panelRef = accountRef.collection("panels").doc(params.panelId);
+    const panelSnap = await panelRef.get();
+    if (!panelSnap.exists) {
+      throw new Error(`Panel ${params.panelId} not found.`);
+    }
+
+    const subsSnap = await panelRef.collection("subscribers").get();
+    const noticesSnap = await this.db
+      .collection("notices")
+      .where("active", "==", true)
+      .get();
+    const prefsSnap = await accountRef.collection("preferences").doc("default").get();
+
+    const nowMs = Date.now();
+    const backupId = `bk_${nowMs}`;
+    const payloadJson = JSON.stringify({
+      panelName: panelSnap.get("panelName") || "",
+      panelUrl: panelSnap.get("panelUrl") || "",
+      panelUsername: panelSnap.get("panelUsername") || "",
+      subscriberIds: subsSnap.docs.map((d) => d.id),
+      preferences: prefsSnap.exists ? prefsSnap.data() : {},
+      reason: params.reason || "",
+    }).slice(0, 195_000);
+
+    await panelRef.collection("backups").doc(backupId).set({
+      backupId,
+      userId: params.userId,
+      panelId: params.panelId,
+      panelUrl: (panelSnap.get("panelUrl") as string) || "",
+      backupType: params.backupType,
+      subscriberCount: subsSnap.size,
+      activeNoticeCount: noticesSnap.size,
+      summary: `${params.backupType}: ${subsSnap.size} subscribers, ${noticesSnap.size} active notices`,
+      payloadJson,
+      createdAtMs: nowMs,
+      createdAt: FieldValue.serverTimestamp(),
+    });
+    await accountRef.update({
+      lastBackupAtMs: nowMs,
+      updatedAt: FieldValue.serverTimestamp(),
+    });
+    return backupId;
+  }
+
+  async restoreBackupSnapshot(params: {
+    userId: string;
+    panelId: string;
+    backupId: string;
+  }): Promise<{
+    restoredPanelId: string;
+    subscriberCount: number;
+    backupType: string;
+  }> {
+    const accountRef = this.db.collection("cloud_accounts").doc(params.userId);
+    const panelRef = accountRef.collection("panels").doc(params.panelId);
+    const backupRef = panelRef.collection("backups").doc(params.backupId);
+    const backupSnap = await backupRef.get();
+    if (!backupSnap.exists) {
+      throw new Error(`Backup ${params.backupId} not found.`);
+    }
+
+    const rawJson = String(backupSnap.get("payloadJson") || "{}");
+    let parsed: { preferences?: Record<string, unknown> } = {};
+    try {
+      parsed = JSON.parse(rawJson);
+    } catch {
+      parsed = {};
+    }
+
+    const nowMs = Date.now();
+    if (parsed.preferences && typeof parsed.preferences === "object") {
+      await accountRef
+        .collection("preferences")
+        .doc("default")
+        .set(
+          {
+            ...parsed.preferences,
+            updatedAtMs: nowMs,
+            updatedAt: FieldValue.serverTimestamp(),
+          },
+          { merge: true }
+        );
+    }
+
+    // Activate restored panel while archiving other active panels cleanly
+    const activePanels = await accountRef
+      .collection("panels")
+      .where("status", "==", "ACTIVE")
+      .get();
+    for (const doc of activePanels.docs) {
+      if (doc.id !== params.panelId) {
+        await doc.ref.update({
+          status: "ARCHIVED",
+          archivedAtMs: nowMs,
+          updatedAt: FieldValue.serverTimestamp(),
+        });
+      }
+    }
+    await panelRef.update({
+      status: "ACTIVE",
+      archivedAtMs: 0,
+      updatedAt: FieldValue.serverTimestamp(),
+    });
+    await accountRef.update({
+      activePanelId: params.panelId,
+      updatedAt: FieldValue.serverTimestamp(),
+    });
+
+    const subscriberCount = Number(backupSnap.get("subscriberCount") || 0);
+    const backupType = String(backupSnap.get("backupType") || "MANUAL");
+    const logId = `restore_${nowMs}`;
+    await accountRef.collection("sync_logs").doc(logId).set({
+      logId,
+      userId: params.userId,
+      panelId: params.panelId,
+      eventType: "BACKUP_RESTORED",
+      status: "SUCCESS",
+      syncedCount: subscriberCount,
+      onlineCount: 0,
+      offlineCount: 0,
+      message: `Restored backup ${params.backupId} (${backupType}).`,
+      source: "CLOUD_BACKEND",
+      timestampMs: nowMs,
+      createdAt: FieldValue.serverTimestamp(),
+    });
+
+    return {
+      restoredPanelId: params.panelId,
+      subscriberCount,
+      backupType,
+    };
+  }
+
+  async sendNoticeFcmPush(noticeId: string, title: string, description: string, pushSequence: number): Promise<number> {
+    if (!this.messaging) return 0;
+    const tokensSnap = await this.db.collectionGroup("fcm_tokens").get();
+    const tokens = Array.from(
+      new Set(
+        tokensSnap.docs
+          .map((d) => (d.get("token") as string) || "")
+          .filter((t) => t.length >= 20)
+      )
+    );
+    if (tokens.length === 0) return 0;
+
+    let sent = 0;
+    for (let i = 0; i < tokens.length; i += 500) {
+      const chunk = tokens.slice(i, i + 500);
+      const res = await this.messaging.sendEachForMulticast({
+        tokens: chunk,
+        notification: {
+          title,
+          body: description.slice(0, 200),
+        },
+        data: {
+          noticeId,
+          title,
+          description: description.slice(0, 500),
+          pushSequence: String(pushSequence),
+          updatedAtMs: String(Date.now()),
+        },
+        android: {
+          priority: "high",
+          notification: {
+            channelId: "rocket_care_notices",
+          },
+        },
+      });
+      sent += res.successCount;
+    }
+    return sent;
+  }
+}

@@ -1,6 +1,9 @@
 package com.rocketisp.customer.data
 
+import android.annotation.SuppressLint
 import android.content.Context
+import android.os.Build
+import android.provider.Settings
 import com.google.firebase.Firebase
 import com.google.firebase.Timestamp
 import com.google.firebase.auth.FirebaseAuth
@@ -12,6 +15,7 @@ import com.google.firebase.firestore.FirebaseFirestoreException
 import com.google.firebase.firestore.snapshots
 import com.rocketisp.customer.R
 import com.rocketisp.customer.model.BillingProfile
+import com.rocketisp.customer.model.CloudPreferences
 import com.rocketisp.customer.model.ComplaintCategory
 import com.rocketisp.customer.model.ComplaintPriority
 import com.rocketisp.customer.model.ComplaintStatus
@@ -1179,9 +1183,226 @@ class CustomerPortalRepository(
     }
 
     private fun sha256Hex(raw: String): String {
-        val digest = java.security.MessageDigest.getInstance("SHA-256")
+        return java.security.MessageDigest.getInstance("SHA-256")
             .digest(raw.toByteArray(Charsets.UTF_8))
-        return digest.joinToString("") { "%02x".format(it) }
+            .joinToString("") { "%02x".format(it) }
+    }
+
+    @SuppressLint("HardwareIds")
+    fun resolveCustomerDeviceId(context: Context): String {
+        val androidId = runCatching {
+            Settings.Secure.getString(context.contentResolver, Settings.Secure.ANDROID_ID)
+        }.getOrNull().orEmpty().ifBlank { "${Build.BRAND}-${Build.MODEL}-care" }
+        return sha256Hex("$androidId:${context.packageName}").take(32)
+    }
+
+    suspend fun restorePppoeSessionFromCloud(userId: String): ActivePppoeSession? {
+        if (userId.isBlank()) return null
+        return try {
+            val profileSnap = db.collection("users").document(userId)
+                .collection("billing_profile").document(PROFILE_DOC_ID)
+                .get()
+                .await()
+            if (!profileSnap.exists()) return null
+            val linkedKey = PppoeClaimUtils.normalizeSubscriberKey(
+                profileSnap.safeStr("linkedSubscriberKey")
+            )
+            val subscriberId = profileSnap.safeStr("subscriberId").trim()
+            if (linkedKey.length >= 2) {
+                ActivePppoeSession(
+                    subscriberKey = linkedKey,
+                    subscriberId = subscriberId.ifBlank { linkedKey }
+                )
+            } else {
+                null
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.GET, "users/$userId/billing_profile/$PROFILE_DOC_ID")
+            null
+        }
+    }
+
+    suspend fun ensureCustomerCloudAccountAndDevice(
+        context: Context,
+        userId: String,
+        email: String,
+        displayName: String,
+        appVersionName: String,
+        initialLanguageCode: String = "EN"
+    ): Result<Unit> {
+        val uid = auth.currentUser?.uid ?: return Result.failure(IllegalStateException("Not signed in."))
+        if (uid != userId) return Result.failure(IllegalStateException("User mismatch."))
+        return try {
+            val safeEmail = email.trim().ifBlank { "$uid@rocket.local" }.take(160)
+            val safeName = displayName.trim().ifBlank { safeEmail.substringBefore('@') }.ifBlank { "Rocket Customer" }.take(80)
+            val accountRef = db.collection("cloud_accounts").document(uid)
+            val accSnap = accountRef.get().await()
+            if (!accSnap.exists()) {
+                accountRef.set(
+                    mapOf(
+                        "userId" to uid,
+                        "email" to safeEmail,
+                        "displayName" to safeName,
+                        "role" to "CUSTOMER",
+                        "activePanelId" to "",
+                        "syncStatus" to "CONNECTED",
+                        "syncErrorMessage" to "",
+                        "lastSyncAtMs" to 0L,
+                        "lastBackupAtMs" to 0L,
+                        "autoBackupEnabled" to true,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            } else {
+                accountRef.update(
+                    mapOf(
+                        "email" to safeEmail,
+                        "displayName" to safeName,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
+
+            val deviceId = resolveCustomerDeviceId(context)
+            val deviceRef = accountRef.collection("devices").document(deviceId)
+            val devSnap = deviceRef.get().await()
+            val revoked = devSnap.exists() && devSnap.getBoolean("revoked") == true
+            if (!revoked) {
+                val devName = listOf(Build.MANUFACTURER.orEmpty().trim(), Build.MODEL.orEmpty().trim())
+                    .filter { it.isNotBlank() }
+                    .distinct()
+                    .joinToString(" ")
+                    .ifBlank { "Android Phone" }
+                    .take(80)
+                val nowMs = System.currentTimeMillis()
+                if (!devSnap.exists()) {
+                    deviceRef.set(
+                        mapOf(
+                            "deviceId" to deviceId,
+                            "userId" to uid,
+                            "appId" to "rocket_care",
+                            "deviceName" to devName,
+                            "platform" to "ANDROID",
+                            "appVersionName" to appVersionName.ifBlank { "1.0" }.take(32),
+                            "authorized" to true,
+                            "revoked" to false,
+                            "lastActiveAtMs" to nowMs,
+                            "createdAt" to FieldValue.serverTimestamp(),
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    ).await()
+                } else {
+                    deviceRef.update(
+                        mapOf(
+                            "deviceName" to devName,
+                            "appVersionName" to appVersionName.ifBlank { "1.0" }.take(32),
+                            "authorized" to true,
+                            "revoked" to false,
+                            "lastActiveAtMs" to nowMs,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    ).await()
+                }
+            }
+
+            val prefRef = accountRef.collection("preferences").document("default")
+            if (!prefRef.get().await().exists()) {
+                val safeLang = if (initialLanguageCode.equals("BN", ignoreCase = true)) "BN" else "EN"
+                prefRef.set(
+                    mapOf(
+                        "userId" to uid,
+                        "language" to safeLang,
+                        "autoBackupEnabled" to true,
+                        "monitoringNotificationsEnabled" to true,
+                        "noticeAlertsEnabled" to true,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, "cloud_accounts/$userId")
+            Result.failure(mapFriendlyError(e))
+        }
+    }
+
+    fun observeDeviceRevoked(userId: String, deviceId: String): Flow<Boolean> {
+        if (userId.isBlank() || deviceId.isBlank()) return kotlinx.coroutines.flow.flowOf(false)
+        return flow {
+            val docRef = db.collection("cloud_accounts").document(userId)
+                .collection("devices").document(deviceId)
+            emitAll(
+                docRef.snapshots()
+                    .map { snap -> snap.exists() && snap.getBoolean("revoked") == true }
+                    .catch { error ->
+                        val firestoreError = generateSequence(error) { it.cause }
+                            .filterIsInstance<FirebaseFirestoreException>()
+                            .firstOrNull()
+                        if (firestoreError == null && error is CancellationException) throw error
+                        emit(false)
+                    }
+            )
+        }
+    }
+
+    fun observeCloudPreferences(userId: String): Flow<CloudPreferences?> {
+        if (userId.isBlank()) return kotlinx.coroutines.flow.flowOf(null)
+        return flow {
+            val docRef = db.collection("cloud_accounts").document(userId)
+                .collection("preferences").document("default")
+            emitAll(
+                docRef.snapshots()
+                    .map { snap ->
+                        if (!snap.exists()) null
+                        else CloudPreferences(
+                            userId = snap.safeStr("userId", userId),
+                            language = snap.safeStr("language", "EN"),
+                            autoBackupEnabled = snap.safeBool("autoBackupEnabled", true),
+                            monitoringNotificationsEnabled = snap.safeBool("monitoringNotificationsEnabled", true),
+                            noticeAlertsEnabled = snap.safeBool("noticeAlertsEnabled", true)
+                        )
+                    }
+                    .catch { error ->
+                        val firestoreError = generateSequence(error) { it.cause }
+                            .filterIsInstance<FirebaseFirestoreException>()
+                            .firstOrNull()
+                        if (firestoreError == null && error is CancellationException) throw error
+                        emit(null)
+                    }
+            )
+        }
+    }
+
+    suspend fun saveCloudLanguagePreference(userId: String, languageCode: String): Result<Unit> {
+        val uid = auth.currentUser?.uid ?: return Result.failure(IllegalStateException("Not signed in."))
+        if (uid != userId) return Result.failure(IllegalStateException("User mismatch."))
+        val safeLang = if (languageCode.equals("BN", ignoreCase = true)) "BN" else "EN"
+        val docRef = db.collection("cloud_accounts").document(uid)
+            .collection("preferences").document("default")
+        return try {
+            val snap = docRef.get().await()
+            docRef.set(
+                mapOf(
+                    "userId" to uid,
+                    "language" to safeLang,
+                    "autoBackupEnabled" to (snap.getBoolean("autoBackupEnabled") ?: true),
+                    "monitoringNotificationsEnabled" to (snap.getBoolean("monitoringNotificationsEnabled") ?: true),
+                    "noticeAlertsEnabled" to (snap.getBoolean("noticeAlertsEnabled") ?: true),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, docRef.path)
+            Result.failure(mapFriendlyError(e))
+        }
     }
 
     companion object {

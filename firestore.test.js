@@ -1128,6 +1128,34 @@ test("app_releases and APK chunks allow admin publish, signed-in read-only, and 
       updatedAt: new Date(Date.now() - 300),
     })
   );
+
+  // Admin writes version history and config/current + config/rollback; customer cannot modify or read private version history
+  const versionDoc = {
+    versionId: "v_000003",
+    appId: "rocket_care",
+    versionCode: 3,
+    versionName: "1.2",
+    releaseTag: "care-v1.2",
+    releaseStatus: "ACTIVE",
+    apkDownloadUrl: "https://updates.rocketisp.example/RocketCare-1.2.apk",
+    apkSha256: sha256Hex("care-1.2"),
+    signingCertSha256: sha256Hex("cert-1"),
+  };
+  await assertSucceeds(
+    adminDb.collection("app_releases").doc("rocket_care").collection("versions").doc("v_000003").set(versionDoc)
+  );
+  await assertSucceeds(
+    adminDb.collection("app_releases").doc("rocket_care").collection("config").doc("current").set(versionDoc)
+  );
+  await assertSucceeds(
+    aliceDb.collection("app_releases").doc("rocket_care").collection("config").doc("current").get()
+  );
+  await assertFails(
+    aliceDb.collection("app_releases").doc("rocket_care").collection("versions").doc("v_000003").get()
+  );
+  await assertFails(
+    aliceDb.collection("app_releases").doc("rocket_care").collection("config").doc("current").set(versionDoc)
+  );
 });
 
 test("Verified Admin syncs genuine ISP monitoring telemetry (peaks, timestamp, samples) and customers cannot tamper with it", async () => {
@@ -1314,4 +1342,232 @@ test("fcm_tokens enforce strict owner-only registration and cross-user isolation
     })
   );
 });
+
+test("Cloud Connect enforces server_vault lockout, role isolation, panel namespace isolation, and remote device revocation", async () => {
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const adminDb = testEnv
+    .authenticatedContext(ADMIN_UID, {
+      email: ADMIN_EMAIL,
+      email_verified: true,
+    })
+    .firestore();
+
+  const now = new Date(Date.now() - 1000);
+  const nowMs = Date.now() - 1000;
+
+  // 1. /server_vault is strictly inaccessible to ALL client SDKs (even Admin)
+  await assertFails(adminDb.collection("server_vault").doc(ADMIN_UID).get());
+  await assertFails(
+    adminDb.collection("server_vault").doc(ADMIN_UID).set({ secret: "abc" })
+  );
+  await assertFails(aliceDb.collection("server_vault").doc(ALICE_UID).get());
+
+  // 2. Customer Alice CANNOT self-assign role = ADMIN on /cloud_accounts
+  await assertFails(
+    aliceDb.collection("cloud_accounts").doc(ALICE_UID).set({
+      userId: ALICE_UID,
+      email: "alice@example.com",
+      displayName: "Alice",
+      role: "ADMIN",
+      activePanelId: "",
+      syncStatus: "CONNECTED",
+      lastSyncAtMs: 0,
+      lastBackupAtMs: 0,
+      autoBackupEnabled: true,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Customer Alice creates her own CUSTOMER Cloud Account
+  await assertSucceeds(
+    aliceDb.collection("cloud_accounts").doc(ALICE_UID).set({
+      userId: ALICE_UID,
+      email: "alice@example.com",
+      displayName: "Alice",
+      role: "CUSTOMER",
+      activePanelId: "",
+      syncStatus: "CONNECTED",
+      lastSyncAtMs: 0,
+      lastBackupAtMs: 0,
+      autoBackupEnabled: true,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Customer cannot list cloud_accounts or read another user's Cloud Account
+  await assertFails(unauthDb.collection("cloud_accounts").doc(ALICE_UID).get());
+  await assertFails(bobDb.collection("cloud_accounts").doc(ALICE_UID).get());
+  await assertFails(adminDb.collection("cloud_accounts").get());
+
+  // Customer cannot create ISP Panels or Admin devices under her account
+  await assertFails(
+    aliceDb.collection("cloud_accounts").doc(ALICE_UID).collection("panels").doc("p1").set({
+      panelId: "p1",
+      userId: ALICE_UID,
+      panelName: "Panel 1",
+      panelUrl: "https://rocketinternet.ispdigital.cloud",
+      panelUsername: "reseller1",
+      status: "ACTIVE",
+      credentialStatus: "VAULT_ENCRYPTED",
+      lastSuccessfulConnectionMs: nowMs,
+      lastSyncAtMs: nowMs,
+      subscriberCount: 0,
+      onlineCount: 0,
+      offlineCount: 0,
+      archivedAtMs: 0,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertFails(
+    aliceDb.collection("cloud_accounts").doc(ALICE_UID).collection("devices").doc("dev1").set({
+      deviceId: "dev1",
+      userId: ALICE_UID,
+      appId: "rocket_isp_manager",
+      deviceName: "Pixel 9",
+      platform: "ANDROID",
+      appVersionName: "1.2",
+      authorized: true,
+      revoked: false,
+      lastActiveAtMs: nowMs,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Customer registers Rocket Care device, and once revoked cannot self-unrevoke
+  await assertSucceeds(
+    aliceDb.collection("cloud_accounts").doc(ALICE_UID).collection("devices").doc("care_dev_1").set({
+      deviceId: "care_dev_1",
+      userId: ALICE_UID,
+      appId: "rocket_care",
+      deviceName: "Samsung A55",
+      platform: "ANDROID",
+      appVersionName: "1.2",
+      authorized: true,
+      revoked: false,
+      lastActiveAtMs: nowMs,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertSucceeds(
+    aliceDb.collection("cloud_accounts").doc(ALICE_UID).collection("devices").doc("care_dev_1").update({
+      authorized: false,
+      revoked: true,
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+  await assertFails(
+    aliceDb.collection("cloud_accounts").doc(ALICE_UID).collection("devices").doc("care_dev_1").update({
+      authorized: true,
+      revoked: false,
+      updatedAt: new Date(Date.now() - 300),
+    })
+  );
+
+  // Admin creates Admin Cloud Account + ISP Panel (must NOT expose panelPassword!) + Backup + Sync Log
+  await assertSucceeds(
+    adminDb.collection("cloud_accounts").doc(ADMIN_UID).set({
+      userId: ADMIN_UID,
+      email: ADMIN_EMAIL,
+      displayName: "Rocket Admin",
+      role: "ADMIN",
+      activePanelId: "panel_main_1",
+      syncStatus: "CONNECTED",
+      lastSyncAtMs: nowMs,
+      lastBackupAtMs: nowMs,
+      autoBackupEnabled: true,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertFails(
+    adminDb.collection("cloud_accounts").doc(ADMIN_UID).collection("panels").doc("panel_main_1").set({
+      panelId: "panel_main_1",
+      userId: ADMIN_UID,
+      panelName: "Primary ISP Panel",
+      panelUrl: "https://rocketinternet.ispdigital.cloud",
+      panelUsername: "admin",
+      panelPassword: "plaintext_forbidden",
+      status: "ACTIVE",
+      credentialStatus: "VAULT_ENCRYPTED",
+      lastSuccessfulConnectionMs: nowMs,
+      lastSyncAtMs: nowMs,
+      subscriberCount: 10,
+      onlineCount: 8,
+      offlineCount: 2,
+      archivedAtMs: 0,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertSucceeds(
+    adminDb.collection("cloud_accounts").doc(ADMIN_UID).collection("panels").doc("panel_main_1").set({
+      panelId: "panel_main_1",
+      userId: ADMIN_UID,
+      panelName: "Primary ISP Panel",
+      panelUrl: "https://rocketinternet.ispdigital.cloud",
+      panelUsername: "admin",
+      status: "ACTIVE",
+      credentialStatus: "VAULT_ENCRYPTED",
+      lastSuccessfulConnectionMs: nowMs,
+      lastSyncAtMs: nowMs,
+      subscriberCount: 10,
+      onlineCount: 8,
+      offlineCount: 2,
+      archivedAtMs: 0,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertSucceeds(
+    adminDb
+      .collection("cloud_accounts")
+      .doc(ADMIN_UID)
+      .collection("panels")
+      .doc("panel_main_1")
+      .collection("backups")
+      .doc("bk_1")
+      .set({
+        backupId: "bk_1",
+        userId: ADMIN_UID,
+        panelId: "panel_main_1",
+        panelUrl: "https://rocketinternet.ispdigital.cloud",
+        backupType: "MANUAL",
+        subscriberCount: 10,
+        activeNoticeCount: 1,
+        summary: "Manual snapshot of 10 subscribers",
+        payloadJson: "{\"subscriberCount\":10}",
+        createdAtMs: nowMs,
+        createdAt: now,
+      })
+  );
+  await assertSucceeds(
+    adminDb.collection("cloud_accounts").doc(ADMIN_UID).collection("sync_logs").doc("log_1").set({
+      logId: "log_1",
+      userId: ADMIN_UID,
+      panelId: "panel_main_1",
+      eventType: "PANEL_SYNC",
+      status: "SUCCESS",
+      syncedCount: 10,
+      onlineCount: 8,
+      offlineCount: 2,
+      message: "Synced 10 subscribers cleanly",
+      source: "ANDROID_ADMIN",
+      timestampMs: nowMs,
+      createdAt: now,
+    })
+  );
+  await assertFails(
+    adminDb.collection("cloud_accounts").doc(ADMIN_UID).collection("sync_logs").doc("log_1").update({
+      status: "ERROR",
+    })
+  );
+});
+
 

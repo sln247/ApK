@@ -19,14 +19,21 @@ data class AppReleaseInfo(
     val packageName: String = "",
     val versionCode: Int = 0,
     val versionName: String = "",
+    val releaseTag: String = "",
     val releaseNotes: String = "",
     val deliveryMode: String = AppUpdateConstants.DELIVERY_MODE_FIRESTORE_CHUNKS,
     val packageBundleId: String = "",
     val chunkCount: Int = 0,
     val apkSizeBytes: Long = 0L,
     val apkSha256: String = "",
+    val signingCertSha256: String = "",
     val apkDownloadUrl: String = "",
     val isMandatory: Boolean = false,
+    val minSupportedVersionCode: Int = 0,
+    val releaseStatus: String = "ACTIVE",
+    val releaseDateMs: Long = 0L,
+    val isRollback: Boolean = false,
+    val rollbackFromVersionCode: Int = 0,
     val publishedByUid: String = "",
     val createdAt: Timestamp? = null,
     val updatedAt: Timestamp? = null
@@ -42,6 +49,7 @@ data class AppReleaseInfo(
                 packageName = snapshot.getString("packageName").orEmpty(),
                 versionCode = versionCode,
                 versionName = snapshot.getString("versionName").orEmpty(),
+                releaseTag = snapshot.getString("releaseTag").orEmpty(),
                 releaseNotes = snapshot.getString("releaseNotes").orEmpty(),
                 deliveryMode = snapshot.getString("deliveryMode").orEmpty()
                     .ifBlank { AppUpdateConstants.DELIVERY_MODE_FIRESTORE_CHUNKS },
@@ -49,8 +57,16 @@ data class AppReleaseInfo(
                 chunkCount = snapshot.getLong("chunkCount")?.toInt() ?: 0,
                 apkSizeBytes = snapshot.getLong("apkSizeBytes") ?: 0L,
                 apkSha256 = snapshot.getString("apkSha256").orEmpty(),
+                signingCertSha256 = snapshot.getString("signingCertSha256").orEmpty(),
                 apkDownloadUrl = snapshot.getString("apkDownloadUrl").orEmpty(),
-                isMandatory = snapshot.getBoolean("isMandatory") ?: false,
+                isMandatory = snapshot.getBoolean("isMandatory")
+                    ?: snapshot.getBoolean("mandatory")
+                    ?: false,
+                minSupportedVersionCode = snapshot.getLong("minSupportedVersionCode")?.toInt() ?: 0,
+                releaseStatus = snapshot.getString("releaseStatus").orEmpty().ifBlank { "ACTIVE" },
+                releaseDateMs = snapshot.getLong("releaseDateMs") ?: 0L,
+                isRollback = snapshot.getBoolean("isRollback") ?: false,
+                rollbackFromVersionCode = snapshot.getLong("rollbackFromVersionCode")?.toInt() ?: 0,
                 publishedByUid = snapshot.getString("publishedByUid").orEmpty(),
                 createdAt = snapshot.getTimestamp("createdAt", DocumentSnapshot.ServerTimestampBehavior.ESTIMATE),
                 updatedAt = snapshot.getTimestamp("updatedAt", DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
@@ -58,6 +74,22 @@ data class AppReleaseInfo(
         }
     }
 }
+
+data class ReleaseHistoryItem(
+    val versionId: String,
+    val appId: String,
+    val versionCode: Int,
+    val versionName: String,
+    val releaseTag: String,
+    val releaseStatus: String,
+    val mandatory: Boolean,
+    val minSupportedVersionCode: Int,
+    val apkSha256: String,
+    val signingCertSha256: String,
+    val releaseNotes: String,
+    val releaseDateMs: Long,
+    val isRollback: Boolean = false
+)
 
 sealed interface InAppUpdateDownloadState {
     data object Idle : InAppUpdateDownloadState

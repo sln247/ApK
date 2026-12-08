@@ -1,0 +1,305 @@
+name: Release Rocket ISP Manager (:app)
+
+on:
+  push:
+    branches:
+      - main
+      - master
+    paths:
+      - "app/**"
+      - "gradle/**"
+      - "build.gradle.kts"
+      - "settings.gradle.kts"
+      - ".github/workflows/release-manager.yml"
+    tags:
+      - "manager-v*"
+  workflow_dispatch:
+    inputs:
+      version_name:
+        description: "Manager release version name (e.g. 1.3.0)"
+        required: false
+        default: ""
+      version_code:
+        description: "Optional explicit Manager versionCode (must be > previous)"
+        required: false
+        default: ""
+      min_supported_version_code:
+        description: "Optional minimum supported Manager versionCode"
+        required: false
+        default: "0"
+      release_notes:
+        description: "Release notes for Rocket ISP Manager"
+        required: false
+        default: "Rocket ISP Manager signed release with centralized updates, admin rollback controls, and Cloud Connect."
+      mandatory:
+        description: "Force mandatory update prompt"
+        type: boolean
+        required: false
+        default: false
+      is_rollback:
+        description: "Mark this release as a forward-version rollback build"
+        type: boolean
+        required: false
+        default: false
+
+concurrency:
+  group: release-manager-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  build_and_release_manager:
+    name: Build, Verify & Release Rocket ISP Manager
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout monorepo
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Set up Gradle cache
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Decode & Verify Release Keystore
+        id: keystore
+        env:
+          KEYSTORE_B64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD || secrets.RELEASE_KEYSTORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD || secrets.RELEASE_KEY_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS || 'upload' }}
+        run: |
+          if [ -z "$KEYSTORE_B64" ] || [ -z "$STORE_PASSWORD" ] || [ -z "$KEY_PASSWORD" ]; then
+            echo "::error::Missing required signing secrets (RELEASE_KEYSTORE_BASE64 and STORE_PASSWORD/RELEASE_KEYSTORE_PASSWORD + KEY_PASSWORD/RELEASE_KEY_PASSWORD)."
+            exit 1
+          fi
+
+          KEYSTORE_FILE="${RUNNER_TEMP}/rocket-release.jks"
+          printf '%s' "$KEYSTORE_B64" | tr -d '\n\r ' | base64 -d > "$KEYSTORE_FILE"
+          if [ ! -s "$KEYSTORE_FILE" ]; then
+            echo "::error::Decoded keystore file is empty."
+            exit 1
+          fi
+
+          KEYTOOL_OUT=$(keytool -list -v -keystore "$KEYSTORE_FILE" -storepass:env STORE_PASSWORD -alias "$KEY_ALIAS")
+          if [ -z "$KEYTOOL_OUT" ]; then
+            echo "::error::Keystore alias '$KEY_ALIAS' not found or could not be read."
+            exit 1
+          fi
+
+          CERT_SHA256=$(printf '%s\n' "$KEYTOOL_OUT" | awk -F'SHA256:' '/SHA256:/ {gsub(/[^0-9A-Fa-f]/, "", $2); print tolower($2); exit}')
+          if ! printf '%s' "$CERT_SHA256" | grep -Eq '^[a-f0-9]{64}$'; then
+            echo "::error::Failed to extract valid SHA-256 certificate fingerprint from keystore."
+            exit 1
+          fi
+          echo "cert_sha256=${CERT_SHA256}" >> "$GITHUB_OUTPUT"
+          echo "Verified release keystore alias '${KEY_ALIAS}' (cert SHA-256: ${CERT_SHA256})."
+
+      - name: Compute independent Manager version metadata
+        id: meta
+        env:
+          INPUT_VERSION_NAME: ${{ github.event.inputs.version_name }}
+          INPUT_VERSION_CODE: ${{ github.event.inputs.version_code }}
+          INPUT_MIN_SUPPORTED: ${{ github.event.inputs.min_supported_version_code }}
+          INPUT_NOTES: ${{ github.event.inputs.release_notes }}
+        run: |
+          BASE_CODE=$(awk -F'=' '/^VERSION_CODE=/{gsub(/[^0-9]/,"",$2); print $2}' app/version.properties | tail -n 1)
+          BASE_NAME=$(awk -F'=' '/^VERSION_NAME=/{gsub(/[\r\n ]/,"",$2); print $2}' app/version.properties | tail -n 1)
+          BASE_CODE=${BASE_CODE:-3}
+          BASE_NAME=${BASE_NAME:-1.2}
+
+          if [ -n "$INPUT_VERSION_CODE" ]; then
+            if ! printf '%s' "$INPUT_VERSION_CODE" | grep -Eq '^[0-9]+$' || [ "$INPUT_VERSION_CODE" -lt 1 ]; then
+              echo "::error::Invalid workflow_dispatch version_code: $INPUT_VERSION_CODE"
+              exit 1
+            fi
+            VERSION_CODE="$INPUT_VERSION_CODE"
+          else
+            VERSION_CODE=$((BASE_CODE + 10 + ${GITHUB_RUN_NUMBER:-1}))
+          fi
+
+          if [ "${{ github.ref_type }}" = "tag" ]; then
+            RAW_TAG="${{ github.ref_name }}"
+            VERSION_NAME="${RAW_TAG#manager-v}"
+            VERSION_NAME="${VERSION_NAME#v}"
+            TAG_NAME="$RAW_TAG"
+          elif [ -n "$INPUT_VERSION_NAME" ]; then
+            VERSION_NAME="$INPUT_VERSION_NAME"
+            TAG_NAME="manager-v${VERSION_NAME}-b${VERSION_CODE}"
+          else
+            VERSION_NAME="${BASE_NAME}.${GITHUB_RUN_NUMBER:-1}"
+            TAG_NAME="manager-v${VERSION_NAME}"
+          fi
+
+          MIN_SUPPORTED=${INPUT_MIN_SUPPORTED:-0}
+          if ! printf '%s' "$MIN_SUPPORTED" | grep -Eq '^[0-9]+$'; then
+            MIN_SUPPORTED=0
+          fi
+
+          echo "version_code=${VERSION_CODE}" >> "$GITHUB_OUTPUT"
+          echo "version_name=${VERSION_NAME}" >> "$GITHUB_OUTPUT"
+          echo "tag_name=${TAG_NAME}" >> "$GITHUB_OUTPUT"
+          echo "min_supported=${MIN_SUPPORTED}" >> "$GITHUB_OUTPUT"
+          echo "Manager release target: ${TAG_NAME} (versionName=${VERSION_NAME}, versionCode=${VERSION_CODE})"
+
+      - name: Run Rocket ISP Manager unit & Robolectric tests
+        run: ./gradlew :app:testDebugUnitTest
+
+      - name: Build Signed Release APK (:app)
+        env:
+          KEYSTORE_PATH: ${{ runner.temp }}/rocket-release.jks
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD || secrets.RELEASE_KEYSTORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD || secrets.RELEASE_KEY_PASSWORD }}
+          CLOUD_CONNECT_BASE_URL: ${{ secrets.CLOUD_CONNECT_BASE_URL || vars.CLOUD_CONNECT_BASE_URL }}
+        run: |
+          ./gradlew :app:assembleRelease \
+            -PmanagerVersionCode="${{ steps.meta.outputs.version_code }}" \
+            -PmanagerVersionName="${{ steps.meta.outputs.version_name }}" \
+            -PgithubRepo="${{ github.repository }}" \
+            -PcloudConnectBaseUrl="${CLOUD_CONNECT_BASE_URL:-}"
+
+      - name: Verify APK Signing Certificate & Generate Manifest
+        id: pkg
+        env:
+          EXPECTED_CERT_SHA256: ${{ steps.keystore.outputs.cert_sha256 }}
+          CERT_SHA: ${{ steps.keystore.outputs.cert_sha256 }}
+          V_CODE: ${{ steps.meta.outputs.version_code }}
+          V_NAME: ${{ steps.meta.outputs.version_name }}
+          R_TAG: ${{ steps.meta.outputs.tag_name }}
+          DL_URL: "https://github.com/${{ github.repository }}/releases/download/${{ steps.meta.outputs.tag_name }}/RocketISPManager.apk"
+          GH_REPO: ${{ github.repository }}
+          MIN_SUPPORTED: ${{ steps.meta.outputs.min_supported }}
+          MANDATORY: ${{ github.event.inputs.mandatory || 'false' }}
+          IS_ROLLBACK: ${{ github.event.inputs.is_rollback || 'false' }}
+          RELEASE_NOTES: ${{ github.event.inputs.release_notes || 'Rocket ISP Manager signed release build.' }}
+        run: |
+          mkdir -p release-assets
+          cp app/build/outputs/apk/release/app-release.apk release-assets/RocketISPManager.apk
+
+          APKSIGNER=$(find "${ANDROID_HOME}/build-tools" -name "apksigner" | sort -V | tail -n 1)
+          if [ -z "$APKSIGNER" ]; then
+            echo "::error::apksigner not found under ANDROID_HOME/build-tools"
+            exit 1
+          fi
+
+          VERIFY_OUT=$("$APKSIGNER" verify --print-certs --verbose release-assets/RocketISPManager.apk)
+          printf '%s\n' "$VERIFY_OUT"
+
+          APK_CERT_SHA256=$(printf '%s\n' "$VERIFY_OUT" | awk '/Signer #1 certificate SHA-256 digest:/ {gsub(/[^0-9A-Fa-f]/, "", $NF); print tolower($NF); exit}')
+          if [ -z "$APK_CERT_SHA256" ] || [ "$APK_CERT_SHA256" != "$EXPECTED_CERT_SHA256" ]; then
+            echo "::error::APK signing certificate mismatch! Expected=$EXPECTED_CERT_SHA256 Actual=${APK_CERT_SHA256:-none}. Aborting release."
+            exit 1
+          fi
+
+          APK_SHA256=$(sha256sum release-assets/RocketISPManager.apk | awk '{print tolower($1)}')
+          APK_SIZE=$(wc -c < release-assets/RocketISPManager.apk | tr -d ' ')
+          printf '%s  RocketISPManager.apk\n' "$APK_SHA256" > release-assets/RocketISPManager.apk.sha256
+          export APK_SHA="$APK_SHA256"
+          export APK_SIZE="$APK_SIZE"
+
+          python3 - <<'PY'
+          import json, os
+          app_payload = {
+              "appId": "rocket_isp_manager",
+              "appName": "Rocket ISP Manager",
+              "packageName": "com.rocketisp.manager",
+              "versionCode": int(os.environ["V_CODE"]),
+              "versionName": os.environ["V_NAME"],
+              "releaseTag": os.environ["R_TAG"],
+              "assetName": "RocketISPManager.apk",
+              "apkDownloadUrl": os.environ["DL_URL"],
+              "sha256": os.environ["APK_SHA"],
+              "sizeBytes": int(os.environ["APK_SIZE"]),
+              "signingCertSha256": os.environ["CERT_SHA"],
+              "mandatory": os.environ["MANDATORY"].lower() == "true",
+              "minSupportedVersionCode": int(os.environ["MIN_SUPPORTED"]),
+              "isRollback": os.environ["IS_ROLLBACK"].lower() == "true",
+              "releaseNotes": os.environ["RELEASE_NOTES"]
+          }
+          manifest = {
+              "repo": os.environ["GH_REPO"],
+              "tag": os.environ["R_TAG"],
+              "appId": "rocket_isp_manager",
+              "apps": {
+                  "rocket_isp_manager": app_payload
+              }
+          }
+          with open("release-assets/manager-release-manifest.json", "w", encoding="utf-8") as f:
+              json.dump(manifest, f, indent=2)
+
+          publish_payload = {
+              "versionCode": app_payload["versionCode"],
+              "versionName": app_payload["versionName"],
+              "releaseTag": app_payload["releaseTag"],
+              "apkDownloadUrl": app_payload["apkDownloadUrl"],
+              "apkSha256": app_payload["sha256"],
+              "apkSizeBytes": app_payload["sizeBytes"],
+              "signingCertSha256": app_payload["signingCertSha256"],
+              "releaseNotes": app_payload["releaseNotes"],
+              "mandatory": app_payload["mandatory"],
+              "minSupportedVersionCode": app_payload["minSupportedVersionCode"],
+              "deliveryMode": "DIRECT_HTTPS",
+              "packageBundleId": f"gh:{os.environ['GH_REPO']}",
+              "isRollback": app_payload["isRollback"]
+          }
+          with open("release-assets/central-publish-payload.json", "w", encoding="utf-8") as f:
+              json.dump(publish_payload, f, indent=2)
+          PY
+
+      - name: Upload Manager workflow artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: rocket-isp-manager-release-${{ steps.meta.outputs.version_code }}
+          path: |
+            release-assets/RocketISPManager.apk
+            release-assets/RocketISPManager.apk.sha256
+            release-assets/manager-release-manifest.json
+          retention-days: 30
+
+      - name: Publish GitHub Release (Rocket ISP Manager)
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag_name }}
+          name: "Rocket ISP Manager v${{ steps.meta.outputs.version_name }} (Build ${{ steps.meta.outputs.version_code }})"
+          make_latest: false
+          body: |
+            Signed release build for **Rocket ISP Manager** (`com.rocketisp.manager`).
+            - rocket_isp_manager_versionCode: ${{ steps.meta.outputs.version_code }}
+            - versionName: ${{ steps.meta.outputs.version_name }}
+            - mandatory: ${{ github.event.inputs.mandatory || 'false' }}
+            - minSupportedVersionCode: ${{ steps.meta.outputs.min_supported }}
+            - signingCertSha256: `${{ steps.keystore.outputs.cert_sha256 }}`
+          files: |
+            release-assets/RocketISPManager.apk
+            release-assets/RocketISPManager.apk.sha256
+            release-assets/manager-release-manifest.json
+
+      - name: Publish Release Metadata to Central Update Server
+        env:
+          CLOUD_CONNECT_BASE_URL: ${{ secrets.CLOUD_CONNECT_BASE_URL || vars.CLOUD_CONNECT_BASE_URL }}
+          CLOUD_CONNECT_CI_TOKEN: ${{ secrets.CLOUD_CONNECT_CI_TOKEN }}
+        run: |
+          if [ -z "$CLOUD_CONNECT_BASE_URL" ] || [ -z "$CLOUD_CONNECT_CI_TOKEN" ]; then
+            echo "::notice::Skipping central update server publish because CLOUD_CONNECT_BASE_URL or CLOUD_CONNECT_CI_TOKEN is not configured."
+            exit 0
+          fi
+          BASE_URL="${CLOUD_CONNECT_BASE_URL%/}"
+          curl -fsS -X POST "${BASE_URL}/v1/updates/rocket_isp_manager/publish" \
+            -H "Content-Type: application/json" \
+            -H "X-CI-Publish-Token: ${CLOUD_CONNECT_CI_TOKEN}" \
+            --data-binary @release-assets/central-publish-payload.json
+          echo ""
+          echo "Published Rocket ISP Manager release metadata to Central Update Server."
+
+      - name: Clean up temporary keystore
+        if: always()
+        run: rm -f "${RUNNER_TEMP}/rocket-release.jks"

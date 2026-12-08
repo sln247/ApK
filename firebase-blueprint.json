@@ -653,6 +653,146 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["userId", "subscriberKey", "token", "platform", "appId", "appVersionCode", "updatedAt"]
+    },
+    "CloudAccount": {
+      "title": "CloudAccount",
+      "description": "Centralized Rocket Cloud Connect user account permanently bound to Gmail UID",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "email": { "type": "string" },
+        "displayName": { "type": "string" },
+        "role": { "type": "string", "enum": ["ADMIN", "CUSTOMER"] },
+        "activePanelId": { "type": "string" },
+        "syncStatus": { "type": "string", "enum": ["CONNECTED", "SYNCING", "PANEL_AUTH_REQUIRED", "ERROR", "DISCONNECTED"] },
+        "syncErrorMessage": { "type": "string" },
+        "lastSyncAtMs": { "type": "integer" },
+        "lastBackupAtMs": { "type": "integer" },
+        "autoBackupEnabled": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "userId", "email", "displayName", "role", "activePanelId",
+        "syncStatus", "lastSyncAtMs", "lastBackupAtMs", "autoBackupEnabled",
+        "createdAt", "updatedAt"
+      ]
+    },
+    "IspPanelConfig": {
+      "title": "IspPanelConfig",
+      "description": "ISP Panel connection metadata (passwords encrypted server-side in /server_vault)",
+      "type": "object",
+      "properties": {
+        "panelId": { "type": "string" },
+        "userId": { "type": "string" },
+        "panelName": { "type": "string" },
+        "panelUrl": { "type": "string" },
+        "panelUsername": { "type": "string" },
+        "status": { "type": "string", "enum": ["ACTIVE", "ARCHIVED", "AUTH_REQUIRED", "DISCONNECTED"] },
+        "credentialStatus": { "type": "string", "enum": ["VAULT_ENCRYPTED", "UNSET", "AUTH_FAILED"] },
+        "lastSuccessfulConnectionMs": { "type": "integer" },
+        "lastSyncAtMs": { "type": "integer" },
+        "lastSyncError": { "type": "string" },
+        "subscriberCount": { "type": "integer" },
+        "onlineCount": { "type": "integer" },
+        "offlineCount": { "type": "integer" },
+        "archivedAtMs": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "panelId", "userId", "panelName", "panelUrl", "panelUsername",
+        "status", "credentialStatus", "lastSuccessfulConnectionMs", "lastSyncAtMs",
+        "subscriberCount", "onlineCount", "offlineCount", "archivedAtMs",
+        "createdAt", "updatedAt"
+      ]
+    },
+    "CloudBackupRecord": {
+      "title": "CloudBackupRecord",
+      "description": "Historical cloud backup snapshot tied to a specific Panel namespace",
+      "type": "object",
+      "properties": {
+        "backupId": { "type": "string" },
+        "userId": { "type": "string" },
+        "panelId": { "type": "string" },
+        "panelUrl": { "type": "string" },
+        "backupType": { "type": "string", "enum": ["AUTO", "MANUAL", "PRE_PANEL_SWITCH"] },
+        "subscriberCount": { "type": "integer" },
+        "activeNoticeCount": { "type": "integer" },
+        "summary": { "type": "string" },
+        "payloadJson": { "type": "string" },
+        "createdAtMs": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "backupId", "userId", "panelId", "panelUrl", "backupType",
+        "subscriberCount", "activeNoticeCount", "summary", "payloadJson",
+        "createdAtMs", "createdAt"
+      ]
+    },
+    "CloudDeviceInfo": {
+      "title": "CloudDeviceInfo",
+      "description": "Authorized device record supporting multi-device login and remote revocation",
+      "type": "object",
+      "properties": {
+        "deviceId": { "type": "string" },
+        "userId": { "type": "string" },
+        "appId": { "type": "string", "enum": ["rocket_care", "rocket_isp_manager"] },
+        "deviceName": { "type": "string" },
+        "platform": { "type": "string", "enum": ["ANDROID"] },
+        "appVersionName": { "type": "string" },
+        "authorized": { "type": "boolean" },
+        "revoked": { "type": "boolean" },
+        "lastActiveAtMs": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "deviceId", "userId", "appId", "deviceName", "platform",
+        "appVersionName", "authorized", "revoked", "lastActiveAtMs",
+        "createdAt", "updatedAt"
+      ]
+    },
+    "CloudSyncLogEntry": {
+      "title": "CloudSyncLogEntry",
+      "description": "Cloud sync & audit log record per user and panel",
+      "type": "object",
+      "properties": {
+        "logId": { "type": "string" },
+        "userId": { "type": "string" },
+        "panelId": { "type": "string" },
+        "eventType": { "type": "string" },
+        "status": { "type": "string", "enum": ["SUCCESS", "WARNING", "ERROR"] },
+        "syncedCount": { "type": "integer" },
+        "onlineCount": { "type": "integer" },
+        "offlineCount": { "type": "integer" },
+        "message": { "type": "string" },
+        "source": { "type": "string" },
+        "timestampMs": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "logId", "userId", "panelId", "eventType", "status",
+        "syncedCount", "onlineCount", "offlineCount", "message",
+        "source", "timestampMs", "createdAt"
+      ]
+    },
+    "CloudPreferences": {
+      "title": "CloudPreferences",
+      "description": "Cloud-synced app settings and preferences restored across devices and reinstalls",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "language": { "type": "string", "enum": ["EN", "BN"] },
+        "autoBackupEnabled": { "type": "boolean" },
+        "monitoringNotificationsEnabled": { "type": "boolean" },
+        "noticeAlertsEnabled": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "userId", "language", "autoBackupEnabled",
+        "monitoringNotificationsEnabled", "noticeAlertsEnabled", "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -671,6 +811,34 @@
     "/users/{userId}/fcm_tokens/{tokenId}": {
       "schema": { "$ref": "#/entities/FcmDeviceToken" },
       "description": "Per-user registered FCM push tokens keyed by SHA-256 hash"
+    },
+    "/cloud_accounts/{userId}": {
+      "schema": { "$ref": "#/entities/CloudAccount" },
+      "description": "Centralized Rocket Cloud Connect account owned exclusively by userId"
+    },
+    "/cloud_accounts/{userId}/panels/{panelId}": {
+      "schema": { "$ref": "#/entities/IspPanelConfig" },
+      "description": "Multi-panel ISP connection profiles isolated by panelId namespace"
+    },
+    "/cloud_accounts/{userId}/panels/{panelId}/subscribers/{subscriberKey}": {
+      "schema": { "$ref": "#/entities/SyncedSubscriber" },
+      "description": "Panel-namespaced subscriber & telemetry snapshots preventing cross-panel data mixing"
+    },
+    "/cloud_accounts/{userId}/panels/{panelId}/backups/{backupId}": {
+      "schema": { "$ref": "#/entities/CloudBackupRecord" },
+      "description": "Historical backups per panel preserved across panel switches"
+    },
+    "/cloud_accounts/{userId}/devices/{deviceId}": {
+      "schema": { "$ref": "#/entities/CloudDeviceInfo" },
+      "description": "Authorized mobile devices with remote revocation support"
+    },
+    "/cloud_accounts/{userId}/sync_logs/{logId}": {
+      "schema": { "$ref": "#/entities/CloudSyncLogEntry" },
+      "description": "Cloud sync & error audit logs"
+    },
+    "/cloud_accounts/{userId}/preferences/{prefId}": {
+      "schema": { "$ref": "#/entities/CloudPreferences" },
+      "description": "Cloud-synced user preferences"
     },
     "/isp_config/{configId}": {
       "schema": { "$ref": "#/entities/IspPublicConfig" },
@@ -711,6 +879,14 @@
     "/app_releases/{appId}/packages/{bundleId}/chunks/{chunkId}": {
       "schema": { "$ref": "#/entities/AppReleaseChunk" },
       "description": "Chunked APK binary segments for built-in in-app updates without third-party websites"
+    },
+    "/app_releases/{appId}/versions/{versionId}": {
+      "schema": { "$ref": "#/entities/AppRelease" },
+      "description": "Immutable release history snapshots supporting rollback, disable/enable, and cert verification"
+    },
+    "/app_releases/{appId}/config/{configDoc}": {
+      "schema": { "$ref": "#/entities/AppRelease" },
+      "description": "Centralized current and rollback configuration pointers per application"
     }
   }
 }

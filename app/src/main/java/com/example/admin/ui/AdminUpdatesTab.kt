@@ -75,9 +75,13 @@ import com.example.updater.ApkFileInspection
 import com.example.updater.ApkUploadProgress
 import com.example.updater.AppReleaseInfo
 import com.example.updater.AppUpdateConstants
+import com.example.updater.CentralAppReleaseStatus
 import com.example.updater.GitHubReleaseSnapshot
 import com.example.updater.GitHubReleaseUpdater
 import com.example.updater.InAppUpdateManager
+import com.example.updater.ReleaseHistoryItem
+import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.Restore
 import kotlinx.coroutines.launch
 import java.io.File
 
@@ -92,6 +96,11 @@ fun AdminUpdatesTab(
     uploadSuccess: String? = null,
     inspectedApk: ApkFileInspection? = null,
     githubSnapshot: GitHubReleaseSnapshot? = null,
+    managerHistory: CentralAppReleaseStatus? = null,
+    careHistory: CentralAppReleaseStatus? = null,
+    onRefreshHistory: () -> Unit = {},
+    onToggleReleaseStatus: (appId: String, enabled: Boolean?, mandatory: Boolean?, minSupportedCode: Int?) -> Unit = { _, _, _, _ -> },
+    onRollbackRelease: (appId: String, targetVersionId: String, newVersionCodeText: String, newVersionName: String, reason: String) -> Unit = { _, _, _, _, _ -> },
     onSetInspectedApk: (ApkFileInspection?) -> Unit = {},
     onResetUploadCache: () -> Unit = {},
     onSyncGitHubReleases: (repo: String, pushToCloud: Boolean, isMandatory: Boolean) -> Unit = { _, _, _ -> },
@@ -922,6 +931,347 @@ fun AdminUpdatesTab(
                             text = if (uploadProgress != null) "Uploading $targetName…" else "Push Cloud Update for $targetName",
                             fontWeight = FontWeight.Bold
                         )
+                    }
+                }
+            }
+        }
+
+        ReleaseHistoryAndRollbackCard(
+            selectedAppId = selectedAppId,
+            onSelectAppId = { selectedAppId = it },
+            history = if (selectedAppId == AppUpdateConstants.APP_ID_CARE) careHistory else managerHistory,
+            isBusy = isBusy,
+            fieldColors = fieldColors,
+            onRefreshHistory = onRefreshHistory,
+            onToggleReleaseStatus = onToggleReleaseStatus,
+            onRollbackRelease = onRollbackRelease
+        )
+    }
+}
+
+@Composable
+private fun ReleaseHistoryAndRollbackCard(
+    selectedAppId: String,
+    onSelectAppId: (String) -> Unit,
+    history: CentralAppReleaseStatus?,
+    isBusy: Boolean,
+    fieldColors: androidx.compose.material3.TextFieldColors,
+    onRefreshHistory: () -> Unit,
+    onToggleReleaseStatus: (appId: String, enabled: Boolean?, mandatory: Boolean?, minSupportedCode: Int?) -> Unit,
+    onRollbackRelease: (appId: String, targetVersionId: String, newVersionCodeText: String, newVersionName: String, reason: String) -> Unit
+) {
+    var pendingRollbackTarget by remember { mutableStateOf<ReleaseHistoryItem?>(null) }
+    var forwardVersionCodeText by rememberSaveable { mutableStateOf("") }
+    var forwardVersionName by rememberSaveable { mutableStateOf("") }
+    var rollbackReason by rememberSaveable { mutableStateOf("Restoring previous verified stable release.") }
+
+    val currentItem = history?.current
+    val currentStatus = currentItem?.releaseStatus ?: "ACTIVE"
+    val isCurrentlyEnabled = currentStatus != "DISABLED"
+    val isCurrentlyMandatory = currentItem?.mandatory ?: false
+
+    Surface(
+        color = MaterialTheme.colorScheme.surface,
+        shape = RoundedCornerShape(18.dp),
+        shadowElevation = 2.dp,
+        modifier = Modifier
+            .fillMaxWidth()
+            .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(18.dp))
+            .testTag("admin_release_history_card")
+    ) {
+        Column(
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+            modifier = Modifier.padding(14.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                    Icon(
+                        imageVector = Icons.Rounded.History,
+                        contentDescription = null,
+                        tint = RoyalBlue,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = "Release History & Safe Rollback",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+                IconButton(
+                    onClick = onRefreshHistory,
+                    enabled = !isBusy,
+                    modifier = Modifier
+                        .size(48.dp)
+                        .testTag("admin_refresh_history_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Refresh,
+                        contentDescription = "Refresh release history",
+                        tint = RoyalBlue
+                    )
+                }
+            }
+
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                FilterChip(
+                    selected = selectedAppId == AppUpdateConstants.APP_ID_CARE,
+                    onClick = {
+                        onSelectAppId(AppUpdateConstants.APP_ID_CARE)
+                        pendingRollbackTarget = null
+                    },
+                    label = { Text("Rocket Care", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = RoyalBlue,
+                        selectedLabelColor = PureWhite
+                    ),
+                    modifier = Modifier.weight(1f)
+                )
+                FilterChip(
+                    selected = selectedAppId == AppUpdateConstants.APP_ID_MANAGER,
+                    onClick = {
+                        onSelectAppId(AppUpdateConstants.APP_ID_MANAGER)
+                        pendingRollbackTarget = null
+                    },
+                    label = { Text("Rocket ISP Manager", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = RoyalBlue,
+                        selectedLabelColor = PureWhite
+                    ),
+                    modifier = Modifier.weight(1f)
+                )
+            }
+
+            if (currentItem != null) {
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(14.dp))
+                ) {
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.padding(12.dp)
+                    ) {
+                        Text(
+                            text = "Current: v${currentItem.versionName} (${currentItem.versionCode}) • ${currentItem.releaseTag.ifBlank { currentItem.versionId }} • $currentStatus",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = if (isCurrentlyEnabled) StatusSuccess else StatusError,
+                            fontWeight = FontWeight.Bold
+                        )
+                        if (history.lastStableVersionCode > 0) {
+                            Text(
+                                text = "Last Stable: v${history.lastStableVersionName} (${history.lastStableVersionCode})",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        if (history.rollbackGuidance.isNotBlank()) {
+                            Text(
+                                text = history.rollbackGuidance,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = StatusWarning
+                            )
+                        }
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            OutlinedButton(
+                                onClick = {
+                                    onToggleReleaseStatus(selectedAppId, !isCurrentlyEnabled, null, null)
+                                },
+                                enabled = !isBusy,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .testTag("admin_toggle_release_enabled_button")
+                            ) {
+                                Text(if (isCurrentlyEnabled) "Disable Update" else "Enable Update")
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    onToggleReleaseStatus(selectedAppId, null, !isCurrentlyMandatory, null)
+                                },
+                                enabled = !isBusy,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .testTag("admin_toggle_release_mandatory_button")
+                            ) {
+                                Text(if (isCurrentlyMandatory) "Make Optional" else "Make Mandatory")
+                            }
+                        }
+                    }
+                }
+            } else {
+                Text(
+                    text = "Tap Refresh above to load version history & rollback controls from Central Update Server / Firestore.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+
+            pendingRollbackTarget?.let { target ->
+                Surface(
+                    color = StatusWarning.copy(alpha = 0.10f),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(1.dp, StatusWarning.copy(alpha = 0.55f), RoundedCornerShape(14.dp))
+                        .testTag("admin_rollback_confirm_panel")
+                ) {
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.padding(12.dp)
+                    ) {
+                        Text(
+                            text = "Rollback to v${target.versionName} (${target.versionCode})",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = "Android prevents downgrading a lower versionCode on devices already updated. Enter a higher Forward Rollback Build versionCode (> ${currentItem?.versionCode ?: 0}) to push a rollback APK build to everyone, or leave blank to restore server pointer for older devices.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                            OutlinedTextField(
+                                value = forwardVersionCodeText,
+                                onValueChange = { forwardVersionCodeText = it.filter { ch -> ch.isDigit() } },
+                                label = { Text("New Code (optional)") },
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                singleLine = true,
+                                colors = fieldColors,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.weight(1f)
+                            )
+                            OutlinedTextField(
+                                value = forwardVersionName,
+                                onValueChange = { forwardVersionName = it },
+                                label = { Text("New Name (opt)") },
+                                singleLine = true,
+                                colors = fieldColors,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                        OutlinedTextField(
+                            value = rollbackReason,
+                            onValueChange = { rollbackReason = it },
+                            label = { Text("Rollback Reason") },
+                            singleLine = true,
+                            colors = fieldColors,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                            OutlinedButton(
+                                onClick = { pendingRollbackTarget = null },
+                                enabled = !isBusy,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                            ) {
+                                Text("Cancel")
+                            }
+                            Button(
+                                onClick = {
+                                    onRollbackRelease(
+                                        selectedAppId,
+                                        target.versionId,
+                                        forwardVersionCodeText,
+                                        forwardVersionName,
+                                        rollbackReason
+                                    )
+                                    pendingRollbackTarget = null
+                                },
+                                enabled = !isBusy,
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = StatusWarning,
+                                    contentColor = PureWhite
+                                ),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .testTag("admin_confirm_rollback_button")
+                            ) {
+                                Text("Confirm Rollback", fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+                }
+            }
+
+            val versions = history?.versions.orEmpty()
+            versions.take(8).forEach { item ->
+                val isCurrent = currentItem?.versionCode == item.versionCode
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(12.dp))
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "v${item.versionName} (${item.versionCode}) • ${item.releaseStatus}",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = buildString {
+                                    if (item.releaseTag.isNotBlank()) append("${item.releaseTag} • ")
+                                    if (item.mandatory) append("Mandatory • ")
+                                    if (item.apkSha256.isNotBlank()) append("SHA ${item.apkSha256.take(10)}…")
+                                    else append("No checksum")
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        if (!isCurrent) {
+                            OutlinedButton(
+                                onClick = {
+                                    pendingRollbackTarget = item
+                                    val suggestedNext = ((currentItem?.versionCode ?: item.versionCode) + 1).toString()
+                                    forwardVersionCodeText = suggestedNext
+                                    forwardVersionName = "${item.versionName}-rb"
+                                },
+                                enabled = !isBusy,
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier
+                                    .height(40.dp)
+                                    .testTag("admin_rollback_btn_${item.versionId}")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Restore,
+                                    contentDescription = "Rollback to v${item.versionName}",
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("Rollback")
+                            }
+                        }
                     }
                 }
             }

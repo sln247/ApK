@@ -2,11 +2,14 @@ package com.example.updater
 
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
+import android.content.pm.Signature
 import android.net.Uri
 import android.os.Build
 import android.provider.OpenableColumns
 import android.provider.Settings
+import org.json.JSONObject
 import android.util.Base64
 import android.util.Log
 import androidx.core.content.FileProvider
@@ -37,13 +40,86 @@ import java.util.Locale
 object InAppUpdateManager {
     private const val TAG = "InAppUpdater"
 
+    fun isEffectiveMandatory(release: AppReleaseInfo?, currentVersionCode: Int): Boolean {
+        if (release == null) return false
+        return release.isMandatory ||
+            (release.minSupportedVersionCode > 0 && currentVersionCode < release.minSupportedVersionCode)
+    }
+
     fun shouldPromptUpdate(
         release: AppReleaseInfo?,
         currentVersionCode: Int,
         dismissedVersionCode: Int
     ): Boolean {
         if (release == null || release.versionCode <= currentVersionCode) return false
-        return release.isMandatory || release.versionCode != dismissedVersionCode
+        if (release.releaseStatus.equals("DISABLED", ignoreCase = true)) return false
+        return isEffectiveMandatory(release, currentVersionCode) || release.versionCode != dismissedVersionCode
+    }
+
+    fun parseCentralUpdateJson(rawJson: String, expectedAppId: String): AppReleaseInfo? {
+        val root = runCatching { JSONObject(rawJson) }.getOrNull() ?: return null
+        if (!root.optBoolean("ok", true)) return null
+        if (!root.optBoolean("available", true)) return null
+        val relObj = root.optJSONObject("release") ?: return null
+        val versionCode = relObj.optInt("versionCode", 0)
+        if (versionCode <= 0) return null
+        val status = relObj.optString("releaseStatus").trim().ifBlank { "ACTIVE" }
+        if (status.equals("DISABLED", ignoreCase = true)) return null
+        val rbObj = relObj.optJSONObject("rollbackInfo")
+        return AppReleaseInfo(
+            appId = relObj.optString("appId").trim().ifBlank { expectedAppId },
+            appName = relObj.optString("appName").trim(),
+            packageName = relObj.optString("packageName").trim(),
+            versionCode = versionCode,
+            versionName = relObj.optString("versionName").trim(),
+            releaseTag = relObj.optString("releaseTag").trim(),
+            releaseNotes = relObj.optString("releaseNotes").trim(),
+            deliveryMode = relObj.optString("deliveryMode").trim()
+                .ifBlank { AppUpdateConstants.DELIVERY_MODE_DIRECT_HTTPS },
+            packageBundleId = relObj.optString("packageBundleId").trim(),
+            chunkCount = relObj.optInt("chunkCount", 0),
+            apkSizeBytes = relObj.optLong("apkSizeBytes", 0L),
+            apkSha256 = relObj.optString("apkSha256").trim().lowercase(Locale.US),
+            signingCertSha256 = relObj.optString("signingCertSha256").trim().lowercase(Locale.US),
+            apkDownloadUrl = relObj.optString("apkDownloadUrl").trim(),
+            isMandatory = relObj.optBoolean("mandatory", false),
+            minSupportedVersionCode = relObj.optInt("minSupportedVersionCode", 0),
+            releaseStatus = status,
+            releaseDateMs = relObj.optLong("releaseDateMs", 0L),
+            isRollback = rbObj?.optBoolean("isRollback", false) ?: false,
+            rollbackFromVersionCode = rbObj?.optInt("rollbackFromVersionCode", 0) ?: 0
+        )
+    }
+
+    suspend fun fetchFromCentralUpdateServer(
+        baseUrl: String,
+        appId: String
+    ): Result<AppReleaseInfo?> = withContext(Dispatchers.IO) {
+        try {
+            val cleanBase = baseUrl.trim().trimEnd('/')
+            if (cleanBase.isBlank()) return@withContext Result.success(null)
+            require(cleanBase.startsWith("https://", ignoreCase = true)) {
+                "Central Update Server URL must use HTTPS."
+            }
+            val conn = (URL("$cleanBase/v1/updates/$appId").openConnection() as HttpURLConnection).apply {
+                connectTimeout = 12_000
+                readTimeout = 15_000
+                requestMethod = "GET"
+                setRequestProperty("Accept", "application/json")
+            }
+            try {
+                val code = conn.responseCode
+                require(code in 200..299) { "Update server returned HTTP $code." }
+                val body = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                Result.success(parseCentralUpdateJson(body, appId))
+            } finally {
+                conn.disconnect()
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
     }
 
     fun observeAppRelease(
@@ -166,6 +242,16 @@ object InAppUpdateManager {
             if (expectedSha.isNotEmpty() && !computedSha256.equals(expectedSha, ignoreCase = true)) {
                 partFile.delete()
                 throw IllegalStateException("Package integrity check failed (SHA-256 mismatch). Please retry.")
+            }
+
+            verifyDownloadedApkPackageAndSignature(
+                context = context,
+                apkFile = partFile,
+                expectedPackageName = release.packageName.ifBlank { context.packageName },
+                expectedCertSha256 = release.signingCertSha256
+            ).getOrElse { err ->
+                partFile.delete()
+                throw err
             }
 
             if (!partFile.renameTo(finalFile)) {
@@ -403,6 +489,92 @@ object InAppUpdateManager {
             )
         } catch (e: CancellationException) {
             throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    fun extractSigningCertSha256FromPackageInfo(pkgInfo: PackageInfo?): Set<String> {
+        if (pkgInfo == null) return emptySet()
+        val signatures: List<Signature> = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val signingInfo = pkgInfo.signingInfo
+            if (signingInfo != null) {
+                val arr = if (signingInfo.hasMultipleSigners()) {
+                    signingInfo.apkContentsSigners
+                } else {
+                    signingInfo.signingCertificateHistory
+                }
+                arr?.toList().orEmpty()
+            } else {
+                @Suppress("DEPRECATION")
+                pkgInfo.signatures?.toList().orEmpty()
+            }
+        } else {
+            @Suppress("DEPRECATION")
+            pkgInfo.signatures?.toList().orEmpty()
+        }
+        return signatures.map { sig -> computeSha256Hex(sig.toByteArray()).lowercase(Locale.US) }.toSet()
+    }
+
+    fun getInstalledSigningCertSha256(context: Context): Set<String> {
+        return runCatching {
+            val pm = context.packageManager
+            @Suppress("DEPRECATION")
+            val pkgInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                pm.getPackageInfo(context.packageName, PackageManager.GET_SIGNING_CERTIFICATES)
+            } else {
+                pm.getPackageInfo(context.packageName, PackageManager.GET_SIGNATURES)
+            }
+            extractSigningCertSha256FromPackageInfo(pkgInfo)
+        }.getOrDefault(emptySet())
+    }
+
+    fun verifyDownloadedApkPackageAndSignature(
+        context: Context,
+        apkFile: File,
+        expectedPackageName: String,
+        expectedCertSha256: String = ""
+    ): Result<Unit> {
+        return try {
+            require(apkFile.exists() && apkFile.length() > 0L) {
+                "Downloaded APK file is empty or missing."
+            }
+            val pm = context.packageManager
+            @Suppress("DEPRECATION")
+            val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                PackageManager.GET_SIGNING_CERTIFICATES.toLong()
+            } else {
+                PackageManager.GET_SIGNATURES.toLong()
+            }
+            val pkgInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pm.getPackageArchiveInfo(apkFile.absolutePath, PackageManager.PackageInfoFlags.of(flags))
+            } else {
+                @Suppress("DEPRECATION")
+                pm.getPackageArchiveInfo(apkFile.absolutePath, flags.toInt())
+            } ?: throw IllegalStateException("Downloaded APK is corrupt or unreadable.")
+
+            val pkgName = pkgInfo.packageName.orEmpty()
+            require(pkgName == expectedPackageName) {
+                "Package ID mismatch ($pkgName != $expectedPackageName). Installation blocked."
+            }
+
+            val apkCerts = extractSigningCertSha256FromPackageInfo(pkgInfo)
+            require(apkCerts.isNotEmpty()) {
+                "APK has no valid signing certificate. Installation blocked."
+            }
+            val cleanExpectedCert = expectedCertSha256.replace(":", "").trim().lowercase(Locale.US)
+            if (cleanExpectedCert.length == 64) {
+                require(cleanExpectedCert in apkCerts) {
+                    "APK signing certificate does not match trusted release fingerprint."
+                }
+            }
+            val installedCerts = getInstalledSigningCertSha256(context)
+            if (installedCerts.isNotEmpty()) {
+                require(apkCerts.any { it in installedCerts }) {
+                    "APK signing key differs from installed app certificate. Installation blocked to protect app data."
+                }
+            }
+            Result.success(Unit)
         } catch (e: Exception) {
             Result.failure(e)
         }

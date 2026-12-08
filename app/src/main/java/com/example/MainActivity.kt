@@ -78,6 +78,7 @@ import com.example.admin.ui.AdminSyncTab
 import com.example.admin.ui.PppoeDashboardScreen
 import com.example.browser.BrowserWebViewHolder
 import com.example.browser.IspBrowserScreen
+import com.example.cloudconnect.CloudConnectRepository
 import com.example.customer.AdminSyncRepository
 import com.example.customer.AutoSyncSnapshot
 import com.example.customer.CustomerAuthHelper
@@ -285,8 +286,30 @@ private fun RocketIspApp(
     val scope = rememberCoroutineScope()
     val credentialManager = remember(appContext) { CredentialManager.create(appContext) }
     val firestore = remember(appContext) { FirestoreCacheManager.getFirestore(appContext) }
+    val cloudConnectRepo = remember(appContext, firestore) { CloudConnectRepository(appContext, firestore) }
+    val adminSyncRepo = remember(appContext) { AdminSyncRepository(appContext) }
     val currentCloudUser by remember { Firebase.auth.authStateFlow() }
         .collectAsStateWithLifecycle(initialValue = Firebase.auth.currentUser)
+    val isCurrentDeviceRevoked by remember(currentCloudUser?.uid) {
+        val uid = currentCloudUser?.uid
+        if (uid.isNullOrBlank()) flowOf(false)
+        else cloudConnectRepo.observeCurrentDeviceRevoked(uid)
+    }.collectAsStateWithLifecycle(initialValue = false)
+
+    LaunchedEffect(currentCloudUser?.uid) {
+        val user = currentCloudUser ?: return@LaunchedEffect
+        if (adminSyncRepo.verifyAdminStatus(user)) {
+            cloudConnectRepo.bootstrapAccountAndRegisterDevice(user)
+        }
+    }
+
+    LaunchedEffect(isCurrentDeviceRevoked) {
+        if (isCurrentDeviceRevoked && Firebase.auth.currentUser != null) {
+            CustomerAuthHelper.signOut(credentialManager, scope) {
+                viewModel.emitSnackbar("This device was remotely revoked from Rocket Cloud Connect.")
+            }
+        }
+    }
     val latestManagerRelease by remember(currentCloudUser?.uid) {
         if (currentCloudUser != null) {
             InAppUpdateManager.observeAppRelease(firestore, AppUpdateConstants.APP_ID_MANAGER)
@@ -298,13 +321,24 @@ private fun RocketIspApp(
     var forceShowUpdateDialog by remember { mutableStateOf(false) }
     var manuallyFetchedRelease by remember { mutableStateOf<AppReleaseInfo?>(null) }
     var githubManagerRelease by remember { mutableStateOf<AppReleaseInfo?>(null) }
-    val effectiveGitHubRepo = remember(latestManagerRelease, manuallyFetchedRelease) {
+    var centralManagerRelease by remember { mutableStateOf<AppReleaseInfo?>(null) }
+    val effectiveGitHubRepo = remember(latestManagerRelease, centralManagerRelease, manuallyFetchedRelease) {
         GitHubReleaseUpdater.resolveEffectiveGitHubRepo(
             context = appContext,
             builtInRepo = BuildConfig.GITHUB_RELEASES_REPO,
+            centralManagerRelease,
             latestManagerRelease,
             manuallyFetchedRelease
         )
+    }
+
+    LaunchedEffect(BuildConfig.CLOUD_CONNECT_BASE_URL) {
+        InAppUpdateManager.fetchFromCentralUpdateServer(
+            baseUrl = BuildConfig.CLOUD_CONNECT_BASE_URL,
+            appId = AppUpdateConstants.APP_ID_MANAGER
+        ).onSuccess { fetched ->
+            centralManagerRelease = fetched
+        }
     }
 
     LaunchedEffect(effectiveGitHubRepo) {
@@ -322,8 +356,11 @@ private fun RocketIspApp(
     }
 
     val effectiveManagerRelease = GitHubReleaseUpdater.pickBestRelease(
-        githubManagerRelease,
-        GitHubReleaseUpdater.pickBestRelease(latestManagerRelease, manuallyFetchedRelease)
+        centralManagerRelease,
+        GitHubReleaseUpdater.pickBestRelease(
+            githubManagerRelease,
+            GitHubReleaseUpdater.pickBestRelease(latestManagerRelease, manuallyFetchedRelease)
+        )
     )
     var activePortal by rememberSaveable { mutableStateOf(PortalTab.CLOUD_PANEL) }
     var showAdminSyncDialog by remember { mutableStateOf(false) }
@@ -767,20 +804,28 @@ private fun RocketIspApp(
                             adminSyncInitialTab = AdminSyncTab.NOTICES
                             showAdminSyncDialog = true
                         },
-                        hasAppUpdateAvailable = (effectiveManagerRelease?.versionCode ?: 0) > BuildConfig.VERSION_CODE,
+                        hasAppUpdateAvailable = (effectiveManagerRelease?.versionCode ?: 0) > BuildConfig.VERSION_CODE &&
+                            !effectiveManagerRelease?.releaseStatus.equals("DISABLED", ignoreCase = true),
                         onCheckAppUpdate = {
                             val current = Firebase.auth.currentUser
                             val repoNow = GitHubReleaseUpdater.resolveEffectiveGitHubRepo(
                                 context = appContext,
                                 builtInRepo = BuildConfig.GITHUB_RELEASES_REPO,
+                                centralManagerRelease,
                                 latestManagerRelease,
                                 manuallyFetchedRelease
                             )
-                            if (current == null && repoNow.isNullOrBlank()) {
+                            if (current == null && repoNow.isNullOrBlank() && BuildConfig.CLOUD_CONNECT_BASE_URL.isBlank()) {
                                 adminSyncInitialTab = AdminSyncTab.UPDATES
                                 showAdminSyncDialog = true
                             } else {
                                 scope.launch {
+                                    val centralDeferred = async {
+                                        InAppUpdateManager.fetchFromCentralUpdateServer(
+                                            baseUrl = BuildConfig.CLOUD_CONNECT_BASE_URL,
+                                            appId = AppUpdateConstants.APP_ID_MANAGER
+                                        )
+                                    }
                                     val fsDeferred = if (current != null) {
                                         async {
                                             InAppUpdateManager.fetchLatestReleaseOnce(
@@ -789,11 +834,17 @@ private fun RocketIspApp(
                                             )
                                         }
                                     } else null
+                                    val centralResult = centralDeferred.await()
+                                    val centralFetched = centralResult.getOrNull()
+                                    if (centralFetched != null) {
+                                        centralManagerRelease = centralFetched
+                                    }
                                     val fsResult = fsDeferred?.await()
                                     val fsFetched = fsResult?.getOrNull()
                                     val refreshedRepo = GitHubReleaseUpdater.resolveEffectiveGitHubRepo(
                                         context = appContext,
                                         builtInRepo = BuildConfig.GITHUB_RELEASES_REPO,
+                                        centralFetched,
                                         fsFetched,
                                         latestManagerRelease,
                                         manuallyFetchedRelease
@@ -811,18 +862,23 @@ private fun RocketIspApp(
                                         githubManagerRelease = ghFetched
                                     }
                                     val resolved = GitHubReleaseUpdater.pickBestRelease(
-                                        ghFetched ?: githubManagerRelease,
-                                        fsFetched ?: latestManagerRelease
+                                        centralFetched ?: centralManagerRelease,
+                                        GitHubReleaseUpdater.pickBestRelease(
+                                            ghFetched ?: githubManagerRelease,
+                                            fsFetched ?: latestManagerRelease
+                                        )
                                     )
-                                    if (resolved != null && resolved.versionCode > BuildConfig.VERSION_CODE) {
+                                    if (resolved != null && resolved.versionCode > BuildConfig.VERSION_CODE &&
+                                        !resolved.releaseStatus.equals("DISABLED", ignoreCase = true)
+                                    ) {
                                         manuallyFetchedRelease = resolved
                                         forceShowUpdateDialog = true
                                     } else {
                                         val ghErr = ghResult?.exceptionOrNull()?.message
                                         val fsErr = fsResult?.exceptionOrNull()?.message
                                         val message = when {
-                                            !ghErr.isNullOrBlank() && fsFetched == null && latestManagerRelease == null -> ghErr
-                                            !fsErr.isNullOrBlank() && ghResult == null -> fsErr
+                                            !ghErr.isNullOrBlank() && fsFetched == null && centralFetched == null && latestManagerRelease == null -> ghErr
+                                            !fsErr.isNullOrBlank() && ghResult == null && centralFetched == null -> fsErr
                                             else -> appContext.getString(R.string.updater_up_to_date, BuildConfig.VERSION_NAME)
                                         }
                                         viewModel.emitSnackbar(message)

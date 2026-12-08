@@ -60,6 +60,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.example.admin.AdminSyncViewModel
+import com.example.cloudconnect.CloudConnectRepository
 import com.example.customer.AdminSyncRepository
 import com.example.customer.CustomerAuthHelper
 import com.example.customer.PaymentStatus
@@ -79,6 +80,7 @@ import com.google.firebase.auth.auth
 
 enum class AdminSyncTab(val label: String) {
     SYNC("Sync"),
+    CLOUD_CONNECT("Cloud Connect"),
     WALLETS("Wallets"),
     INBOX("Inbox"),
     NOTICES("Notices"),
@@ -105,7 +107,10 @@ fun AdminSyncDialog(
                 val app = checkNotNull(
                     this[androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.APPLICATION_KEY]
                 )
-                AdminSyncViewModel(AdminSyncRepository(app))
+                AdminSyncViewModel(
+                    repository = AdminSyncRepository(app),
+                    cloudConnectRepository = CloudConnectRepository(app)
+                )
             }
         }
     )
@@ -127,11 +132,18 @@ fun AdminSyncDialog(
     val apkUploadSuccess by viewModel.apkUploadSuccess.collectAsStateWithLifecycle()
     val inspectedApk by viewModel.inspectedApk.collectAsStateWithLifecycle()
     val githubSnapshot by viewModel.githubSnapshot.collectAsStateWithLifecycle()
+    val managerReleaseHistory by viewModel.managerReleaseHistory.collectAsStateWithLifecycle()
+    val careReleaseHistory by viewModel.careReleaseHistory.collectAsStateWithLifecycle()
     val activeChatThread by viewModel.activeChatThread.collectAsStateWithLifecycle()
     val isChatSending by viewModel.isChatSending.collectAsStateWithLifecycle()
     val activeChatMessages by viewModel.activeChatMessages.collectAsStateWithLifecycle()
     val activeScreenViewerKey by viewModel.activeScreenViewerKey.collectAsStateWithLifecycle()
     val activeScreenViewerSession by viewModel.activeScreenViewerSession.collectAsStateWithLifecycle()
+    val cloudAccount by viewModel.cloudAccount.collectAsStateWithLifecycle()
+    val cloudPanels by viewModel.cloudPanels.collectAsStateWithLifecycle()
+    val cloudDevices by viewModel.cloudDevices.collectAsStateWithLifecycle()
+    val cloudBackups by viewModel.cloudBackups.collectAsStateWithLifecycle()
+    val cloudSyncLogs by viewModel.cloudSyncLogs.collectAsStateWithLifecycle()
 
     val pendingPaymentsCount = remember(payments) {
         payments.count { PaymentStatus.fromRaw(it.status) == PaymentStatus.SUBMITTED }
@@ -154,6 +166,11 @@ fun AdminSyncDialog(
     }
 
     var activeTab by remember(initialTab) { mutableStateOf(initialTab) }
+    LaunchedEffect(activeTab, isAdminVerified) {
+        if (isAdminVerified && activeTab == AdminSyncTab.UPDATES) {
+            viewModel.refreshCentralReleaseHistory(context)
+        }
+    }
     var authBusy by remember { mutableStateOf(false) }
     var authError by remember { mutableStateOf<String?>(null) }
 
@@ -402,6 +419,34 @@ fun AdminSyncDialog(
                                     )
                                 }
 
+                                AdminSyncTab.CLOUD_CONNECT -> {
+                                    CloudConnectTab(
+                                        account = cloudAccount,
+                                        panels = cloudPanels,
+                                        devices = cloudDevices,
+                                        backups = cloudBackups,
+                                        syncLogs = cloudSyncLogs,
+                                        currentDeviceId = viewModel.currentCloudDeviceId,
+                                        isBackendConfigured = viewModel.isCloudBackendConfigured,
+                                        isBusy = isBusy,
+                                        onTestPanel = viewModel::testCloudPanelConnection,
+                                        onConnectOrReplacePanel = viewModel::connectOrReplaceCloudPanel,
+                                        onSwitchPanel = viewModel::switchCloudPanel,
+                                        onDisconnectPanel = viewModel::disconnectCloudPanel,
+                                        onTriggerServerSync = viewModel::triggerCloudServerSync,
+                                        onCreateBackup = viewModel::createCloudBackup,
+                                        onRestoreBackup = viewModel::restoreCloudBackup,
+                                        onRevokeDevice = viewModel::revokeCloudDevice,
+                                        onDeleteCloudData = {
+                                            viewModel.deleteCloudAccountData {
+                                                CustomerAuthHelper.signOut(credentialManager, scope) {
+                                                    onShowMessage("Cloud account deleted and signed out.")
+                                                }
+                                            }
+                                        }
+                                    )
+                                }
+
                                 AdminSyncTab.WALLETS -> {
                                     AdminWalletsTab(
                                         existing = ispConfig,
@@ -462,6 +507,28 @@ fun AdminSyncDialog(
                                         uploadSuccess = apkUploadSuccess,
                                         inspectedApk = inspectedApk,
                                         githubSnapshot = githubSnapshot,
+                                        managerHistory = managerReleaseHistory,
+                                        careHistory = careReleaseHistory,
+                                        onRefreshHistory = { viewModel.refreshCentralReleaseHistory(context) },
+                                        onToggleReleaseStatus = { appId, enabled, mandatory, minSupported ->
+                                            viewModel.updateCentralReleaseStatus(
+                                                context = context,
+                                                appId = appId,
+                                                enabled = enabled,
+                                                mandatory = mandatory,
+                                                minSupportedVersionCode = minSupported
+                                            )
+                                        },
+                                        onRollbackRelease = { appId, targetId, newCodeText, newName, reason ->
+                                            viewModel.rollbackCentralRelease(
+                                                context = context,
+                                                appId = appId,
+                                                targetVersionId = targetId,
+                                                newVersionCodeText = newCodeText,
+                                                newVersionName = newName,
+                                                reason = reason
+                                            )
+                                        },
                                         onSetInspectedApk = viewModel::setInspectedApk,
                                         onResetUploadCache = { viewModel.resetUploadQueueCache(context) },
                                         onSyncGitHubReleases = { repo, pushToCloud, mandatory ->

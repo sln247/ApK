@@ -218,4 +218,124 @@ class InAppUpdateTest {
         assertEquals("myorg/rocket-isp", syncedRepo)
         assertTrue(pushed)
     }
+
+    @Test
+    fun centralUpdateParser_enforcesMinSupportedAndDisabledStatus() {
+        val activeJson = """
+            {
+              "ok": true,
+              "available": true,
+              "releaseStatus": "ACTIVE",
+              "release": {
+                "appId": "rocket_isp_manager",
+                "appName": "Rocket ISP Manager",
+                "packageName": "com.rocketisp.manager",
+                "versionCode": 12,
+                "versionName": "1.5.0",
+                "releaseTag": "manager-v1.5.0",
+                "apkDownloadUrl": "https://github.com/myorg/rocket-isp/releases/download/manager-v1.5.0/RocketISPManager.apk",
+                "apkSha256": "${"b".repeat(64)}",
+                "signingCertSha256": "${"c".repeat(64)}",
+                "apkSizeBytes": 21000000,
+                "mandatory": false,
+                "minSupportedVersionCode": 8,
+                "releaseStatus": "ACTIVE",
+                "deliveryMode": "DIRECT_HTTPS"
+              }
+            }
+        """.trimIndent()
+        val parsed = InAppUpdateManager.parseCentralUpdateJson(activeJson, AppUpdateConstants.APP_ID_MANAGER)!!
+        assertEquals("manager-v1.5.0", parsed.releaseTag)
+        assertEquals(8, parsed.minSupportedVersionCode)
+        assertEquals("c".repeat(64), parsed.signingCertSha256)
+        assertTrue(InAppUpdateManager.isEffectiveMandatory(parsed, currentVersionCode = 7))
+        assertFalse(InAppUpdateManager.isEffectiveMandatory(parsed, currentVersionCode = 8))
+        assertTrue(InAppUpdateManager.shouldPromptUpdate(parsed, currentVersionCode = 7, dismissedVersionCode = 12))
+        assertFalse(InAppUpdateManager.shouldPromptUpdate(parsed, currentVersionCode = 9, dismissedVersionCode = 12))
+
+        val disabled = parsed.copy(releaseStatus = "DISABLED")
+        assertFalse(InAppUpdateManager.shouldPromptUpdate(disabled, currentVersionCode = 1, dismissedVersionCode = 0))
+
+        val disabledJson = """{"ok": true, "available": false, "releaseStatus": "DISABLED", "release": null}"""
+        assertEquals(null, InAppUpdateManager.parseCentralUpdateJson(disabledJson, AppUpdateConstants.APP_ID_MANAGER))
+
+        assertEquals("1.4.2", com.example.updater.GitHubReleaseUpdater.extractVersionNameFromTag("manager-v1.4.2"))
+    }
+
+    @Test
+    fun apkSignatureVerification_rejectsMissingOrCorruptFile() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val corruptApk = File.createTempFile("bad_pkg_", ".apk").apply {
+            writeText("not-a-valid-zip-apk")
+            deleteOnExit()
+        }
+        val res = InAppUpdateManager.verifyDownloadedApkPackageAndSignature(
+            context = context,
+            apkFile = corruptApk,
+            expectedPackageName = "com.rocketisp.manager",
+            expectedCertSha256 = "d".repeat(64)
+        )
+        assertTrue(res.isFailure)
+    }
+
+    @Test
+    fun adminUpdatesTab_rendersReleaseHistoryAndRollbackConfirmation() {
+        val vCurrent = com.example.updater.ReleaseHistoryItem(
+            versionId = "v_000005",
+            appId = AppUpdateConstants.APP_ID_CARE,
+            versionCode = 5,
+            versionName = "1.4.0",
+            releaseTag = "care-v1.4.0",
+            releaseStatus = "ACTIVE",
+            mandatory = false,
+            minSupportedVersionCode = 3,
+            apkSha256 = "e".repeat(64),
+            signingCertSha256 = "f".repeat(64),
+            releaseNotes = "Current",
+            releaseDateMs = 1000L
+        )
+        val vPrevious = vCurrent.copy(
+            versionId = "v_000004",
+            versionCode = 4,
+            versionName = "1.3.0",
+            releaseTag = "care-v1.3.0",
+            releaseStatus = "ARCHIVED"
+        )
+        val history = com.example.updater.CentralAppReleaseStatus(
+            appId = AppUpdateConstants.APP_ID_CARE,
+            current = vCurrent,
+            lastStableVersionId = "v_000004",
+            lastStableVersionCode = 4,
+            lastStableVersionName = "1.3.0",
+            versions = listOf(vCurrent, vPrevious)
+        )
+        var rollbackCalledTarget = ""
+        composeRule.setContent {
+            RocketIspTheme {
+                com.example.admin.ui.AdminUpdatesTab(
+                    releases = emptyList(),
+                    isBusy = false,
+                    uploadProgress = null,
+                    careHistory = history,
+                    onRollbackRelease = { _, targetId, _, _, _ ->
+                        rollbackCalledTarget = targetId
+                    },
+                    onPublishChunkedApk = { _, _, _, _, _, _, _, _, _, _ -> },
+                    onPublishDirectHttps = { _, _, _, _, _, _, _, _, _, _, _ -> },
+                    onDeleteRelease = {},
+                    onShowMessage = {}
+                )
+            }
+        }
+        composeRule.onNodeWithTag("admin_release_history_card")
+            .performScrollTo()
+            .assertIsDisplayed()
+        composeRule.onNodeWithTag("admin_rollback_btn_v_000004")
+            .performScrollTo()
+            .performClick()
+        composeRule.onNodeWithTag("admin_confirm_rollback_button")
+            .performScrollTo()
+            .performClick()
+        assertEquals("v_000004", rollbackCalledTarget)
+    }
 }

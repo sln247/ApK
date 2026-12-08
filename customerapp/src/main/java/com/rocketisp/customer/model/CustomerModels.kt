@@ -312,3 +312,29 @@ data class IspNotice(
     }
 }
 
+@Keep
+@IgnoreExtraProperties
+data class CloudDeviceInfo(
+    val deviceId: String = "",
+    val userId: String = "",
+    val appId: String = "rocket_care",
+    val deviceName: String = "",
+    val platform: String = "ANDROID",
+    val appVersionName: String = "",
+    val authorized: Boolean = true,
+    val revoked: Boolean = false,
+    val lastActiveAtMs: Long = 0L,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class CloudPreferences(
+    val userId: String = "",
+    val language: String = "EN",
+    val autoBackupEnabled: Boolean = true,
+    val monitoringNotificationsEnabled: Boolean = true,
+    val noticeAlertsEnabled: Boolean = true,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)

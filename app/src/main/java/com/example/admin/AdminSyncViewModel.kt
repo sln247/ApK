@@ -4,6 +4,12 @@ import android.content.Context
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.cloudconnect.CloudAccountProfile
+import com.example.cloudconnect.CloudBackupRecord
+import com.example.cloudconnect.CloudConnectRepository
+import com.example.cloudconnect.CloudDeviceInfo
+import com.example.cloudconnect.CloudSyncLogEntry
+import com.example.cloudconnect.IspPanelConfig
 import com.example.customer.AdminSyncRepository
 import com.example.customer.ComplaintStatus
 import com.example.customer.ConnectionStatus
@@ -19,11 +25,16 @@ import com.example.customer.ScreenShareSession
 import com.example.customer.SupportChatMessage
 import com.example.customer.SupportChatThread
 import com.example.customer.SyncedSubscriber
+import com.example.customer.authStateFlow
 import com.example.updater.ApkFileInspection
 import com.example.updater.ApkUploadProgress
 import com.example.updater.AppReleaseInfo
+import com.example.updater.AppUpdateConstants
+import com.example.updater.CentralAppReleaseStatus
+import com.example.updater.CentralUpdateAdminClient
 import com.example.updater.GitHubReleaseSnapshot
 import com.example.updater.GitHubReleaseUpdater
+import kotlinx.coroutines.async
 import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.firestore.FirebaseFirestoreException
 import java.io.File
@@ -43,9 +54,13 @@ import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import com.google.firebase.Firebase
+import com.google.firebase.auth.auth
+import kotlinx.coroutines.flow.combine
 
 class AdminSyncViewModel(
-    private val repository: AdminSyncRepository
+    private val repository: AdminSyncRepository,
+    private val cloudConnectRepository: CloudConnectRepository? = null
 ) : ViewModel() {
 
     private val _isAdminVerified = MutableStateFlow(false)
@@ -128,6 +143,65 @@ class AdminSyncViewModel(
             }
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
 
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private val verifiedAdminUidFlow = combine(
+        Firebase.auth.authStateFlow(),
+        _isAdminVerified
+    ) { user, isAdmin ->
+        if (user != null && isAdmin) user.uid else ""
+    }.distinctUntilChanged()
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val cloudAccount: StateFlow<CloudAccountProfile?> = verifiedAdminUidFlow
+        .flatMapLatest { uid ->
+            if (uid.isBlank() || cloudConnectRepository == null) flowOf(null)
+            else cloudConnectRepository.observeCloudAccount(uid)
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), null)
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val cloudPanels: StateFlow<List<IspPanelConfig>> = verifiedAdminUidFlow
+        .flatMapLatest { uid ->
+            if (uid.isBlank() || cloudConnectRepository == null) flowOf(emptyList())
+            else cloudConnectRepository.observePanels(uid)
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val cloudDevices: StateFlow<List<CloudDeviceInfo>> = verifiedAdminUidFlow
+        .flatMapLatest { uid ->
+            if (uid.isBlank() || cloudConnectRepository == null) flowOf(emptyList())
+            else cloudConnectRepository.observeDevices(uid)
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val cloudBackups: StateFlow<List<CloudBackupRecord>> = combine(
+        verifiedAdminUidFlow,
+        cloudAccount
+    ) { uid, acc ->
+        uid to acc?.activePanelId.orEmpty()
+    }.distinctUntilChanged()
+        .flatMapLatest { (uid, panelId) ->
+            if (uid.isBlank() || panelId.isBlank() || cloudConnectRepository == null) flowOf(emptyList())
+            else cloudConnectRepository.observeBackups(uid, panelId)
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val cloudSyncLogs: StateFlow<List<CloudSyncLogEntry>> = verifiedAdminUidFlow
+        .flatMapLatest { uid ->
+            if (uid.isBlank() || cloudConnectRepository == null) flowOf(emptyList())
+            else cloudConnectRepository.observeSyncLogs(uid)
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+    val isCloudBackendConfigured: Boolean
+        get() = cloudConnectRepository?.isBackendConfigured() == true
+
+    val currentCloudDeviceId: String
+        get() = cloudConnectRepository?.resolveCurrentDeviceId().orEmpty()
+
     private val _apkUploadProgress = MutableStateFlow<ApkUploadProgress?>(null)
     val apkUploadProgress: StateFlow<ApkUploadProgress?> = _apkUploadProgress.asStateFlow()
 
@@ -142,6 +216,12 @@ class AdminSyncViewModel(
 
     private val _githubSnapshot = MutableStateFlow<GitHubReleaseSnapshot?>(null)
     val githubSnapshot: StateFlow<GitHubReleaseSnapshot?> = _githubSnapshot.asStateFlow()
+
+    private val _managerReleaseHistory = MutableStateFlow<CentralAppReleaseStatus?>(null)
+    val managerReleaseHistory: StateFlow<CentralAppReleaseStatus?> = _managerReleaseHistory.asStateFlow()
+
+    private val _careReleaseHistory = MutableStateFlow<CentralAppReleaseStatus?>(null)
+    val careReleaseHistory: StateFlow<CentralAppReleaseStatus?> = _careReleaseHistory.asStateFlow()
 
     private val _activeChatThread = MutableStateFlow<SupportChatThread?>(null)
     val activeChatThread: StateFlow<SupportChatThread?> = _activeChatThread.asStateFlow()
@@ -240,8 +320,171 @@ class AdminSyncViewModel(
     fun refreshAdminStatus(user: FirebaseUser?) {
         viewModelScope.launch {
             _isCheckingAdmin.value = true
-            _isAdminVerified.value = repository.verifyAdminStatus(user)
+            val verified = repository.verifyAdminStatus(user)
+            _isAdminVerified.value = verified
             _isCheckingAdmin.value = false
+            if (verified && user != null) {
+                cloudConnectRepository?.bootstrapAccountAndRegisterDevice(user)
+            }
+        }
+    }
+
+    fun testCloudPanelConnection(
+        panelUrl: String,
+        username: String,
+        password: String,
+        apiKey: String
+    ) {
+        val ccRepo = cloudConnectRepository ?: return
+        viewModelScope.launch {
+            _isBusy.value = true
+            try {
+                ccRepo.testPanelConnection(panelUrl, username, password, apiKey).fold(
+                    onSuccess = { msg -> _feedback.tryEmit(msg) },
+                    onFailure = { err -> _feedback.tryEmit(err.message ?: "Panel connection test failed.") }
+                )
+            } finally {
+                _isBusy.value = false
+            }
+        }
+    }
+
+    fun connectOrReplaceCloudPanel(
+        panelName: String,
+        panelUrl: String,
+        username: String,
+        password: String,
+        apiKey: String,
+        onSuccess: () -> Unit
+    ) {
+        val ccRepo = cloudConnectRepository ?: return
+        viewModelScope.launch {
+            _isBusy.value = true
+            try {
+                ccRepo.connectOrReplacePanel(panelName, panelUrl, username, password, apiKey).fold(
+                    onSuccess = { msg ->
+                        _feedback.tryEmit(msg)
+                        onSuccess()
+                    },
+                    onFailure = { err ->
+                        _feedback.tryEmit(err.message ?: "Failed to connect ISP Panel.")
+                    }
+                )
+            } finally {
+                _isBusy.value = false
+            }
+        }
+    }
+
+    fun switchCloudPanel(panelId: String) {
+        val ccRepo = cloudConnectRepository ?: return
+        viewModelScope.launch {
+            _isBusy.value = true
+            try {
+                ccRepo.switchActivePanel(panelId).fold(
+                    onSuccess = { _feedback.tryEmit("Switched active Cloud Connect panel.") },
+                    onFailure = { err -> _feedback.tryEmit(err.message ?: "Failed to switch panel.") }
+                )
+            } finally {
+                _isBusy.value = false
+            }
+        }
+    }
+
+    fun disconnectCloudPanel(panelId: String) {
+        val ccRepo = cloudConnectRepository ?: return
+        viewModelScope.launch {
+            _isBusy.value = true
+            try {
+                ccRepo.disconnectPanel(panelId).fold(
+                    onSuccess = { _feedback.tryEmit("ISP Panel disconnected and vault entry wiped.") },
+                    onFailure = { err -> _feedback.tryEmit(err.message ?: "Failed to disconnect panel.") }
+                )
+            } finally {
+                _isBusy.value = false
+            }
+        }
+    }
+
+    fun triggerCloudServerSync() {
+        val ccRepo = cloudConnectRepository ?: return
+        viewModelScope.launch {
+            _isBusy.value = true
+            try {
+                ccRepo.triggerServerSync(cloudAccount.value?.activePanelId).fold(
+                    onSuccess = { msg -> _feedback.tryEmit(msg) },
+                    onFailure = { err -> _feedback.tryEmit(err.message ?: "Cloud worker sync failed.") }
+                )
+            } finally {
+                _isBusy.value = false
+            }
+        }
+    }
+
+    fun createCloudBackup() {
+        val ccRepo = cloudConnectRepository ?: return
+        viewModelScope.launch {
+            _isBusy.value = true
+            try {
+                ccRepo.createCloudBackup(cloudAccount.value?.activePanelId).fold(
+                    onSuccess = { msg -> _feedback.tryEmit(msg) },
+                    onFailure = { err -> _feedback.tryEmit(err.message ?: "Cloud backup failed.") }
+                )
+            } finally {
+                _isBusy.value = false
+            }
+        }
+    }
+
+    fun restoreCloudBackup(panelId: String, backupId: String) {
+        val ccRepo = cloudConnectRepository ?: return
+        viewModelScope.launch {
+            _isBusy.value = true
+            try {
+                ccRepo.restoreCloudBackup(panelId, backupId).fold(
+                    onSuccess = { msg -> _feedback.tryEmit(msg) },
+                    onFailure = { err -> _feedback.tryEmit(err.message ?: "Cloud backup restore failed.") }
+                )
+            } finally {
+                _isBusy.value = false
+            }
+        }
+    }
+
+    fun revokeCloudDevice(deviceId: String) {
+        val ccRepo = cloudConnectRepository ?: return
+        val uid = Firebase.auth.currentUser?.uid ?: return
+        viewModelScope.launch {
+            _isBusy.value = true
+            try {
+                ccRepo.revokeDevice(uid, deviceId).fold(
+                    onSuccess = { _feedback.tryEmit("Device revoked. It will sign out automatically.") },
+                    onFailure = { err -> _feedback.tryEmit(err.message ?: "Failed to revoke device.") }
+                )
+            } finally {
+                _isBusy.value = false
+            }
+        }
+    }
+
+    fun deleteCloudAccountData(onDeleted: () -> Unit = {}) {
+        val ccRepo = cloudConnectRepository ?: return
+        val uid = Firebase.auth.currentUser?.uid ?: return
+        viewModelScope.launch {
+            _isBusy.value = true
+            try {
+                ccRepo.deleteAllCloudAccountData(uid).fold(
+                    onSuccess = {
+                        _feedback.tryEmit("All Cloud Connect account data, backups, and vault entries deleted.")
+                        onDeleted()
+                    },
+                    onFailure = { err ->
+                        _feedback.tryEmit(err.message ?: "Failed to delete cloud account data.")
+                    }
+                )
+            } finally {
+                _isBusy.value = false
+            }
         }
     }
 
@@ -612,6 +855,7 @@ class AdminSyncViewModel(
                 res.fold(
                     onSuccess = { published ->
                         _inspectedApk.value = null
+                        CentralUpdateAdminClient.publishMetadataToCentralBackend(published)
                         val msg = "Cloud update pushed for ${published.appName} v${published.versionName} (Code ${published.versionCode})! All previously installed lower-version apps will now show the update popup and Updates section."
                         _apkUploadSuccess.value = msg
                         _feedback.tryEmit(msg)
@@ -670,6 +914,7 @@ class AdminSyncViewModel(
                 )
                 res.fold(
                     onSuccess = { published ->
+                        CentralUpdateAdminClient.publishMetadataToCentralBackend(published)
                         val msg = "In-app update published for ${published.appName} v${published.versionName} (Code ${published.versionCode})."
                         _apkUploadSuccess.value = msg
                         _feedback.tryEmit(msg)
@@ -722,7 +967,7 @@ class AdminSyncViewModel(
                 _githubSnapshot.value = snapshot
                 val foundApps = listOfNotNull(snapshot.careRelease, snapshot.managerRelease)
                 if (foundApps.isEmpty()) {
-                    val msg = "GitHub release '${snapshot.tagName}' has no matching RocketCare.apk or RocketISP-Manager.apk assets yet."
+                    val msg = "GitHub release '${snapshot.tagName}' has no matching RocketCare.apk or RocketISPManager.apk assets yet."
                     _apkUploadError.value = msg
                     _feedback.tryEmit(msg)
                     return@launch
@@ -755,6 +1000,11 @@ class AdminSyncViewModel(
                         packageBundleId = bundleTag
                     )
                     pushRes.onSuccess { pushed ->
+                        CentralUpdateAdminClient.publishMetadataToCentralBackend(
+                            release = release.copy(isMandatory = forceMandatory || release.isMandatory),
+                            releaseTag = release.releaseTag,
+                            minSupportedVersionCode = release.minSupportedVersionCode
+                        )
                         publishedLabels += "${pushed.appName} v${pushed.versionName} (${pushed.versionCode})"
                     }.onFailure { err ->
                         val msg = err.message ?: "Failed to publish ${release.appName} release to cloud."
@@ -763,9 +1013,102 @@ class AdminSyncViewModel(
                         return@launch
                     }
                 }
+                refreshCentralReleaseHistory(context)
                 val msg = "Synced GitHub ($normalized) -> Cloud! Pushed: ${publishedLabels.joinToString(" & ")}. All installed apps will update automatically inside the app."
                 _apkUploadSuccess.value = msg
                 _feedback.tryEmit(msg)
+            } finally {
+                _isBusy.value = false
+            }
+        }
+    }
+
+    fun refreshCentralReleaseHistory(context: Context) {
+        viewModelScope.launch {
+            val db = FirestoreCacheManager.getFirestore(context)
+            val mgrDeferred = async {
+                CentralUpdateAdminClient.fetchReleaseHistory(AppUpdateConstants.APP_ID_MANAGER, db)
+            }
+            val careDeferred = async {
+                CentralUpdateAdminClient.fetchReleaseHistory(AppUpdateConstants.APP_ID_CARE, db)
+            }
+            mgrDeferred.await().onSuccess { _managerReleaseHistory.value = it }
+            careDeferred.await().onSuccess { _careReleaseHistory.value = it }
+        }
+    }
+
+    fun updateCentralReleaseStatus(
+        context: Context,
+        appId: String,
+        enabled: Boolean? = null,
+        mandatory: Boolean? = null,
+        minSupportedVersionCode: Int? = null
+    ) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            _apkUploadError.value = null
+            _apkUploadSuccess.value = null
+            try {
+                val db = FirestoreCacheManager.getFirestore(context)
+                CentralUpdateAdminClient.updateReleaseStatus(
+                    appId = appId,
+                    db = db,
+                    enabled = enabled,
+                    mandatory = mandatory,
+                    minSupportedVersionCode = minSupportedVersionCode
+                ).fold(
+                    onSuccess = { msg ->
+                        _apkUploadSuccess.value = msg
+                        _feedback.tryEmit(msg)
+                        refreshCentralReleaseHistory(context)
+                    },
+                    onFailure = { err ->
+                        val msg = err.message ?: "Failed to update release status."
+                        _apkUploadError.value = msg
+                        _feedback.tryEmit(msg)
+                    }
+                )
+            } finally {
+                _isBusy.value = false
+            }
+        }
+    }
+
+    fun rollbackCentralRelease(
+        context: Context,
+        appId: String,
+        targetVersionId: String,
+        newVersionCodeText: String = "",
+        newVersionName: String = "",
+        reason: String = "Admin rollback"
+    ) {
+        val parsedNewCode = newVersionCodeText.trim().takeIf { it.isNotEmpty() }?.toIntOrNull()
+        viewModelScope.launch {
+            _isBusy.value = true
+            _apkUploadError.value = null
+            _apkUploadSuccess.value = null
+            try {
+                val db = FirestoreCacheManager.getFirestore(context)
+                CentralUpdateAdminClient.rollbackRelease(
+                    appId = appId,
+                    db = db,
+                    targetVersionId = targetVersionId,
+                    newVersionCode = parsedNewCode,
+                    newVersionName = newVersionName.takeIf { it.isNotBlank() },
+                    reason = reason.ifBlank { "Admin rollback" }
+                ).fold(
+                    onSuccess = { outcome ->
+                        val msg = "${outcome.mode}: ${outcome.guidance}"
+                        _apkUploadSuccess.value = msg
+                        _feedback.tryEmit(msg)
+                        refreshCentralReleaseHistory(context)
+                    },
+                    onFailure = { err ->
+                        val msg = err.message ?: "Rollback failed."
+                        _apkUploadError.value = msg
+                        _feedback.tryEmit(msg)
+                    }
+                )
             } finally {
                 _isBusy.value = false
             }

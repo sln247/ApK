@@ -265,6 +265,17 @@ service cloud.firestore {
              data.dataBase64 is string && data.dataBase64.size() >= 1 && data.dataBase64.size() <= 800000;
     }
 
+    function isValidAppVersionRecord(data, appId) {
+      return isValidAppId(appId) &&
+             data.appId is string && data.appId == appId &&
+             data.versionCode is int && data.versionCode >= 1 && data.versionCode <= 1000000 &&
+             data.versionName is string && data.versionName.size() >= 1 && data.versionName.size() <= 32 &&
+             data.releaseStatus in ['ACTIVE', 'ARCHIVED', 'ROLLED_BACK', 'DISABLED'] &&
+             (!('apkDownloadUrl' in data) || data.apkDownloadUrl == '' || (data.apkDownloadUrl is string && data.apkDownloadUrl.matches('^https://.*'))) &&
+             (!('apkSha256' in data) || data.apkSha256 == '' || (data.apkSha256 is string && data.apkSha256.size() == 64 && data.apkSha256.matches('^[a-f0-9]{64}$'))) &&
+             (!('signingCertSha256' in data) || data.signingCertSha256 == '' || (data.signingCertSha256 is string && data.signingCertSha256.size() == 64 && data.signingCertSha256.matches('^[a-f0-9]{64}$')));
+    }
+
     function isValidNotice(data) {
       return data.title is string && data.title.size() >= 2 && data.title.size() <= 120 &&
              data.description is string && data.description.size() >= 2 && data.description.size() <= 1500 &&
@@ -541,6 +552,25 @@ service cloud.firestore {
                          isValidAppReleaseChunk(incoming(), appId, bundleId);
 
         allow delete: if isAdmin() && isValidAppId(appId) && isValidId(bundleId) && isValidId(chunkId);
+      }
+
+      match /versions/{versionId} {
+        allow list, get: if isAdmin() && isValidAppId(appId);
+        allow create, update: if isAdmin() &&
+                                 isValidAppId(appId) &&
+                                 isValidId(versionId) &&
+                                 isValidAppVersionRecord(incoming(), appId);
+        allow delete: if isAdmin() && isValidAppId(appId) && isValidId(versionId);
+      }
+
+      match /config/{configDoc} {
+        allow list: if isSignedIn() && isValidAppId(appId);
+        allow get: if isSignedIn() && isValidAppId(appId) && configDoc in ['current', 'rollback'];
+        allow create, update: if isAdmin() &&
+                                 isValidAppId(appId) &&
+                                 configDoc in ['current', 'rollback'] &&
+                                 (configDoc != 'current' || isValidAppVersionRecord(incoming(), appId));
+        allow delete: if isAdmin() && isValidAppId(appId) && configDoc in ['current', 'rollback'];
       }
     }
 
@@ -901,6 +931,323 @@ service cloud.firestore {
                                isValidFcmToken(incoming(), userId);
 
       allow delete: if isOwner(userId) && isValidId(tokenId);
+    }
+
+    // Encrypted credential vault: strictly inaccessible to all client SDKs (firebase-admin server only)
+    match /server_vault/{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidCloudAccount(data, userId) {
+      return data.userId is string && data.userId == userId &&
+             data.email is string && data.email.size() >= 3 && data.email.size() <= 160 &&
+             data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80 &&
+             data.role in ['ADMIN', 'CUSTOMER'] &&
+             (data.role == 'CUSTOMER' || isAdmin()) &&
+             data.activePanelId is string && data.activePanelId.size() <= 128 &&
+             data.syncStatus in ['CONNECTED', 'SYNCING', 'PANEL_AUTH_REQUIRED', 'ERROR', 'DISCONNECTED'] &&
+             (!('syncErrorMessage' in data) || (data.syncErrorMessage is string && data.syncErrorMessage.size() <= 300)) &&
+             data.lastSyncAtMs is int && data.lastSyncAtMs >= 0 &&
+             data.lastBackupAtMs is int && data.lastBackupAtMs >= 0 &&
+             data.autoBackupEnabled is bool;
+    }
+
+    function isValidIspPanelConfig(data, userId, panelId) {
+      return data.panelId is string && data.panelId == panelId &&
+             data.userId is string && data.userId == userId &&
+             data.panelName is string && data.panelName.size() >= 2 && data.panelName.size() <= 80 &&
+             data.panelUrl is string && data.panelUrl.size() >= 10 && data.panelUrl.size() <= 256 &&
+             data.panelUrl.matches('^https://.*') &&
+             data.panelUsername is string && data.panelUsername.size() >= 1 && data.panelUsername.size() <= 120 &&
+             !('panelPassword' in data) &&
+             !('password' in data) &&
+             !('apiSecret' in data) &&
+             data.status in ['ACTIVE', 'ARCHIVED', 'AUTH_REQUIRED', 'DISCONNECTED'] &&
+             data.credentialStatus in ['VAULT_ENCRYPTED', 'UNSET', 'AUTH_FAILED'] &&
+             data.lastSuccessfulConnectionMs is int && data.lastSuccessfulConnectionMs >= 0 &&
+             data.lastSyncAtMs is int && data.lastSyncAtMs >= 0 &&
+             (!('lastSyncError' in data) || (data.lastSyncError is string && data.lastSyncError.size() <= 300)) &&
+             data.subscriberCount is int && data.subscriberCount >= 0 && data.subscriberCount <= 1000000 &&
+             data.onlineCount is int && data.onlineCount >= 0 && data.onlineCount <= 1000000 &&
+             data.offlineCount is int && data.offlineCount >= 0 && data.offlineCount <= 1000000 &&
+             data.archivedAtMs is int && data.archivedAtMs >= 0;
+    }
+
+    function isValidCloudBackup(data, userId, panelId, backupId) {
+      return data.backupId is string && data.backupId == backupId &&
+             data.userId is string && data.userId == userId &&
+             data.panelId is string && data.panelId == panelId &&
+             data.panelUrl is string && data.panelUrl.size() <= 256 &&
+             data.backupType in ['AUTO', 'MANUAL', 'PRE_PANEL_SWITCH'] &&
+             data.subscriberCount is int && data.subscriberCount >= 0 && data.subscriberCount <= 1000000 &&
+             data.activeNoticeCount is int && data.activeNoticeCount >= 0 && data.activeNoticeCount <= 100000 &&
+             data.summary is string && data.summary.size() >= 2 && data.summary.size() <= 300 &&
+             data.payloadJson is string && data.payloadJson.size() >= 2 && data.payloadJson.size() <= 200000 &&
+             data.createdAtMs is int && data.createdAtMs >= 0;
+    }
+
+    function isValidCloudDevice(data, userId, deviceId) {
+      return data.deviceId is string && data.deviceId == deviceId &&
+             data.userId is string && data.userId == userId &&
+             isValidAppId(data.appId) &&
+             data.deviceName is string && data.deviceName.size() >= 2 && data.deviceName.size() <= 80 &&
+             data.platform == 'ANDROID' &&
+             data.appVersionName is string && data.appVersionName.size() >= 1 && data.appVersionName.size() <= 32 &&
+             data.authorized is bool &&
+             data.revoked is bool &&
+             !(data.authorized == true && data.revoked == true) &&
+             data.lastActiveAtMs is int && data.lastActiveAtMs >= 0;
+    }
+
+    function isValidCloudSyncLog(data, userId, logId) {
+      return data.logId is string && data.logId == logId &&
+             data.userId is string && data.userId == userId &&
+             data.panelId is string && data.panelId.size() <= 128 &&
+             data.eventType is string && data.eventType.size() >= 2 && data.eventType.size() <= 64 &&
+             data.status in ['SUCCESS', 'WARNING', 'ERROR'] &&
+             data.syncedCount is int && data.syncedCount >= 0 && data.syncedCount <= 1000000 &&
+             data.onlineCount is int && data.onlineCount >= 0 && data.onlineCount <= 1000000 &&
+             data.offlineCount is int && data.offlineCount >= 0 && data.offlineCount <= 1000000 &&
+             data.message is string && data.message.size() >= 1 && data.message.size() <= 400 &&
+             data.source is string && data.source.size() >= 2 && data.source.size() <= 64 &&
+             data.timestampMs is int && data.timestampMs >= 0;
+    }
+
+    function isValidCloudPreferences(data, userId) {
+      return data.userId is string && data.userId == userId &&
+             data.language in ['EN', 'BN'] &&
+             data.autoBackupEnabled is bool &&
+             data.monitoringNotificationsEnabled is bool &&
+             data.noticeAlertsEnabled is bool;
+    }
+
+    // Multi-tenant Rocket Cloud Connect accounts (strict owner isolation)
+    match /cloud_accounts/{userId} {
+      allow get: if isOwner(userId);
+      allow list: if false;
+
+      allow create: if isOwner(userId) &&
+                       incoming().keys().hasAll([
+                         'userId', 'email', 'displayName', 'role', 'activePanelId',
+                         'syncStatus', 'lastSyncAtMs', 'lastBackupAtMs',
+                         'autoBackupEnabled', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'userId', 'email', 'displayName', 'role', 'activePanelId',
+                         'syncStatus', 'syncErrorMessage', 'lastSyncAtMs', 'lastBackupAtMs',
+                         'autoBackupEnabled', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                       incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                       isValidCloudAccount(incoming(), userId);
+
+      allow update: if isOwner(userId) &&
+                       incoming().userId == existing().userId &&
+                       incoming().role == existing().role &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                       isValidCloudAccount(incoming(), userId) &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'email', 'displayName', 'activePanelId', 'syncStatus',
+                         'syncErrorMessage', 'lastSyncAtMs', 'lastBackupAtMs',
+                         'autoBackupEnabled', 'updatedAt'
+                       ]);
+
+      allow delete: if isOwner(userId);
+
+      match /panels/{panelId} {
+        allow list: if isOwner(userId) && isAdmin();
+        allow get: if isOwner(userId) && isAdmin() && isValidId(panelId);
+
+        allow create: if isOwner(userId) && isAdmin() &&
+                         isValidId(panelId) &&
+                         incoming().keys().hasAll([
+                           'panelId', 'userId', 'panelName', 'panelUrl', 'panelUsername',
+                           'status', 'credentialStatus', 'lastSuccessfulConnectionMs',
+                           'lastSyncAtMs', 'subscriberCount', 'onlineCount', 'offlineCount',
+                           'archivedAtMs', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'panelId', 'userId', 'panelName', 'panelUrl', 'panelUsername',
+                           'status', 'credentialStatus', 'lastSuccessfulConnectionMs',
+                           'lastSyncAtMs', 'lastSyncError', 'subscriberCount', 'onlineCount',
+                           'offlineCount', 'archivedAtMs', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                         incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                         isValidIspPanelConfig(incoming(), userId, panelId);
+
+        allow update: if isOwner(userId) && isAdmin() &&
+                         isValidId(panelId) &&
+                         incoming().panelId == existing().panelId &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                         isValidIspPanelConfig(incoming(), userId, panelId) &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'panelName', 'panelUrl', 'panelUsername', 'status',
+                           'credentialStatus', 'lastSuccessfulConnectionMs', 'lastSyncAtMs',
+                           'lastSyncError', 'subscriberCount', 'onlineCount', 'offlineCount',
+                           'archivedAtMs', 'updatedAt'
+                         ]);
+
+        allow delete: if isOwner(userId) && isAdmin() && isValidId(panelId);
+
+        match /subscribers/{subscriberKey} {
+          allow list: if isOwner(userId) && isAdmin() && isValidId(panelId);
+          allow get: if isOwner(userId) && isAdmin() && isValidId(panelId) && isValidId(subscriberKey);
+
+          allow create: if isOwner(userId) && isAdmin() &&
+                           isValidId(panelId) && isValidId(subscriberKey) &&
+                           incoming().subscriberKey == subscriberKey &&
+                           incoming().syncedByAdminUid == request.auth.uid &&
+                           incoming().keys().hasAll([
+                             'subscriberKey', 'subscriberId', 'customerName', 'packageName',
+                             'monthlyFeeBdt', 'dueAmountBdt', 'billingCycle', 'connectionStatus',
+                             'claimToken', 'linkedUserId', 'syncedByAdminUid', 'createdAt', 'updatedAt'
+                           ]) &&
+                           incoming().keys().hasOnly([
+                             'subscriberKey', 'subscriberId', 'customerName', 'phoneNumber',
+                             'packageName', 'monthlyFeeBdt', 'dueAmountBdt', 'billingCycle',
+                             'connectionStatus', 'claimToken', 'linkedUserId', 'syncedByAdminUid',
+                             'rawPanelStatus', 'zoneArea', 'subZoneBox', 'connectionType',
+                             'ipAddress', 'macAddress', 'activeOnline', 'hasMonitoringSnapshot',
+                             'liveIp', 'uptime', 'callerIdMac', 'rxRate', 'txRate',
+                             'rxTotal', 'txTotal', 'nasInterface', 'pingDetails',
+                             'peakRxRate', 'peakTxRate', 'monitoringUpdatedAtMs', 'trafficSamplesCsv',
+                             'createdAt', 'updatedAt'
+                           ]) &&
+                           incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                           incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                           isValidSyncedSubscriber(incoming());
+
+          allow update: if isOwner(userId) && isAdmin() &&
+                           isValidId(panelId) && isValidId(subscriberKey) &&
+                           incoming().subscriberKey == existing().subscriberKey &&
+                           incoming().syncedByAdminUid == request.auth.uid &&
+                           incoming().createdAt == existing().createdAt &&
+                           incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                           isValidSyncedSubscriber(incoming()) &&
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'subscriberId', 'customerName', 'phoneNumber', 'packageName',
+                             'monthlyFeeBdt', 'dueAmountBdt', 'billingCycle', 'connectionStatus',
+                             'claimToken', 'linkedUserId', 'syncedByAdminUid',
+                             'rawPanelStatus', 'zoneArea', 'subZoneBox', 'connectionType',
+                             'ipAddress', 'macAddress', 'activeOnline', 'hasMonitoringSnapshot',
+                             'liveIp', 'uptime', 'callerIdMac', 'rxRate', 'txRate',
+                             'rxTotal', 'txTotal', 'nasInterface', 'pingDetails',
+                             'peakRxRate', 'peakTxRate', 'monitoringUpdatedAtMs', 'trafficSamplesCsv',
+                             'updatedAt'
+                           ]);
+
+          allow delete: if isOwner(userId) && isAdmin() && isValidId(panelId) && isValidId(subscriberKey);
+        }
+
+        match /backups/{backupId} {
+          allow list: if isOwner(userId) && isAdmin() && isValidId(panelId);
+          allow get: if isOwner(userId) && isAdmin() && isValidId(panelId) && isValidId(backupId);
+
+          allow create: if isOwner(userId) && isAdmin() &&
+                           isValidId(panelId) && isValidId(backupId) &&
+                           incoming().keys().hasAll([
+                             'backupId', 'userId', 'panelId', 'panelUrl', 'backupType',
+                             'subscriberCount', 'activeNoticeCount', 'summary',
+                             'payloadJson', 'createdAtMs', 'createdAt'
+                           ]) &&
+                           incoming().keys().hasOnly([
+                             'backupId', 'userId', 'panelId', 'panelUrl', 'backupType',
+                             'subscriberCount', 'activeNoticeCount', 'summary',
+                             'payloadJson', 'createdAtMs', 'createdAt'
+                           ]) &&
+                           incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                           isValidCloudBackup(incoming(), userId, panelId, backupId);
+
+          allow update: if false;
+          allow delete: if isOwner(userId) && isAdmin() && isValidId(panelId) && isValidId(backupId);
+        }
+      }
+
+      match /devices/{deviceId} {
+        allow list: if isOwner(userId);
+        allow get: if isOwner(userId) && isValidId(deviceId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(deviceId) &&
+                         (incoming().appId == 'rocket_care' || isAdmin()) &&
+                         incoming().keys().hasAll([
+                           'deviceId', 'userId', 'appId', 'deviceName', 'platform',
+                           'appVersionName', 'authorized', 'revoked', 'lastActiveAtMs',
+                           'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'deviceId', 'userId', 'appId', 'deviceName', 'platform',
+                           'appVersionName', 'authorized', 'revoked', 'lastActiveAtMs',
+                           'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                         incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                         isValidCloudDevice(incoming(), userId, deviceId);
+
+        allow update: if isOwner(userId) &&
+                         isValidId(deviceId) &&
+                         incoming().deviceId == existing().deviceId &&
+                         incoming().userId == existing().userId &&
+                         incoming().appId == existing().appId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                         // Prevent a remotely revoked device from self-unrevoking
+                         (!existing().revoked || (incoming().revoked == true && incoming().authorized == false)) &&
+                         isValidCloudDevice(incoming(), userId, deviceId) &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'deviceName', 'appVersionName', 'authorized', 'revoked',
+                           'lastActiveAtMs', 'updatedAt'
+                         ]);
+
+        allow delete: if isOwner(userId) && isValidId(deviceId);
+      }
+
+      match /sync_logs/{logId} {
+        allow list: if isOwner(userId) && isAdmin();
+        allow get: if isOwner(userId) && isAdmin() && isValidId(logId);
+
+        allow create: if isOwner(userId) && isAdmin() &&
+                         isValidId(logId) &&
+                         incoming().keys().hasAll([
+                           'logId', 'userId', 'panelId', 'eventType', 'status',
+                           'syncedCount', 'onlineCount', 'offlineCount', 'message',
+                           'source', 'timestampMs', 'createdAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'logId', 'userId', 'panelId', 'eventType', 'status',
+                           'syncedCount', 'onlineCount', 'offlineCount', 'message',
+                           'source', 'timestampMs', 'createdAt'
+                         ]) &&
+                         incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                         isValidCloudSyncLog(incoming(), userId, logId);
+
+        allow update: if false;
+        allow delete: if isOwner(userId) && isAdmin() && isValidId(logId);
+      }
+
+      match /preferences/{prefId} {
+        allow list: if isOwner(userId);
+        allow get: if isOwner(userId) && isValidId(prefId);
+
+        allow create, update: if isOwner(userId) &&
+                                 isValidId(prefId) &&
+                                 incoming().keys().hasAll([
+                                   'userId', 'language', 'autoBackupEnabled',
+                                   'monitoringNotificationsEnabled', 'noticeAlertsEnabled', 'updatedAt'
+                                 ]) &&
+                                 incoming().keys().hasOnly([
+                                   'userId', 'language', 'autoBackupEnabled',
+                                   'monitoringNotificationsEnabled', 'noticeAlertsEnabled', 'updatedAt'
+                                 ]) &&
+                                 incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                                 isValidCloudPreferences(incoming(), userId);
+
+        allow delete: if isOwner(userId) && isValidId(prefId);
+      }
     }
   }
 }

@@ -1,37 +1,22 @@
-name: Build & Publish Android In-App Updates
+name: Monorepo Shared CI Verification
 
 on:
-  push:
+  pull_request:
     branches:
       - main
       - master
-    tags:
-      - "v*"
   workflow_dispatch:
-    inputs:
-      version_name:
-        description: "Release version name (e.g. 1.3)"
-        required: false
-        default: ""
-      release_notes:
-        description: "What's new in this update"
-        required: false
-        default: "Automatic build with performance improvements, cloud sync fixes, and UI updates."
-      mandatory:
-        description: "Force mandatory update popup on installed apps"
-        type: boolean
-        required: false
-        default: false
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
-  build_and_release:
+  verify_android_and_backend:
+    name: Verify Android Modules & Cloud Backend
     runs-on: ubuntu-latest
 
     steps:
-      - name: Checkout repository
+      - name: Checkout monorepo
         uses: actions/checkout@v4
 
       - name: Set up JDK 17
@@ -40,105 +25,27 @@ jobs:
           distribution: temurin
           java-version: "17"
 
-      - name: Set up Android SDK & Gradle cache
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Set up Gradle cache
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Decode debug keystore (keeps update signature compatible)
-        run: |
-          if [ -f debug.keystore.base64 ]; then
-            base64 -d debug.keystore.base64 > debug.keystore
-          fi
-
-      - name: Compute release version metadata
-        id: meta
-        run: |
-          VERSION_CODE=$((10 + ${{ github.run_number }}))
-          if [ "${{ github.ref_type }}" = "tag" ]; then
-            RAW_TAG="${{ github.ref_name }}"
-            VERSION_NAME="${RAW_TAG#v}"
-            TAG_NAME="$RAW_TAG"
-          elif [ -n "${{ github.event.inputs.version_name }}" ]; then
-            VERSION_NAME="${{ github.event.inputs.version_name }}"
-            TAG_NAME="v${VERSION_NAME}-build.${{ github.run_number }}"
-          else
-            VERSION_NAME="1.2.${{ github.run_number }}"
-            TAG_NAME="v${VERSION_NAME}"
-          fi
-          echo "version_code=${VERSION_CODE}" >> "$GITHUB_OUTPUT"
-          echo "version_name=${VERSION_NAME}" >> "$GITHUB_OUTPUT"
-          echo "tag_name=${TAG_NAME}" >> "$GITHUB_OUTPUT"
-
-      - name: Build Rocket ISP Manager & Rocket Care APKs
-        run: |
-          ./gradlew :app:assembleDebug :customerapp:assembleDebug \
-            -PappVersionCode="${{ steps.meta.outputs.version_code }}" \
-            -PappVersionName="${{ steps.meta.outputs.version_name }}" \
-            -PgithubRepo="${{ github.repository }}"
-
-      - name: Package APKs & generate release-manifest.json
-        id: pkg
-        run: |
-          mkdir -p release-assets
-          cp app/build/outputs/apk/debug/app-debug.apk release-assets/RocketISP-Manager.apk
-          cp customerapp/build/outputs/apk/debug/customerapp-debug.apk release-assets/RocketCare.apk
-
-          MANAGER_SHA=$(sha256sum release-assets/RocketISP-Manager.apk | awk '{print $1}')
-          CARE_SHA=$(sha256sum release-assets/RocketCare.apk | awk '{print $1}')
-          MANAGER_SIZE=$(wc -c < release-assets/RocketISP-Manager.apk | tr -d ' ')
-          CARE_SIZE=$(wc -c < release-assets/RocketCare.apk | tr -d ' ')
-          MANDATORY="${{ github.event.inputs.mandatory || 'false' }}"
-          NOTES="${{ github.event.inputs.release_notes || 'Automatic build with latest features, cloud sync improvements, and bug fixes.' }}"
-
-          python3 - <<PY
-          import json
-          manifest = {
-              "repo": "${{ github.repository }}",
-              "tag": "${{ steps.meta.outputs.tag_name }}",
-              "apps": {
-                  "rocket_care": {
-                      "appId": "rocket_care",
-                      "appName": "Rocket Care",
-                      "packageName": "com.rocketisp.customer",
-                      "versionCode": int("${{ steps.meta.outputs.version_code }}"),
-                      "versionName": "${{ steps.meta.outputs.version_name }}",
-                      "assetName": "RocketCare.apk",
-                      "sha256": "${CARE_SHA}",
-                      "sizeBytes": int("${CARE_SIZE}"),
-                      "mandatory": "${MANDATORY}".lower() == "true",
-                      "releaseNotes": """${NOTES}"""
-                  },
-                  "rocket_isp_manager": {
-                      "appId": "rocket_isp_manager",
-                      "appName": "Rocket ISP Manager",
-                      "packageName": "com.rocketisp.manager",
-                      "versionCode": int("${{ steps.meta.outputs.version_code }}"),
-                      "versionName": "${{ steps.meta.outputs.version_name }}",
-                      "assetName": "RocketISP-Manager.apk",
-                      "sha256": "${MANAGER_SHA}",
-                      "sizeBytes": int("${MANAGER_SIZE}"),
-                      "mandatory": "${MANDATORY}".lower() == "true",
-                      "releaseNotes": """${NOTES}"""
-                  }
-              }
-          }
-          with open("release-assets/release-manifest.json", "w", encoding="utf-8") as f:
-              json.dump(manifest, f, indent=2)
-          PY
-
-      - name: Publish GitHub Release with APKs & Manifest
-        uses: softprops/action-gh-release@v2
+      - name: Set up Node.js 20
+        uses: actions/setup-node@v4
         with:
-          tag_name: ${{ steps.meta.outputs.tag_name }}
-          name: "Rocket ISP v${{ steps.meta.outputs.version_name }} (Build ${{ steps.meta.outputs.version_code }})"
-          make_latest: true
-          body: |
-            Automated build for **Rocket ISP Manager** and **Rocket Care**.
-            - versionCode: ${{ steps.meta.outputs.version_code }}
-            - versionName: ${{ steps.meta.outputs.version_name }}
-            - mandatory: ${{ github.event.inputs.mandatory || 'false' }}
+          node-version: "20"
+          cache: "npm"
+          cache-dependency-path: cloud-backend/package-lock.json
 
-            Both apps detect this GitHub Release automatically and install updates directly inside the app.
-          files: |
-            release-assets/RocketCare.apk
-            release-assets/RocketISP-Manager.apk
-            release-assets/release-manifest.json
+      - name: Run Android unit tests (:app & :customerapp)
+        run: ./gradlew :app:testDebugUnitTest :customerapp:testDebugUnitTest
+
+      - name: Assemble Android debug builds
+        run: ./gradlew :app:assembleDebug :customerapp:assembleDebug
+
+      - name: Build & test cloud-backend
+        run: |
+          npm --prefix cloud-backend ci
+          npm --prefix cloud-backend run build
+          npm --prefix cloud-backend test

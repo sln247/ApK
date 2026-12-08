@@ -1,0 +1,72 @@
+name: Rocket Cloud Backend CI & Deploy
+
+on:
+  push:
+    branches:
+      - main
+      - master
+    paths:
+      - "cloud-backend/**"
+      - "firestore.rules"
+      - "firestore.test.js"
+      - ".github/workflows/cloud-backend.yml"
+  workflow_dispatch:
+    inputs:
+      deploy:
+        description: "Deploy Firebase Functions & Firestore Rules (requires FIREBASE_SERVICE_ACCOUNT)"
+        type: boolean
+        required: false
+        default: true
+
+concurrency:
+  group: cloud-backend-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  verify_and_deploy_backend:
+    name: Build, Test & Deploy Cloud Backend
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout monorepo
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: "npm"
+          cache-dependency-path: cloud-backend/package-lock.json
+
+      - name: Install cloud-backend dependencies & build TypeScript
+        run: |
+          npm --prefix cloud-backend ci
+          npm --prefix cloud-backend run build
+
+      - name: Run cloud-backend API & update server unit tests
+        run: npm --prefix cloud-backend test
+
+      - name: Run Firestore security rules emulator tests
+        run: |
+          if ! command -v firebase >/dev/null 2>&1; then
+            npm install -g firebase-tools
+          fi
+          firebase emulators:exec --only firestore "node --test firestore.test.js"
+
+      - name: Deploy Firebase Functions & Firestore Rules (asia-southeast1)
+        if: github.event_name == 'push' || github.event.inputs.deploy == 'true'
+        env:
+          FIREBASE_SA: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+        run: |
+          if [ -z "$FIREBASE_SA" ]; then
+            echo "::notice::Skipping Firebase Functions deploy because FIREBASE_SERVICE_ACCOUNT secret is not configured."
+            exit 0
+          fi
+          SA_FILE="${RUNNER_TEMP}/firebase-sa.json"
+          printf '%s' "$FIREBASE_SA" > "$SA_FILE"
+          export GOOGLE_APPLICATION_CREDENTIALS="$SA_FILE"
+          firebase deploy --only functions,firestore:rules --non-interactive --force
+          rm -f "$SA_FILE"

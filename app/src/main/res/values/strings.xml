@@ -189,4 +189,8 @@
     <string name="dashboard_session_expired_title">Cloud Panel Session Expired</string>
     <string name="dashboard_session_expired_subtitle">Log in to Rocket Cloud Panel again to resume live PPPoE &amp; Monitoring sync. Showing last cached snapshot.</string>
     <string name="dashboard_session_expired_cta">Open Cloud Panel</string>
+    <string name="cloud_connect_title">Rocket Cloud Connect</string>
+    <string name="cloud_connect_bootstrapping">Initializing multi-device cloud account…</string>
+    <string name="cloud_connect_backend_missing_notice">Cloud Connect Backend URL is not configured yet. Deploy cloud-backend Functions and set CLOUD_CONNECT_BASE_URL in AI Studio Secrets or .env to enable encrypted Panel Vault and autonomous server sync.</string>
+    <string name="cloud_connect_delete_data_button">Delete Cloud Account Data</string>
 </resources>

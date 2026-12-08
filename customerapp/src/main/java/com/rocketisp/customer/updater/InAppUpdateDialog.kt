@@ -156,16 +156,17 @@ fun InAppUpdateDialog(
 
     val isDownloadingOrVerifying = downloadState is InAppUpdateDownloadState.Downloading ||
         downloadState is InAppUpdateDownloadState.Verifying
+    val effectiveMandatory = InAppUpdateManager.isEffectiveMandatory(release, currentVersionCode)
 
     Dialog(
         onDismissRequest = {
-            if (!release.isMandatory && !isDownloadingOrVerifying) {
+            if (!effectiveMandatory && !isDownloadingOrVerifying) {
                 onDismissLater()
             }
         },
         properties = DialogProperties(
-            dismissOnBackPress = !release.isMandatory && !isDownloadingOrVerifying,
-            dismissOnClickOutside = !release.isMandatory && !isDownloadingOrVerifying,
+            dismissOnBackPress = !effectiveMandatory && !isDownloadingOrVerifying,
+            dismissOnClickOutside = !effectiveMandatory && !isDownloadingOrVerifying,
             usePlatformDefaultWidth = false
         )
     ) {
@@ -210,11 +211,11 @@ fun InAppUpdateDialog(
                             Spacer(modifier = Modifier.width(12.dp))
                             Column(modifier = Modifier.weight(1f)) {
                                 Surface(
-                                    color = if (release.isMandatory) StatusWarning else CyanAccent,
+                                    color = if (effectiveMandatory) StatusWarning else CyanAccent,
                                     shape = RoundedCornerShape(999.dp)
                                 ) {
                                     Text(
-                                        text = if (release.isMandatory) strings.updateRequiredBadge else strings.updateOptionalBadge,
+                                        text = if (effectiveMandatory) strings.updateRequiredBadge else strings.updateOptionalBadge,
                                         style = MaterialTheme.typography.labelSmall,
                                         color = DeepNavy,
                                         fontWeight = FontWeight.Bold,
@@ -259,7 +260,13 @@ fun InAppUpdateDialog(
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
                                     Text(
-                                        text = "Built-in Cloud Package",
+                                        text = when {
+                                            release.isRollback && release.releaseTag.isNotBlank() ->
+                                                "Rollback Build • ${release.releaseTag}"
+                                            release.releaseTag.isNotBlank() ->
+                                                "Verified Cloud Release • ${release.releaseTag}"
+                                            else -> "Built-in Cloud Package"
+                                        },
                                         style = MaterialTheme.typography.labelSmall,
                                         color = RoyalBlue,
                                         fontWeight = FontWeight.Bold
@@ -272,6 +279,16 @@ fun InAppUpdateDialog(
                                         )
                                     }
                                 }
+                                Text(
+                                    text = if (release.signingCertSha256.isNotBlank()) {
+                                        "SHA-256 & Signing Certificate (${release.signingCertSha256.take(12)}…) verified before install"
+                                    } else {
+                                        "SHA-256 & App Signing Certificate verified before install"
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = StatusSuccess,
+                                    modifier = Modifier.padding(top = 4.dp)
+                                )
                                 if (release.releaseNotes.isNotBlank()) {
                                     Spacer(modifier = Modifier.height(6.dp))
                                     Column(
@@ -298,7 +315,7 @@ fun InAppUpdateDialog(
                                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
-                                    if (!release.isMandatory) {
+                                    if (!effectiveMandatory) {
                                         OutlinedButton(
                                             onClick = onDismissLater,
                                             border = BorderStroke(1.dp, CardBorderBlue),
@@ -488,7 +505,7 @@ fun InAppUpdateDialog(
                                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
-                                    if (!release.isMandatory) {
+                                    if (!effectiveMandatory) {
                                         OutlinedButton(
                                             onClick = onDismissLater,
                                             border = BorderStroke(1.dp, CardBorderBlue),
@@ -553,7 +570,7 @@ fun InAppUpdateDialog(
                                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
-                                    if (!release.isMandatory) {
+                                    if (!effectiveMandatory) {
                                         OutlinedButton(
                                             onClick = onDismissLater,
                                             border = BorderStroke(1.dp, CardBorderBlue),

@@ -1,4 +1,5 @@
 import com.google.gms.googleservices.GoogleServicesPlugin.MissingGoogleServicesStrategy
+import java.util.Properties
 
 plugins {
   alias(libs.plugins.android.application)
@@ -16,8 +17,20 @@ android {
     applicationId = "com.rocketisp.manager"
     minSdk = 24
     targetSdk = 36
-    val resolvedVersionCode = (project.findProperty("appVersionCode") as? String)?.toIntOrNull() ?: 3
-    val resolvedVersionName = (project.findProperty("appVersionName") as? String)?.takeIf { it.isNotBlank() } ?: "1.2"
+    val versionProps = Properties().apply {
+      val f = project.file("version.properties")
+      if (f.exists()) f.inputStream().use { load(it) }
+    }
+    val propCode = versionProps.getProperty("VERSION_CODE")?.trim()?.toIntOrNull()
+    val propName = versionProps.getProperty("VERSION_NAME")?.trim()?.takeIf { it.isNotBlank() }
+    val resolvedVersionCode = (project.findProperty("managerVersionCode") as? String)?.toIntOrNull()
+      ?: (project.findProperty("appVersionCode") as? String)?.toIntOrNull()
+      ?: propCode
+      ?: 3
+    val resolvedVersionName = (project.findProperty("managerVersionName") as? String)?.takeIf { it.isNotBlank() }
+      ?: (project.findProperty("appVersionName") as? String)?.takeIf { it.isNotBlank() }
+      ?: propName
+      ?: "1.2.0"
     val envRepo = rootProject.file(".env").takeIf { it.exists() }?.readLines()
       ?.firstOrNull { it.trim().startsWith("GITHUB_RELEASES_REPO=") }
       ?.substringAfter("=")?.trim()?.removeSurrounding("\"")?.orEmpty().orEmpty()
@@ -26,12 +39,21 @@ android {
         ?: System.getenv("GITHUB_RELEASES_REPO")?.takeIf { it.isNotBlank() }
         ?: envRepo
     ).replace("\"", "")
+    val envCloudUrl = rootProject.file(".env").takeIf { it.exists() }?.readLines()
+      ?.firstOrNull { it.trim().startsWith("CLOUD_CONNECT_BASE_URL=") }
+      ?.substringAfter("=")?.trim()?.removeSurrounding("\"")?.orEmpty().orEmpty()
+    val resolvedCloudConnectUrl = (
+      (project.findProperty("cloudConnectBaseUrl") as? String)?.takeIf { it.isNotBlank() }
+        ?: System.getenv("CLOUD_CONNECT_BASE_URL")?.takeIf { it.isNotBlank() }
+        ?: envCloudUrl
+    ).replace("\"", "")
     versionCode = resolvedVersionCode
     versionName = resolvedVersionName
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     buildConfigField("String", "CUSTOMER_AUTH_URL", "\"\"")
     buildConfigField("String", "GITHUB_RELEASES_REPO", "\"$resolvedGitHubRepo\"")
+    buildConfigField("String", "CLOUD_CONNECT_BASE_URL", "\"$resolvedCloudConnectUrl\"")
   }
 
   // Do not remove or modify these signingConfigs. They are necessary for building, installing,

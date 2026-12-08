@@ -59,4 +59,5 @@
     <string name="updater_up_to_date">Rocket Care is up to date (%1$s).</string>
     <string name="updater_sign_in_or_github_hint">Sign in or configure GitHub repo in Rocket ISP Manager to check updates.</string>
     <string name="notice_banner_badge">ISP NOTICE</string>
+    <string name="cloud_connect_device_revoked">This device was remotely removed from your Rocket account. Sign in again to re-authorize.</string>
 </resources>

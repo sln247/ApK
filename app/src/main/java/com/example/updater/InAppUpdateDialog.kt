@@ -145,16 +145,17 @@ fun InAppUpdateDialog(
 
     val isDownloadingOrVerifying = downloadState is InAppUpdateDownloadState.Downloading ||
         downloadState is InAppUpdateDownloadState.Verifying
+    val effectiveMandatory = InAppUpdateManager.isEffectiveMandatory(release, currentVersionCode)
 
     Dialog(
         onDismissRequest = {
-            if (!release.isMandatory && !isDownloadingOrVerifying) {
+            if (!effectiveMandatory && !isDownloadingOrVerifying) {
                 onDismissLater()
             }
         },
         properties = DialogProperties(
-            dismissOnBackPress = !release.isMandatory && !isDownloadingOrVerifying,
-            dismissOnClickOutside = !release.isMandatory && !isDownloadingOrVerifying,
+            dismissOnBackPress = !effectiveMandatory && !isDownloadingOrVerifying,
+            dismissOnClickOutside = !effectiveMandatory && !isDownloadingOrVerifying,
             usePlatformDefaultWidth = false
         )
     ) {
@@ -195,16 +196,16 @@ fun InAppUpdateDialog(
                         Spacer(modifier = Modifier.width(12.dp))
                         Column(modifier = Modifier.weight(1f)) {
                             Surface(
-                                color = if (release.isMandatory) StatusWarning.copy(alpha = 0.25f) else StatusSuccess.copy(alpha = 0.25f),
+                                color = if (effectiveMandatory) StatusWarning.copy(alpha = 0.25f) else StatusSuccess.copy(alpha = 0.25f),
                                 shape = RoundedCornerShape(999.dp)
                             ) {
                                 Text(
                                     text = stringResource(
-                                        if (release.isMandatory) R.string.updater_mandatory_badge
+                                        if (effectiveMandatory) R.string.updater_mandatory_badge
                                         else R.string.updater_optional_badge
                                     ),
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = if (release.isMandatory) StatusWarning else PureWhite,
+                                    color = if (effectiveMandatory) StatusWarning else PureWhite,
                                     fontWeight = FontWeight.Bold,
                                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
                                 )
@@ -246,7 +247,13 @@ fun InAppUpdateDialog(
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
                                     Text(
-                                        text = "Built-in Cloud Package",
+                                        text = when {
+                                            release.isRollback && release.releaseTag.isNotBlank() ->
+                                                "Rollback Build • ${release.releaseTag}"
+                                            release.releaseTag.isNotBlank() ->
+                                                "Verified Cloud Release • ${release.releaseTag}"
+                                            else -> "Built-in Cloud Package"
+                                        },
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.primary,
                                         fontWeight = FontWeight.SemiBold
@@ -259,6 +266,16 @@ fun InAppUpdateDialog(
                                         )
                                     }
                                 }
+                                Text(
+                                    text = if (release.signingCertSha256.isNotBlank()) {
+                                        "SHA-256 & Signing Certificate (${release.signingCertSha256.take(12)}…) verified before install"
+                                    } else {
+                                        "SHA-256 & App Signing Certificate verified before install"
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = StatusSuccess,
+                                    modifier = Modifier.padding(top = 4.dp)
+                                )
                                 if (release.releaseNotes.isNotBlank()) {
                                     Spacer(modifier = Modifier.height(6.dp))
                                     Column(
@@ -285,7 +302,7 @@ fun InAppUpdateDialog(
                                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
-                                    if (!release.isMandatory) {
+                                    if (!effectiveMandatory) {
                                         OutlinedButton(
                                             onClick = onDismissLater,
                                             shape = RoundedCornerShape(14.dp),
@@ -470,7 +487,7 @@ fun InAppUpdateDialog(
                                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
-                                    if (!release.isMandatory) {
+                                    if (!effectiveMandatory) {
                                         OutlinedButton(
                                             onClick = onDismissLater,
                                             shape = RoundedCornerShape(14.dp),
@@ -536,7 +553,7 @@ fun InAppUpdateDialog(
                                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
-                                    if (!release.isMandatory) {
+                                    if (!effectiveMandatory) {
                                         OutlinedButton(
                                             onClick = onDismissLater,
                                             shape = RoundedCornerShape(14.dp),

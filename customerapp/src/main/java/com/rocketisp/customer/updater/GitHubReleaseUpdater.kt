@@ -112,6 +112,49 @@ object GitHubReleaseUpdater {
         try {
             val normalizedRepo = normalizeGitHubRepo(repo)
                 ?: throw IllegalArgumentException("GitHub repository is not configured.")
+            val listUrl = "https://api.github.com/repos/$normalizedRepo/releases?per_page=12"
+            val releasesArrayRaw = runCatching {
+                withTimeout(18_000L) {
+                    fetchHttpsText(listUrl, acceptHeader = "application/vnd.github+json")
+                }
+            }.getOrNull()
+
+            val parsedArray = releasesArrayRaw?.let { runCatching { org.json.JSONArray(it) }.getOrNull() }
+            if (parsedArray != null && parsedArray.length() > 0) {
+                for (i in 0 until parsedArray.length()) {
+                    val obj = parsedArray.optJSONObject(i) ?: continue
+                    if (obj.optBoolean("draft", false)) continue
+                    val tag = obj.optString("tag_name").trim()
+                    if (appId == AppUpdateConstants.APP_ID_CARE && tag.startsWith("manager-", ignoreCase = true)) {
+                        continue
+                    }
+                    if (appId == AppUpdateConstants.APP_ID_MANAGER && tag.startsWith("care-", ignoreCase = true)) {
+                        continue
+                    }
+                    val releaseJson = obj.toString()
+                    val manifestUrl = findManifestAssetUrl(releaseJson)
+                    val manifestJson = if (!manifestUrl.isNullOrBlank()) {
+                        runCatching {
+                            withTimeout(12_000L) {
+                                fetchHttpsText(manifestUrl, acceptHeader = "application/json")
+                            }
+                        }.getOrNull()
+                    } else null
+                    val candidate = parseGitHubReleaseJson(
+                        releaseJson = releaseJson,
+                        manifestJson = manifestJson,
+                        repo = normalizedRepo,
+                        appId = appId,
+                        currentVersionCode = currentVersionCode,
+                        currentVersionName = currentVersionName
+                    )
+                    if (candidate != null) {
+                        return@withContext Result.success(candidate)
+                    }
+                }
+                return@withContext Result.success(null)
+            }
+
             val apiUrl = "https://api.github.com/repos/$normalizedRepo/releases/latest"
             val releaseJson = withTimeout(18_000L) {
                 fetchHttpsText(apiUrl, acceptHeader = "application/vnd.github+json")
@@ -146,11 +189,16 @@ object GitHubReleaseUpdater {
     fun findManifestAssetUrl(releaseJson: String): String? {
         val root = runCatching { JSONObject(releaseJson) }.getOrNull() ?: return null
         val assets = root.optJSONArray("assets") ?: return null
+        val preferredNames = setOf(
+            "release-manifest.json",
+            "care-release-manifest.json",
+            "manager-release-manifest.json"
+        )
         for (i in 0 until assets.length()) {
             val asset = assets.optJSONObject(i) ?: continue
-            val name = asset.optString("name").trim()
+            val name = asset.optString("name").trim().lowercase(Locale.US)
             val url = asset.optString("browser_download_url").trim()
-            if (name.equals("release-manifest.json", ignoreCase = true) &&
+            if (name in preferredNames &&
                 url.startsWith("https://", ignoreCase = true)
             ) {
                 return url
@@ -232,6 +280,11 @@ object GitHubReleaseUpdater {
         val resolvedNotes = manifestApp?.optString("releaseNotes")?.trim()?.takeIf { it.isNotEmpty() }
             ?: cleanReleaseNotes(body, releaseName, tagName)
 
+        val resolvedSigningCert = manifestApp?.optString("signingCertSha256")?.trim()?.replace(":", "")?.lowercase(Locale.US)
+            ?.takeIf { it.length == 64 && it.matches(Regex("^[a-f0-9]{64}$")) }
+            ?: ""
+        val resolvedMinSupported = manifestApp?.optInt("minSupportedVersionCode", 0) ?: 0
+
         val defaultAppName = if (appId == AppUpdateConstants.APP_ID_CARE) "Rocket Care" else "Rocket ISP Manager"
         val defaultPkgName = if (appId == AppUpdateConstants.APP_ID_CARE) "com.rocketisp.customer" else "com.rocketisp.manager"
 
@@ -241,14 +294,18 @@ object GitHubReleaseUpdater {
             packageName = manifestApp?.optString("packageName")?.trim()?.takeIf { it.isNotEmpty() } ?: defaultPkgName,
             versionCode = resolvedVersionCode,
             versionName = resolvedVersionName.take(32),
+            releaseTag = tagName,
             releaseNotes = resolvedNotes.take(2000),
             deliveryMode = AppUpdateConstants.DELIVERY_MODE_DIRECT_HTTPS,
             packageBundleId = encodeGitHubBundleId(normalizedRepo),
             chunkCount = 0,
             apkSizeBytes = resolvedSize,
             apkSha256 = resolvedSha,
+            signingCertSha256 = resolvedSigningCert,
             apkDownloadUrl = matchedAsset.url.take(512),
             isMandatory = resolvedMandatory,
+            minSupportedVersionCode = resolvedMinSupported,
+            releaseStatus = "ACTIVE",
             publishedByUid = "github:$normalizedRepo"
         )
     }
@@ -283,6 +340,7 @@ object GitHubReleaseUpdater {
     fun extractVersionNameFromTag(tag: String): String {
         val cleaned = tag.trim()
             .removePrefix("refs/tags/")
+            .replace(Regex("^(?i)(?:manager|care)-v"), "")
             .removePrefix("v")
             .removePrefix("V")
             .trim()

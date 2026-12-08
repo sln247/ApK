@@ -1,0 +1,24 @@
+{
+  "name": "rocket-cloud-connect-backend",
+  "version": "1.0.0",
+  "description": "Rocket Cloud Connect independent server-side sync engine, encrypted ISP panel vault, backup/restore, and FCM dispatcher",
+  "main": "dist/functions.js",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "build": "tsc",
+    "start": "node dist/serverEntry.js",
+    "test": "node --test test/cloudConnect.test.js"
+  },
+  "dependencies": {
+    "express": "^4.21.2",
+    "firebase-admin": "^13.0.1",
+    "firebase-functions": "^6.1.0"
+  },
+  "devDependencies": {
+    "@types/express": "^5.0.0",
+    "@types/node": "^22.10.0",
+    "typescript": "^5.7.2"
+  }
+}

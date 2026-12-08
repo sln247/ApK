@@ -29,11 +29,13 @@ import com.google.firebase.Firebase
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FirebaseFirestore
 import com.rocketisp.customer.data.CustomerAuthHelper
+import com.rocketisp.customer.data.CustomerPortalRepository
 import com.rocketisp.customer.data.CustomerSessionPrefs
 import com.rocketisp.customer.data.authStateFlow
 import com.rocketisp.customer.ui.CustomerPortalScreen
 import com.rocketisp.customer.ui.CustomerPppoeLoginScreen
 import com.rocketisp.customer.ui.components.ProvideSafeTextToolbar
+import com.rocketisp.customer.ui.theme.AppLanguage
 import com.rocketisp.customer.ui.theme.AppLanguagePrefs
 import com.rocketisp.customer.ui.theme.LightBackground
 import com.rocketisp.customer.ui.theme.RocketCareTheme
@@ -86,19 +88,48 @@ class CustomerMainActivity : ComponentActivity() {
                 }
             }.collectAsStateWithLifecycle(initialValue = null)
 
+            val repository = remember(applicationContext, firestore) {
+                CustomerPortalRepository(db = firestore)
+            }
+            val currentDeviceId = remember(applicationContext) {
+                repository.resolveCustomerDeviceId(applicationContext)
+            }
+            val isDeviceRevoked by remember(currentUser?.uid, currentDeviceId) {
+                val uid = currentUser?.uid
+                if (uid.isNullOrBlank()) flowOf(false)
+                else repository.observeDeviceRevoked(uid, currentDeviceId)
+            }.collectAsStateWithLifecycle(initialValue = false)
+            val cloudPreferences by remember(currentUser?.uid) {
+                val uid = currentUser?.uid
+                if (uid.isNullOrBlank()) flowOf(null)
+                else repository.observeCloudPreferences(uid)
+            }.collectAsStateWithLifecycle(initialValue = null)
+
             var dismissedUpdateVersion by rememberSaveable { mutableStateOf(0) }
             var forceShowUpdateDialog by remember { mutableStateOf(false) }
             var manuallyFetchedRelease by remember { mutableStateOf<AppReleaseInfo?>(null) }
             var githubCareRelease by remember { mutableStateOf<AppReleaseInfo?>(null) }
+            var centralCareRelease by remember { mutableStateOf<AppReleaseInfo?>(null) }
             var isAutoSigningIn by remember { mutableStateOf(Firebase.auth.currentUser == null) }
+            var isRestoringCloudSession by remember(currentUser?.uid) { mutableStateOf(false) }
 
-            val effectiveGitHubRepo = remember(latestCareRelease, manuallyFetchedRelease) {
+            val effectiveGitHubRepo = remember(latestCareRelease, centralCareRelease, manuallyFetchedRelease) {
                 GitHubReleaseUpdater.resolveEffectiveGitHubRepo(
                     context = applicationContext,
                     builtInRepo = BuildConfig.GITHUB_RELEASES_REPO,
+                    centralCareRelease,
                     latestCareRelease,
                     manuallyFetchedRelease
                 )
+            }
+
+            LaunchedEffect(BuildConfig.CLOUD_CONNECT_BASE_URL) {
+                InAppUpdateManager.fetchFromCentralUpdateServer(
+                    baseUrl = BuildConfig.CLOUD_CONNECT_BASE_URL,
+                    appId = AppUpdateConstants.APP_ID_CARE
+                ).onSuccess { fetched ->
+                    centralCareRelease = fetched
+                }
             }
 
             LaunchedEffect(effectiveGitHubRepo) {
@@ -125,8 +156,63 @@ class CustomerMainActivity : ComponentActivity() {
                 )
             }
 
+            // Persistent Google Cloud recovery across app reinstall or new devices + device registration
+            LaunchedEffect(currentUser?.uid) {
+                val user = currentUser ?: return@LaunchedEffect
+                repository.ensureCustomerCloudAccountAndDevice(
+                    context = applicationContext,
+                    userId = user.uid,
+                    email = user.email.orEmpty(),
+                    displayName = user.displayName.orEmpty(),
+                    appVersionName = BuildConfig.VERSION_NAME,
+                    initialLanguageCode = if (appLanguage == AppLanguage.BENGALI) "BN" else "EN"
+                )
+                if (CustomerSessionPrefs.getCurrentSession(applicationContext) == null) {
+                    isRestoringCloudSession = true
+                    val restored = repository.restorePppoeSessionFromCloud(user.uid)
+                    isRestoringCloudSession = false
+                    if (restored != null) {
+                        CustomerSessionPrefs.saveSession(
+                            context = applicationContext,
+                            subscriberKey = restored.subscriberKey,
+                            subscriberId = restored.subscriberId
+                        )
+                    }
+                }
+            }
+
+            // Enforce remote device revocation cleanly
+            LaunchedEffect(isDeviceRevoked) {
+                if (isDeviceRevoked && Firebase.auth.currentUser != null) {
+                    CustomerSessionPrefs.clearSession(applicationContext)
+                    CustomerAuthHelper.signOut(credentialManager, scope) {
+                        scope.launch {
+                            snackbarHostState.showSnackbar(
+                                message = getString(R.string.cloud_connect_device_revoked),
+                                duration = SnackbarDuration.Long
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Hydrate saved cloud language preference when signed in on a fresh device
+            LaunchedEffect(cloudPreferences?.language) {
+                val lang = cloudPreferences?.language ?: return@LaunchedEffect
+                val target = if (lang.equals("BN", ignoreCase = true)) AppLanguage.BENGALI else AppLanguage.ENGLISH
+                if (target != AppLanguagePrefs.getLanguage(applicationContext)) {
+                    AppLanguagePrefs.setLanguage(applicationContext, target)
+                }
+            }
+
             val runManualUpdateCheck: () -> Unit = {
                 scope.launch {
+                    val centralDeferred = async {
+                        InAppUpdateManager.fetchFromCentralUpdateServer(
+                            baseUrl = BuildConfig.CLOUD_CONNECT_BASE_URL,
+                            appId = AppUpdateConstants.APP_ID_CARE
+                        )
+                    }
                     val fsDeferred = if (currentUser != null) {
                         async {
                             InAppUpdateManager.fetchLatestReleaseOnce(
@@ -135,11 +221,17 @@ class CustomerMainActivity : ComponentActivity() {
                             )
                         }
                     } else null
+                    val centralResult = centralDeferred.await()
+                    val centralFetched = centralResult.getOrNull()
+                    if (centralFetched != null) {
+                        centralCareRelease = centralFetched
+                    }
                     val fsResult = fsDeferred?.await()
                     val fsFetched = fsResult?.getOrNull()
                     val repoNow = GitHubReleaseUpdater.resolveEffectiveGitHubRepo(
                         context = applicationContext,
                         builtInRepo = BuildConfig.GITHUB_RELEASES_REPO,
+                        centralFetched,
                         fsFetched,
                         latestCareRelease,
                         manuallyFetchedRelease
@@ -157,21 +249,26 @@ class CustomerMainActivity : ComponentActivity() {
                         githubCareRelease = ghFetched
                     }
                     val resolved = GitHubReleaseUpdater.pickBestRelease(
-                        ghFetched ?: githubCareRelease,
-                        fsFetched ?: latestCareRelease
+                        centralFetched ?: centralCareRelease,
+                        GitHubReleaseUpdater.pickBestRelease(
+                            ghFetched ?: githubCareRelease,
+                            fsFetched ?: latestCareRelease
+                        )
                     )
-                    if (resolved != null && resolved.versionCode > BuildConfig.VERSION_CODE) {
+                    if (resolved != null && resolved.versionCode > BuildConfig.VERSION_CODE &&
+                        !resolved.releaseStatus.equals("DISABLED", ignoreCase = true)
+                    ) {
                         manuallyFetchedRelease = resolved
                         forceShowUpdateDialog = true
                     } else {
                         val ghErr = ghResult?.exceptionOrNull()?.message
                         val fsErr = fsResult?.exceptionOrNull()?.message
                         val message = when {
-                            repoNow.isNullOrBlank() && currentUser == null ->
+                            repoNow.isNullOrBlank() && BuildConfig.CLOUD_CONNECT_BASE_URL.isBlank() && currentUser == null ->
                                 getString(R.string.updater_sign_in_or_github_hint)
-                            !ghErr.isNullOrBlank() && fsFetched == null && latestCareRelease == null ->
+                            !ghErr.isNullOrBlank() && fsFetched == null && centralFetched == null && latestCareRelease == null ->
                                 ghErr
-                            !fsErr.isNullOrBlank() && ghResult == null ->
+                            !fsErr.isNullOrBlank() && ghResult == null && centralFetched == null ->
                                 fsErr
                             else ->
                                 getString(R.string.updater_up_to_date, BuildConfig.VERSION_NAME)
@@ -185,16 +282,29 @@ class CustomerMainActivity : ComponentActivity() {
             }
 
             val effectiveCareRelease = GitHubReleaseUpdater.pickBestRelease(
-                githubCareRelease,
-                GitHubReleaseUpdater.pickBestRelease(latestCareRelease, manuallyFetchedRelease)
+                centralCareRelease,
+                GitHubReleaseUpdater.pickBestRelease(
+                    githubCareRelease,
+                    GitHubReleaseUpdater.pickBestRelease(latestCareRelease, manuallyFetchedRelease)
+                )
             )
-            val hasUpdateAvailable = (effectiveCareRelease?.versionCode ?: 0) > BuildConfig.VERSION_CODE
+            val hasUpdateAvailable = (effectiveCareRelease?.versionCode ?: 0) > BuildConfig.VERSION_CODE &&
+                !effectiveCareRelease?.releaseStatus.equals("DISABLED", ignoreCase = true)
 
             RocketCareTheme(
                 darkTheme = false,
                 appLanguage = appLanguage,
                 onLanguageChange = { selected ->
                     AppLanguagePrefs.setLanguage(applicationContext, selected)
+                    val uid = currentUser?.uid
+                    if (!uid.isNullOrBlank()) {
+                        scope.launch {
+                            repository.saveCloudLanguagePreference(
+                                userId = uid,
+                                languageCode = if (selected == AppLanguage.BENGALI) "BN" else "EN"
+                            )
+                        }
+                    }
                 }
             ) {
                 ProvideSafeTextToolbar {
@@ -219,7 +329,7 @@ class CustomerMainActivity : ComponentActivity() {
                                 CustomerPppoeLoginScreen(
                                     currentCloudUser = activeUser,
                                     credentialManager = credentialManager,
-                                    isAutoSigningIn = isAutoSigningIn,
+                                    isAutoSigningIn = isAutoSigningIn || isRestoringCloudSession,
                                     onLoginSuccess = { subId ->
                                         scope.launch {
                                             snackbarHostState.showSnackbar(

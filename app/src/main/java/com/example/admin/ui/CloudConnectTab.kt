@@ -1,0 +1,691 @@
+package com.example.admin.ui
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Backup
+import androidx.compose.material.icons.rounded.CloudDone
+import androidx.compose.material.icons.rounded.CloudOff
+import androidx.compose.material.icons.rounded.CloudSync
+import androidx.compose.material.icons.rounded.DeleteForever
+import androidx.compose.material.icons.rounded.Devices
+import androidx.compose.material.icons.rounded.Key
+import androidx.compose.material.icons.rounded.Restore
+import androidx.compose.material.icons.rounded.Security
+import androidx.compose.material.icons.rounded.SwapHoriz
+import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material.icons.rounded.VisibilityOff
+import androidx.compose.material.icons.rounded.WarningAmber
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.example.R
+import com.example.cloudconnect.CloudAccountProfile
+import com.example.cloudconnect.CloudBackupRecord
+import com.example.cloudconnect.CloudDeviceInfo
+import com.example.cloudconnect.CloudSyncLogEntry
+import com.example.cloudconnect.IspPanelConfig
+import com.example.ui.theme.JetBrainsMonoFontFamily
+import com.example.ui.theme.PureWhite
+import com.example.ui.theme.RoyalBlue
+import com.example.ui.theme.StatusError
+import com.example.ui.theme.StatusSuccess
+import com.example.ui.theme.StatusWarning
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun CloudConnectTab(
+    account: CloudAccountProfile?,
+    panels: List<IspPanelConfig>,
+    devices: List<CloudDeviceInfo>,
+    backups: List<CloudBackupRecord>,
+    syncLogs: List<CloudSyncLogEntry>,
+    currentDeviceId: String,
+    isBackendConfigured: Boolean,
+    isBusy: Boolean,
+    onTestPanel: (panelUrl: String, username: String, password: String, apiKey: String) -> Unit,
+    onConnectOrReplacePanel: (
+        panelName: String,
+        panelUrl: String,
+        username: String,
+        password: String,
+        apiKey: String,
+        onSuccess: () -> Unit
+    ) -> Unit,
+    onSwitchPanel: (panelId: String) -> Unit,
+    onDisconnectPanel: (panelId: String) -> Unit,
+    onTriggerServerSync: () -> Unit,
+    onCreateBackup: () -> Unit,
+    onRestoreBackup: (panelId: String, backupId: String) -> Unit,
+    onRevokeDevice: (deviceId: String) -> Unit,
+    onDeleteCloudData: () -> Unit
+) {
+    val colorScheme = MaterialTheme.colorScheme
+    val activePanel = panels.firstOrNull { it.panelId == account?.activePanelId }
+        ?: panels.firstOrNull { it.status == "ACTIVE" }
+
+    var showPanelForm by remember { mutableStateOf(activePanel == null) }
+    var panelName by remember { mutableStateOf("Rocket Main Panel") }
+    var panelUrl by remember { mutableStateOf("https://rocketinternet.ispdigital.cloud") }
+    var panelUser by remember { mutableStateOf("") }
+    var panelPassword by remember { mutableStateOf("") }
+    var panelApiKey by remember { mutableStateOf("") }
+    var passwordVisible by remember { mutableStateOf(false) }
+    var showDeleteConfirm by remember { mutableStateOf(false) }
+    var deleteConfirmText by remember { mutableStateOf("") }
+
+    val timeFormatter = remember { SimpleDateFormat("dd MMM HH:mm", Locale.getDefault()) }
+
+    LazyColumn(
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(14.dp)
+            .testTag("cloud_connect_tab_list")
+    ) {
+        item {
+            val status = account?.syncStatus ?: "DISCONNECTED"
+            val statusColor = when (status) {
+                "CONNECTED" -> StatusSuccess
+                "SYNCING" -> RoyalBlue
+                "PANEL_AUTH_REQUIRED" -> StatusWarning
+                "ERROR" -> StatusError
+                else -> colorScheme.onSurfaceVariant
+            }
+            Surface(
+                color = colorScheme.surface,
+                shape = RoundedCornerShape(16.dp),
+                border = BorderStroke(1.dp, statusColor.copy(alpha = 0.4f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(14.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                            Icon(
+                                imageVector = if (status == "CONNECTED") Icons.Rounded.CloudDone else Icons.Rounded.CloudOff,
+                                contentDescription = null,
+                                tint = statusColor,
+                                modifier = Modifier.size(22.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Column {
+                                Text(
+                                    text = stringResource(R.string.cloud_connect_title),
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = account?.email ?: stringResource(R.string.cloud_connect_bootstrapping),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                        Surface(
+                            color = statusColor.copy(alpha = 0.14f),
+                            shape = RoundedCornerShape(10.dp)
+                        ) {
+                            Text(
+                                text = status,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = statusColor,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(8.dp))
+                    val lastSyncLabel = account?.lastSyncAtMs?.takeIf { it > 0L }?.let {
+                        timeFormatter.format(Date(it))
+                    } ?: "Never"
+                    val lastBackupLabel = account?.lastBackupAtMs?.takeIf { it > 0L }?.let {
+                        timeFormatter.format(Date(it))
+                    } ?: "Never"
+                    Text(
+                        text = "Last Cloud Sync: $lastSyncLabel  •  Last Backup: $lastBackupLabel",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontFamily = JetBrainsMonoFontFamily,
+                        color = colorScheme.onSurfaceVariant
+                    )
+                    if (!account?.syncErrorMessage.isNullOrBlank()) {
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(
+                            text = account?.syncErrorMessage.orEmpty(),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = StatusError
+                        )
+                    }
+                }
+            }
+        }
+
+        if (!isBackendConfigured) {
+            item {
+                Surface(
+                    color = StatusWarning.copy(alpha = 0.12f),
+                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(1.dp, StatusWarning.copy(alpha = 0.45f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.Top,
+                        modifier = Modifier.padding(12.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.WarningAmber,
+                            contentDescription = null,
+                            tint = StatusWarning,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Text(
+                            text = stringResource(R.string.cloud_connect_backend_missing_notice),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colorScheme.onSurface
+                        )
+                    }
+                }
+            }
+        }
+
+        if (activePanel != null) {
+            item {
+                Surface(
+                    color = colorScheme.surface,
+                    shape = RoundedCornerShape(16.dp),
+                    border = BorderStroke(1.dp, colorScheme.outline),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(14.dp)) {
+                        Text(
+                            text = "Active ISP Panel: ${activePanel.panelName}",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = "${activePanel.panelUrl} • User: ${activePanel.panelUsername}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colorScheme.onSurfaceVariant
+                        )
+                        Text(
+                            text = "Vault: ${activePanel.credentialStatus} • Subscribers: ${activePanel.subscriberCount} (${activePanel.onlineCount} online)",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontFamily = JetBrainsMonoFontFamily,
+                            color = colorScheme.primary
+                        )
+                        Spacer(modifier = Modifier.height(10.dp))
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Button(
+                                onClick = onTriggerServerSync,
+                                enabled = !isBusy && isBackendConfigured,
+                                colors = ButtonDefaults.buttonColors(containerColor = RoyalBlue, contentColor = PureWhite),
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("cloud_connect_trigger_sync_button")
+                            ) {
+                                Icon(Icons.Rounded.CloudSync, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Cloud Sync Now")
+                            }
+                            OutlinedButton(
+                                onClick = onCreateBackup,
+                                enabled = !isBusy && isBackendConfigured,
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("cloud_connect_backup_now_button")
+                            ) {
+                                Icon(Icons.Rounded.Backup, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Backup Now")
+                            }
+                            OutlinedButton(
+                                onClick = { showPanelForm = !showPanelForm },
+                                enabled = !isBusy,
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("cloud_connect_toggle_form_button")
+                            ) {
+                                Icon(Icons.Rounded.SwapHoriz, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(if (showPanelForm) "Hide Panel Form" else "Replace / Add Panel")
+                            }
+                            TextButton(
+                                onClick = { onDisconnectPanel(activePanel.panelId) },
+                                enabled = !isBusy && isBackendConfigured,
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("cloud_connect_disconnect_button")
+                            ) {
+                                Text("Disconnect", color = StatusError)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (showPanelForm) {
+            item {
+                Surface(
+                    color = colorScheme.surface,
+                    shape = RoundedCornerShape(16.dp),
+                    border = BorderStroke(1.dp, RoyalBlue.copy(alpha = 0.35f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.padding(14.dp)
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Rounded.Security, contentDescription = null, tint = RoyalBlue, modifier = Modifier.size(20.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = if (activePanel == null) "Connect ISP Panel (Encrypted Vault)" else "Replace / Add ISP Panel",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                        Text(
+                            text = "Credentials are verified live over HTTPS and encrypted with AES-256-GCM inside the server vault. Old panels remain safely archived.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colorScheme.onSurfaceVariant
+                        )
+                        OutlinedTextField(
+                            value = panelName,
+                            onValueChange = { panelName = it },
+                            label = { Text("Panel Display Name") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth().testTag("cloud_connect_panel_name_input")
+                        )
+                        OutlinedTextField(
+                            value = panelUrl,
+                            onValueChange = { panelUrl = it },
+                            label = { Text("ISP Panel HTTPS URL") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth().testTag("cloud_connect_panel_url_input")
+                        )
+                        OutlinedTextField(
+                            value = panelUser,
+                            onValueChange = { panelUser = it },
+                            label = { Text("Panel Admin Username") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth().testTag("cloud_connect_panel_user_input")
+                        )
+                        OutlinedTextField(
+                            value = panelPassword,
+                            onValueChange = { panelPassword = it },
+                            label = { Text("Panel Admin Password") },
+                            singleLine = true,
+                            visualTransformation = if (passwordVisible) VisualTransformation.None else PasswordVisualTransformation(),
+                            trailingIcon = {
+                                IconButton(
+                                    onClick = { passwordVisible = !passwordVisible },
+                                    modifier = Modifier.size(48.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = if (passwordVisible) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                        contentDescription = if (passwordVisible) "Hide password" else "Show password"
+                                    )
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth().testTag("cloud_connect_panel_pass_input")
+                        )
+                        OutlinedTextField(
+                            value = panelApiKey,
+                            onValueChange = { panelApiKey = it },
+                            label = { Text("API Key (Optional)") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth().testTag("cloud_connect_panel_apikey_input")
+                        )
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            OutlinedButton(
+                                onClick = { onTestPanel(panelUrl, panelUser, panelPassword, panelApiKey) },
+                                enabled = !isBusy && isBackendConfigured && panelUrl.isNotBlank() && panelUser.isNotBlank() && panelPassword.isNotBlank(),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .testTag("cloud_connect_test_panel_button")
+                            ) {
+                                Text("Test")
+                            }
+                            Button(
+                                onClick = {
+                                    onConnectOrReplacePanel(panelName, panelUrl, panelUser, panelPassword, panelApiKey) {
+                                        panelPassword = ""
+                                        showPanelForm = false
+                                    }
+                                },
+                                enabled = !isBusy && isBackendConfigured && panelUrl.isNotBlank() && panelUser.isNotBlank() && panelPassword.isNotBlank(),
+                                colors = ButtonDefaults.buttonColors(containerColor = RoyalBlue, contentColor = PureWhite),
+                                modifier = Modifier
+                                    .weight(1.4f)
+                                    .heightIn(min = 48.dp)
+                                    .testTag("cloud_connect_save_panel_button")
+                            ) {
+                                Icon(Icons.Rounded.Key, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Verify & Connect")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (panels.size > 1 || (panels.isNotEmpty() && activePanel == null)) {
+            item {
+                Text(
+                    text = "Configured & Archived Panels (${panels.size})",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+            items(panels, key = { "pnl_${it.panelId}" }) { panel ->
+                Surface(
+                    color = colorScheme.surface,
+                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(1.dp, colorScheme.outline),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier.padding(12.dp)
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "${panel.panelName} (${panel.status})",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = "${panel.panelUrl} • ${panel.subscriberCount} subs",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        if (panel.status != "ACTIVE") {
+                            OutlinedButton(
+                                onClick = { onSwitchPanel(panel.panelId) },
+                                enabled = !isBusy && isBackendConfigured,
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("cloud_connect_switch_${panel.panelId}")
+                            ) {
+                                Text("Switch")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        item {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Rounded.Devices, contentDescription = null, tint = RoyalBlue, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    text = "Active Linked Devices (${devices.size})",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+        }
+        items(devices, key = { "dev_${it.deviceId}" }) { dev ->
+            val isSelf = dev.deviceId == currentDeviceId
+            Surface(
+                color = colorScheme.surface,
+                shape = RoundedCornerShape(14.dp),
+                border = BorderStroke(1.dp, if (dev.revoked) StatusError.copy(alpha = 0.4f) else colorScheme.outline),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier.padding(12.dp)
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = dev.deviceName + if (isSelf) " (This Device)" else "",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            text = "${dev.appId} v${dev.appVersionName} • ${if (dev.revoked) "REVOKED" else "AUTHORIZED"}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (dev.revoked) StatusError else colorScheme.onSurfaceVariant
+                        )
+                    }
+                    if (!dev.revoked) {
+                        TextButton(
+                            onClick = { onRevokeDevice(dev.deviceId) },
+                            enabled = !isBusy,
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("cloud_connect_revoke_${dev.deviceId}")
+                        ) {
+                            Text("Revoke", color = StatusError)
+                        }
+                    }
+                }
+            }
+        }
+
+        if (backups.isNotEmpty()) {
+            item {
+                Text(
+                    text = "Cloud Backups (${backups.size})",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+            items(backups.take(8), key = { "bk_${it.backupId}" }) { bk ->
+                Surface(
+                    color = colorScheme.surface,
+                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(1.dp, colorScheme.outline),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier.padding(12.dp)
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = bk.summary.ifBlank { bk.backupType },
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = timeFormatter.format(Date(bk.createdAtMs.coerceAtLeast(0L))),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colorScheme.onSurfaceVariant
+                            )
+                        }
+                        OutlinedButton(
+                            onClick = { onRestoreBackup(bk.panelId, bk.backupId) },
+                            enabled = !isBusy && isBackendConfigured,
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("cloud_connect_restore_${bk.backupId}")
+                        ) {
+                            Icon(Icons.Rounded.Restore, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Restore")
+                        }
+                    }
+                }
+            }
+        }
+
+        if (syncLogs.isNotEmpty()) {
+            item {
+                Text(
+                    text = "Recent Cloud Sync Logs",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+            items(syncLogs.take(10), key = { "log_${it.logId}" }) { entry ->
+                Surface(
+                    color = colorScheme.surface,
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, colorScheme.outline.copy(alpha = 0.7f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(10.dp)) {
+                        Row(
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = "${entry.eventType} (${entry.status})",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = if (entry.status == "ERROR") StatusError else StatusSuccess
+                            )
+                            Text(
+                                text = timeFormatter.format(Date(entry.timestampMs.coerceAtLeast(0L))),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            text = entry.message,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+        }
+
+        item {
+            HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+            OutlinedButton(
+                onClick = { showDeleteConfirm = true },
+                enabled = !isBusy,
+                border = BorderStroke(1.dp, StatusError.copy(alpha = 0.55f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .testTag("cloud_connect_delete_data_button")
+            ) {
+                Icon(Icons.Rounded.DeleteForever, contentDescription = null, tint = StatusError)
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = stringResource(R.string.cloud_connect_delete_data_button),
+                    color = StatusError,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+            Spacer(Modifier.height(16.dp))
+        }
+    }
+
+    if (showDeleteConfirm) {
+        AlertDialog(
+            onDismissRequest = { showDeleteConfirm = false },
+            title = { Text("Delete Cloud Connect Data?") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "This permanently deletes your encrypted ISP panel vault, device authorizations, sync logs, and backup snapshots for this Google account. Type DELETE to confirm."
+                    )
+                    OutlinedTextField(
+                        value = deleteConfirmText,
+                        onValueChange = { deleteConfirmText = it },
+                        singleLine = true,
+                        label = { Text("Type DELETE") },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("cloud_connect_delete_confirm_input")
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showDeleteConfirm = false
+                        deleteConfirmText = ""
+                        onDeleteCloudData()
+                    },
+                    enabled = deleteConfirmText.trim().equals("DELETE", ignoreCase = true),
+                    colors = ButtonDefaults.buttonColors(containerColor = StatusError, contentColor = PureWhite),
+                    modifier = Modifier.testTag("cloud_connect_delete_confirm_button")
+                ) {
+                    Text("Delete Permanently")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = {
+                        showDeleteConfirm = false
+                        deleteConfirmText = ""
+                    }
+                ) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+}
