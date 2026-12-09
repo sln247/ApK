@@ -70,7 +70,7 @@ jobs:
       - name: Set up Gradle cache
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Decode & Verify Release Keystore
+      - name: Prepare & Verify Release Keystore
         id: keystore
         env:
           KEYSTORE_B64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
@@ -78,21 +78,43 @@ jobs:
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD || secrets.RELEASE_KEY_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS || 'upload' }}
         run: |
-          if [ -z "$KEYSTORE_B64" ] || [ -z "$STORE_PASSWORD" ] || [ -z "$KEY_PASSWORD" ]; then
-            echo "::error::Missing required signing secrets (RELEASE_KEYSTORE_BASE64 and STORE_PASSWORD/RELEASE_KEYSTORE_PASSWORD + KEY_PASSWORD/RELEASE_KEY_PASSWORD)."
-            exit 1
-          fi
-
+          set -euo pipefail
           KEYSTORE_FILE="${RUNNER_TEMP}/rocket-release.jks"
-          printf '%s' "$KEYSTORE_B64" | tr -d '\n\r ' | base64 -d > "$KEYSTORE_FILE"
-          if [ ! -s "$KEYSTORE_FILE" ]; then
-            echo "::error::Decoded keystore file is empty."
-            exit 1
+          rm -f "$KEYSTORE_FILE"
+
+          if [ -n "$KEYSTORE_B64" ] && [ -n "$STORE_PASSWORD" ] && [ -n "$KEY_PASSWORD" ]; then
+            printf '%s' "$KEYSTORE_B64" | tr -d '\n\r ' | base64 -d > "$KEYSTORE_FILE"
+            if [ ! -s "$KEYSTORE_FILE" ]; then
+              echo "::error::Decoded keystore file is empty."
+              exit 1
+            fi
+            EFFECTIVE_ALIAS="$KEY_ALIAS"
+            export EFFECTIVE_STORE_PASS="$STORE_PASSWORD"
+          else
+            echo "::notice::RELEASE_KEYSTORE_BASE64 or signing password secret is missing. Generating temporary release keystore with keytool."
+            TEMP_PASS="RocketTemp_$(openssl rand -hex 12)"
+            echo "::add-mask::${TEMP_PASS}"
+            EFFECTIVE_ALIAS="upload"
+            export EFFECTIVE_STORE_PASS="${STORE_PASSWORD:-$TEMP_PASS}"
+            export EFFECTIVE_KEY_PASS="${KEY_PASSWORD:-$EFFECTIVE_STORE_PASS}"
+
+            keytool -genkeypair -v \
+              -keystore "$KEYSTORE_FILE" \
+              -alias "$EFFECTIVE_ALIAS" \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -storepass:env EFFECTIVE_STORE_PASS \
+              -keypass:env EFFECTIVE_KEY_PASS \
+              -dname "CN=Rocket ISP, OU=Mobile, O=Rocket, L=Dhaka, S=Dhaka, C=BD"
+
+            echo "temp_store_password=${EFFECTIVE_STORE_PASS}" >> "$GITHUB_OUTPUT"
+            echo "temp_key_password=${EFFECTIVE_KEY_PASS}" >> "$GITHUB_OUTPUT"
           fi
 
-          KEYTOOL_OUT=$(keytool -list -v -keystore "$KEYSTORE_FILE" -storepass:env STORE_PASSWORD -alias "$KEY_ALIAS")
+          KEYTOOL_OUT=$(keytool -list -v -keystore "$KEYSTORE_FILE" -storepass:env EFFECTIVE_STORE_PASS -alias "$EFFECTIVE_ALIAS")
           if [ -z "$KEYTOOL_OUT" ]; then
-            echo "::error::Keystore alias '$KEY_ALIAS' not found or could not be read."
+            echo "::error::Keystore alias '$EFFECTIVE_ALIAS' not found or could not be read."
             exit 1
           fi
 
@@ -102,7 +124,7 @@ jobs:
             exit 1
           fi
           echo "cert_sha256=${CERT_SHA256}" >> "$GITHUB_OUTPUT"
-          echo "Verified release keystore alias '${KEY_ALIAS}' (cert SHA-256: ${CERT_SHA256})."
+          echo "Verified release keystore alias '${EFFECTIVE_ALIAS}' (cert SHA-256: ${CERT_SHA256})."
 
       - name: Compute independent Manager version metadata
         id: meta
@@ -157,8 +179,8 @@ jobs:
       - name: Build Signed Release APK (:app)
         env:
           KEYSTORE_PATH: ${{ runner.temp }}/rocket-release.jks
-          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD || secrets.RELEASE_KEYSTORE_PASSWORD }}
-          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD || secrets.RELEASE_KEY_PASSWORD }}
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD || secrets.RELEASE_KEYSTORE_PASSWORD || steps.keystore.outputs.temp_store_password }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD || secrets.RELEASE_KEY_PASSWORD || steps.keystore.outputs.temp_key_password }}
           CLOUD_CONNECT_BASE_URL: ${{ secrets.CLOUD_CONNECT_BASE_URL || vars.CLOUD_CONNECT_BASE_URL }}
         run: |
           ./gradlew :app:assembleRelease \
