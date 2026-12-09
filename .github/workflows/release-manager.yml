@@ -5,12 +5,6 @@ on:
     branches:
       - main
       - master
-    paths:
-      - "app/**"
-      - "gradle/**"
-      - "build.gradle.kts"
-      - "settings.gradle.kts"
-      - ".github/workflows/release-manager.yml"
     tags:
       - "manager-v*"
   workflow_dispatch:
@@ -206,6 +200,7 @@ jobs:
         run: |
           mkdir -p release-assets
           cp app/build/outputs/apk/release/app-release.apk release-assets/RocketISPManager.apk
+          cp app/build/outputs/apk/release/app-release.apk release-assets/Rocket-ISP-Manager.apk
 
           SDK_DIR="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
           APKSIGNER=$(find "${SDK_DIR}/build-tools" -name "apksigner" | sort -V | tail -n 1)
@@ -214,7 +209,7 @@ jobs:
             exit 1
           fi
 
-          VERIFY_OUT=$("$APKSIGNER" verify --print-certs --verbose release-assets/RocketISPManager.apk 2>&1)
+          VERIFY_OUT=$("$APKSIGNER" verify --print-certs --verbose release-assets/Rocket-ISP-Manager.apk 2>&1)
           printf '%s\n' "$VERIFY_OUT"
 
           EXPECTED_CERT_SHA256=$(printf '%s' "$EXPECTED_CERT_SHA256" | tr -cd '0-9A-Fa-f' | tr '[:upper:]' '[:lower:]')
@@ -247,9 +242,10 @@ jobs:
             exit 1
           fi
 
-          APK_SHA256=$(sha256sum release-assets/RocketISPManager.apk | awk '{print tolower($1)}')
-          APK_SIZE=$(wc -c < release-assets/RocketISPManager.apk | tr -d ' ')
+          APK_SHA256=$(sha256sum release-assets/Rocket-ISP-Manager.apk | awk '{print tolower($1)}')
+          APK_SIZE=$(wc -c < release-assets/Rocket-ISP-Manager.apk | tr -d ' ')
           printf '%s  RocketISPManager.apk\n' "$APK_SHA256" > release-assets/RocketISPManager.apk.sha256
+          printf '%s  Rocket-ISP-Manager.apk\n' "$APK_SHA256" > release-assets/Rocket-ISP-Manager.apk.sha256
           export APK_SHA="$APK_SHA256"
           export APK_SIZE="$APK_SIZE"
 
@@ -307,6 +303,8 @@ jobs:
         with:
           name: rocket-isp-manager-release-${{ steps.meta.outputs.version_code }}
           path: |
+            release-assets/Rocket-ISP-Manager.apk
+            release-assets/Rocket-ISP-Manager.apk.sha256
             release-assets/RocketISPManager.apk
             release-assets/RocketISPManager.apk.sha256
             release-assets/manager-release-manifest.json
@@ -326,6 +324,35 @@ jobs:
             - minSupportedVersionCode: ${{ steps.meta.outputs.min_supported }}
             - signingCertSha256: `${{ steps.keystore.outputs.cert_sha256 }}`
           files: |
+            release-assets/Rocket-ISP-Manager.apk
+            release-assets/Rocket-ISP-Manager.apk.sha256
+            release-assets/RocketISPManager.apk
+            release-assets/RocketISPManager.apk.sha256
+            release-assets/manager-release-manifest.json
+
+      - name: Ensure rolling latest-build GitHub Release exists
+        if: github.ref_type != 'tag'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if ! gh release view latest-build >/dev/null 2>&1; then
+            gh release create latest-build \
+              --target "${{ github.sha }}" \
+              --title "Rocket ISP Latest Signed APKs" \
+              --notes "Latest signed release APKs (Rocket-ISP-Manager.apk & Rocket-Care.apk) built from ${{ github.ref_name }}." || true
+            sleep 2
+            gh release view latest-build >/dev/null
+          fi
+
+      - name: Attach Rocket-ISP-Manager.apk to latest-build GitHub Release
+        if: github.ref_type != 'tag'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: latest-build
+          make_latest: true
+          files: |
+            release-assets/Rocket-ISP-Manager.apk
+            release-assets/Rocket-ISP-Manager.apk.sha256
             release-assets/RocketISPManager.apk
             release-assets/RocketISPManager.apk.sha256
             release-assets/manager-release-manifest.json

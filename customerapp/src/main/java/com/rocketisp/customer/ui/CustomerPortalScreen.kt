@@ -95,8 +95,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
-import com.google.firebase.messaging.FirebaseMessaging
 import com.rocketisp.customer.BuildConfig
+import com.rocketisp.customer.FirebaseSafety
 import com.rocketisp.customer.R
 import com.rocketisp.customer.data.CustomerAuthHelper
 import com.rocketisp.customer.data.CustomerNetworkDiagnostics
@@ -145,7 +145,7 @@ fun CustomerPortalScreen(
     currentUserId: String,
     userDisplayName: String,
     userEmail: String,
-    credentialManager: CredentialManager,
+    credentialManager: CredentialManager?,
     onShowMessage: (String) -> Unit,
     modifier: Modifier = Modifier,
     fallbackSubscriberKey: String = "",
@@ -332,13 +332,9 @@ fun CustomerPortalScreen(
         if (cachedToken.isNotBlank()) {
             viewModel.syncFcmToken(cachedToken, resolvedShareKey, BuildConfig.VERSION_CODE)
         }
-        runCatching {
-            FirebaseMessaging.getInstance().token.addOnSuccessListener { token ->
-                if (!token.isNullOrBlank()) {
-                    CustomerSessionPrefs.savePendingFcmToken(context, token)
-                    viewModel.syncFcmToken(token, resolvedShareKey, BuildConfig.VERSION_CODE)
-                }
-            }
+        FirebaseSafety.safeMessagingToken(context) { token ->
+            CustomerSessionPrefs.savePendingFcmToken(context, token)
+            viewModel.syncFcmToken(token, resolvedShareKey, BuildConfig.VERSION_CODE)
         }
     }
 

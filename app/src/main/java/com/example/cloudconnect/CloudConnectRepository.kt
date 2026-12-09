@@ -6,11 +6,10 @@ import android.os.Build
 import android.provider.Settings
 import android.util.Log
 import com.example.BuildConfig
+import com.example.FirebaseSafety
 import com.example.customer.FirestoreCacheManager
-import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.FirebaseUser
-import com.google.firebase.auth.auth
 import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
@@ -38,8 +37,8 @@ import org.json.JSONObject
 
 class CloudConnectRepository(
     private val appContext: Context,
-    private val db: FirebaseFirestore = FirestoreCacheManager.getFirestore(appContext),
-    private val auth: FirebaseAuth = Firebase.auth
+    private val db: FirebaseFirestore? = FirestoreCacheManager.getFirestoreOrNull(appContext),
+    private val auth: FirebaseAuth? = FirebaseSafety.safeAuthOrNull(appContext)
 ) {
     val backendBaseUrl: String
         get() = resolveConfiguredBackendUrl(appContext)
@@ -211,10 +210,13 @@ class CloudConnectRepository(
     suspend fun bootstrapAccountAndRegisterDevice(user: FirebaseUser): Result<CloudAccountProfile> =
         withContext(Dispatchers.IO) {
             try {
+                val firestore = db ?: return@withContext Result.failure(
+                    IllegalStateException("Cloud database is not configured in this build.")
+                )
                 val uid = user.uid
                 val email = user.email.orEmpty().ifBlank { "${uid}@rocket.local" }.take(160)
                 val displayName = (user.displayName ?: email.substringBefore('@')).ifBlank { "Rocket Admin" }.take(80)
-                val accountRef = db.collection("cloud_accounts").document(uid)
+                val accountRef = firestore.collection("cloud_accounts").document(uid)
                 val existingAccount = accountRef.get().await()
 
                 if (!existingAccount.exists()) {
@@ -306,8 +308,9 @@ class CloudConnectRepository(
         }
 
     fun observeCloudAccount(userId: String): Flow<CloudAccountProfile?> {
-        if (userId.isBlank()) return flowOf(null)
-        return db.collection("cloud_accounts").document(userId)
+        val firestore = db
+        if (userId.isBlank() || firestore == null) return flowOf(null)
+        return firestore.collection("cloud_accounts").document(userId)
             .snapshots()
             .map { snap -> if (snap.exists()) snap.toSafeCloudAccount() else null }
             .catch { err ->
@@ -317,8 +320,9 @@ class CloudConnectRepository(
     }
 
     fun observePanels(userId: String): Flow<List<IspPanelConfig>> {
-        if (userId.isBlank()) return flowOf(emptyList())
-        return db.collection("cloud_accounts").document(userId)
+        val firestore = db
+        if (userId.isBlank() || firestore == null) return flowOf(emptyList())
+        return firestore.collection("cloud_accounts").document(userId)
             .collection("panels")
             .snapshots()
             .map { snap ->
@@ -335,8 +339,9 @@ class CloudConnectRepository(
     }
 
     fun observeDevices(userId: String): Flow<List<CloudDeviceInfo>> {
-        if (userId.isBlank()) return flowOf(emptyList())
-        return db.collection("cloud_accounts").document(userId)
+        val firestore = db
+        if (userId.isBlank() || firestore == null) return flowOf(emptyList())
+        return firestore.collection("cloud_accounts").document(userId)
             .collection("devices")
             .snapshots()
             .map { snap ->
@@ -350,9 +355,10 @@ class CloudConnectRepository(
     }
 
     fun observeCurrentDeviceRevoked(userId: String): Flow<Boolean> {
-        if (userId.isBlank()) return flowOf(false)
+        val firestore = db
+        if (userId.isBlank() || firestore == null) return flowOf(false)
         val deviceId = resolveCurrentDeviceId()
-        return db.collection("cloud_accounts").document(userId)
+        return firestore.collection("cloud_accounts").document(userId)
             .collection("devices").document(deviceId)
             .snapshots()
             .map { snap ->
@@ -365,8 +371,9 @@ class CloudConnectRepository(
     }
 
     fun observeBackups(userId: String, panelId: String): Flow<List<CloudBackupRecord>> {
-        if (userId.isBlank() || panelId.isBlank()) return flowOf(emptyList())
-        return db.collection("cloud_accounts").document(userId)
+        val firestore = db
+        if (userId.isBlank() || panelId.isBlank() || firestore == null) return flowOf(emptyList())
+        return firestore.collection("cloud_accounts").document(userId)
             .collection("panels").document(panelId)
             .collection("backups")
             .snapshots()
@@ -381,8 +388,9 @@ class CloudConnectRepository(
     }
 
     fun observeSyncLogs(userId: String): Flow<List<CloudSyncLogEntry>> {
-        if (userId.isBlank()) return flowOf(emptyList())
-        return db.collection("cloud_accounts").document(userId)
+        val firestore = db
+        if (userId.isBlank() || firestore == null) return flowOf(emptyList())
+        return firestore.collection("cloud_accounts").document(userId)
             .collection("sync_logs")
             .snapshots()
             .map { snap ->
@@ -490,9 +498,10 @@ class CloudConnectRepository(
                 if (res.isSuccess) return@withContext Result.success(Unit)
             }
             try {
-                val uid = auth.currentUser?.uid ?: throw IllegalStateException("Sign in first.")
+                val firestore = db ?: throw IllegalStateException("Cloud database is unavailable.")
+                val uid = auth?.currentUser?.uid ?: throw IllegalStateException("Sign in first.")
                 check(uid == userId) { "Owner verification failed." }
-                db.collection("cloud_accounts").document(uid)
+                firestore.collection("cloud_accounts").document(uid)
                     .collection("devices").document(deviceId)
                     .update(
                         mapOf(
@@ -519,9 +528,10 @@ class CloudConnectRepository(
                 ).map { Unit }
             }
             try {
-                val uid = auth.currentUser?.uid ?: throw IllegalStateException("Sign in first.")
+                val firestore = db ?: throw IllegalStateException("Cloud database is unavailable.")
+                val uid = auth?.currentUser?.uid ?: throw IllegalStateException("Sign in first.")
                 check(uid == userId) { "Owner verification failed." }
-                val accRef = db.collection("cloud_accounts").document(uid)
+                val accRef = firestore.collection("cloud_accounts").document(uid)
                 val panels = accRef.collection("panels").get().await()
                 for (panelDoc in panels.documents) {
                     val subs = panelDoc.reference.collection("subscribers").get().await()
@@ -550,7 +560,7 @@ class CloudConnectRepository(
                     IllegalStateException("Cloud Connect Backend URL is not configured yet.")
                 )
             }
-            val user = auth.currentUser ?: return@withContext Result.failure(
+            val user = auth?.currentUser ?: return@withContext Result.failure(
                 IllegalStateException("Google Sign-In required.")
             )
             var conn: HttpURLConnection? = null
@@ -597,7 +607,7 @@ class CloudConnectRepository(
                     )
                 )
             }
-            val user = auth.currentUser ?: return@withContext Result.failure(
+            val user = auth?.currentUser ?: return@withContext Result.failure(
                 IllegalStateException("Google Sign-In required.")
             )
             var conn: HttpURLConnection? = null

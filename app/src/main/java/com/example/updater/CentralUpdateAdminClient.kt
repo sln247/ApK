@@ -2,9 +2,8 @@ package com.example.updater
 
 import android.content.Context
 import com.example.BuildConfig
+import com.example.FirebaseSafety
 import com.example.cloudconnect.CloudConnectRepository
-import com.google.firebase.Firebase
-import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.SetOptions
@@ -47,7 +46,7 @@ object CentralUpdateAdminClient {
         resolveBackendBaseUrl(context).startsWith("https://", ignoreCase = true)
 
     private suspend fun requireFirebaseIdToken(): String {
-        val user = Firebase.auth.currentUser
+        val user = FirebaseSafety.safeCurrentUser()
             ?: throw IllegalStateException("Admin Google Sign-In is required.")
         return user.getIdToken(false).await().token
             ?: throw IllegalStateException("Could not acquire Firebase Admin ID token.")
@@ -55,7 +54,7 @@ object CentralUpdateAdminClient {
 
     suspend fun fetchReleaseHistory(
         appId: String,
-        db: FirebaseFirestore,
+        db: FirebaseFirestore?,
         context: Context? = null
     ): Result<CentralAppReleaseStatus> = withContext(Dispatchers.IO) {
         try {
@@ -74,7 +73,10 @@ object CentralUpdateAdminClient {
                 if (remote != null) return@withContext Result.success(remote)
             }
 
-            val appDoc = db.collection(AppUpdateConstants.APP_RELEASES_COLLECTION).document(appId)
+            val firestore = db ?: return@withContext Result.failure(
+                IllegalStateException("Cloud database is not configured in this build.")
+            )
+            val appDoc = firestore.collection(AppUpdateConstants.APP_RELEASES_COLLECTION).document(appId)
             val versionsSnap = appDoc.collection("versions").get().await()
             val currentSnap = appDoc.collection("config").document("current").get().await()
             val rollbackSnap = appDoc.collection("config").document("rollback").get().await()
@@ -184,7 +186,7 @@ object CentralUpdateAdminClient {
 
     suspend fun updateReleaseStatus(
         appId: String,
-        db: FirebaseFirestore,
+        db: FirebaseFirestore?,
         enabled: Boolean? = null,
         mandatory: Boolean? = null,
         minSupportedVersionCode: Int? = null,
@@ -214,9 +216,12 @@ object CentralUpdateAdminClient {
                 if (remoteRes.isSuccess) return@withContext remoteRes
             }
 
-            val adminUid = Firebase.auth.currentUser?.uid
+            val firestore = db ?: return@withContext Result.failure(
+                IllegalStateException("Cloud database is not configured in this build.")
+            )
+            val adminUid = FirebaseSafety.safeCurrentUser()?.uid
                 ?: throw IllegalStateException("Admin Google Sign-In required.")
-            val appRef = db.collection(AppUpdateConstants.APP_RELEASES_COLLECTION).document(appId)
+            val appRef = firestore.collection(AppUpdateConstants.APP_RELEASES_COLLECTION).document(appId)
             val currentRef = appRef.collection("config").document("current")
             val currentSnap = currentRef.get().await()
             val mirrorSnap = appRef.get().await()
@@ -254,7 +259,7 @@ object CentralUpdateAdminClient {
             source.getString("signingCertSha256")?.let { if (it.isNotBlank()) updates["signingCertSha256"] = it }
 
             val versionRef = appRef.collection("versions").document(formatVersionDocId(vCode))
-            val batch = db.batch()
+            val batch = firestore.batch()
             batch.set(currentRef, updates, SetOptions.merge())
             batch.set(versionRef, updates, SetOptions.merge())
             if (nextStatus == "DISABLED") {
@@ -301,7 +306,7 @@ object CentralUpdateAdminClient {
 
     suspend fun rollbackRelease(
         appId: String,
-        db: FirebaseFirestore,
+        db: FirebaseFirestore?,
         targetVersionId: String,
         newVersionCode: Int? = null,
         newVersionName: String? = null,
@@ -337,9 +342,12 @@ object CentralUpdateAdminClient {
                 if (remoteRes.isSuccess) return@withContext remoteRes
             }
 
-            val adminUid = Firebase.auth.currentUser?.uid
+            val firestore = db ?: return@withContext Result.failure(
+                IllegalStateException("Cloud database is not configured in this build.")
+            )
+            val adminUid = FirebaseSafety.safeCurrentUser()?.uid
                 ?: throw IllegalStateException("Admin Google Sign-In required.")
-            val appRef = db.collection(AppUpdateConstants.APP_RELEASES_COLLECTION).document(appId)
+            val appRef = firestore.collection(AppUpdateConstants.APP_RELEASES_COLLECTION).document(appId)
             val currentSnap = appRef.collection("config").document("current").get().await()
             val mirrorSnap = appRef.get().await()
             val targetSnap = appRef.collection("versions").document(targetVersionId).get().await()
@@ -409,7 +417,7 @@ object CentralUpdateAdminClient {
                 "updatedAt" to FieldValue.serverTimestamp()
             )
 
-            val batch = db.batch()
+            val batch = firestore.batch()
             if (currentCode > 0 && currentCode != effectiveCode) {
                 batch.set(
                     appRef.collection("versions").document(formatVersionDocId(currentCode)),

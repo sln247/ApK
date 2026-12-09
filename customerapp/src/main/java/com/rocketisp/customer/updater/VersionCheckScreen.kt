@@ -59,10 +59,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
-import com.google.firebase.Firebase
-import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FirebaseFirestore
 import com.rocketisp.customer.BuildConfig
+import com.rocketisp.customer.FirebaseSafety
 import com.rocketisp.customer.ui.components.ProvideSafeTextToolbar
 import com.rocketisp.customer.ui.theme.CardBorderBlue
 import com.rocketisp.customer.ui.theme.CyanAccent
@@ -102,7 +101,7 @@ sealed interface VersionCheckUiState {
 
 @Composable
 fun VersionCheckDialog(
-    firestore: FirebaseFirestore,
+    firestore: FirebaseFirestore?,
     builtInRepo: String = BuildConfig.GITHUB_RELEASES_REPO,
     centralBaseUrl: String = BuildConfig.CLOUD_CONNECT_BASE_URL,
     currentVersionCode: Int = BuildConfig.VERSION_CODE,
@@ -143,7 +142,7 @@ fun VersionCheckDialog(
                     appId = AppUpdateConstants.APP_ID_CARE
                 )
             }
-            val fsDeferred = if (Firebase.auth.currentUser != null) {
+            val fsDeferred = if (firestore != null && FirebaseSafety.safeCurrentUser(context) != null) {
                 async {
                     InAppUpdateManager.fetchLatestReleaseOnce(
                         db = firestore,

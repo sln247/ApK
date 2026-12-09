@@ -4,6 +4,7 @@ import android.content.Context
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.FirebaseSafety
 import com.example.cloudconnect.BackendHealthReport
 import com.example.cloudconnect.CloudAccountProfile
 import com.example.cloudconnect.CloudBackupRecord
@@ -27,7 +28,6 @@ import com.example.customer.ScreenShareSession
 import com.example.customer.SupportChatMessage
 import com.example.customer.SupportChatThread
 import com.example.customer.SyncedSubscriber
-import com.example.customer.authStateFlow
 import com.example.updater.ApkFileInspection
 import com.example.updater.ApkUploadProgress
 import com.example.updater.AppReleaseInfo
@@ -56,8 +56,6 @@ import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
-import com.google.firebase.Firebase
-import com.google.firebase.auth.auth
 import kotlinx.coroutines.flow.combine
 
 class AdminSyncViewModel(
@@ -147,7 +145,7 @@ class AdminSyncViewModel(
 
     @OptIn(ExperimentalCoroutinesApi::class)
     private val verifiedAdminUidFlow = combine(
-        Firebase.auth.authStateFlow(),
+        FirebaseSafety.safeAuthStateFlow(),
         _isAdminVerified
     ) { user, isAdmin ->
         if (user != null && isAdmin) user.uid else ""
@@ -537,7 +535,7 @@ class AdminSyncViewModel(
 
     fun revokeCloudDevice(deviceId: String) {
         val ccRepo = cloudConnectRepository ?: return
-        val uid = Firebase.auth.currentUser?.uid ?: return
+        val uid = FirebaseSafety.safeCurrentUser()?.uid ?: return
         viewModelScope.launch {
             _isBusy.value = true
             try {
@@ -553,7 +551,7 @@ class AdminSyncViewModel(
 
     fun deleteCloudAccountData(onDeleted: () -> Unit = {}) {
         val ccRepo = cloudConnectRepository ?: return
-        val uid = Firebase.auth.currentUser?.uid ?: return
+        val uid = FirebaseSafety.safeCurrentUser()?.uid ?: return
         viewModelScope.launch {
             _isBusy.value = true
             try {
@@ -1110,7 +1108,7 @@ class AdminSyncViewModel(
 
     fun refreshCentralReleaseHistory(context: Context) {
         viewModelScope.launch {
-            val db = FirestoreCacheManager.getFirestore(context)
+            val db = FirestoreCacheManager.getFirestoreOrNull(context)
             val mgrDeferred = async {
                 CentralUpdateAdminClient.fetchReleaseHistory(AppUpdateConstants.APP_ID_MANAGER, db, context)
             }
@@ -1134,7 +1132,7 @@ class AdminSyncViewModel(
             _apkUploadError.value = null
             _apkUploadSuccess.value = null
             try {
-                val db = FirestoreCacheManager.getFirestore(context)
+                val db = FirestoreCacheManager.getFirestoreOrNull(context)
                 CentralUpdateAdminClient.updateReleaseStatus(
                     appId = appId,
                     db = db,
@@ -1174,7 +1172,7 @@ class AdminSyncViewModel(
             _apkUploadError.value = null
             _apkUploadSuccess.value = null
             try {
-                val db = FirestoreCacheManager.getFirestore(context)
+                val db = FirestoreCacheManager.getFirestoreOrNull(context)
                 CentralUpdateAdminClient.rollbackRelease(
                     appId = appId,
                     db = db,

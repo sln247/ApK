@@ -82,7 +82,7 @@ fun InAppUpdateDialog(
     release: AppReleaseInfo,
     currentVersionName: String,
     currentVersionCode: Int,
-    firestore: FirebaseFirestore,
+    firestore: FirebaseFirestore?,
     onShowMessage: (String) -> Unit,
     onDismissLater: () -> Unit
 ) {

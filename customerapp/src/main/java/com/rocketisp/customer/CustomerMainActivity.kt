@@ -25,13 +25,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.credentials.CredentialManager
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.google.firebase.Firebase
-import com.google.firebase.auth.auth
-import com.google.firebase.firestore.FirebaseFirestore
 import com.rocketisp.customer.data.CustomerAuthHelper
 import com.rocketisp.customer.data.CustomerPortalRepository
 import com.rocketisp.customer.data.CustomerSessionPrefs
-import com.rocketisp.customer.data.authStateFlow
 import com.rocketisp.customer.ui.CustomerPortalScreen
 import com.rocketisp.customer.ui.CustomerPppoeLoginScreen
 import com.rocketisp.customer.ui.components.ProvideSafeTextToolbar
@@ -66,15 +62,15 @@ class CustomerMainActivity : ComponentActivity() {
         setContent {
             val scope = rememberCoroutineScope()
             val snackbarHostState = remember { SnackbarHostState() }
-            val credentialManager = remember { CredentialManager.create(this) }
+            val credentialManager = remember {
+                runCatching { CredentialManager.create(this@CustomerMainActivity) }.getOrNull()
+            }
             val firestore = remember(applicationContext) {
-                FirebaseFirestore.getInstance(
-                    applicationContext.getString(R.string.firestore_database_id)
-                )
+                FirebaseSafety.safeFirestoreOrNull(applicationContext)
             }
             val appLanguage by AppLanguagePrefs.languageFlow.collectAsStateWithLifecycle()
-            val currentUser by remember { Firebase.auth.authStateFlow() }
-                .collectAsStateWithLifecycle(initialValue = Firebase.auth.currentUser)
+            val currentUser by remember { FirebaseSafety.safeAuthStateFlow(applicationContext) }
+                .collectAsStateWithLifecycle(initialValue = FirebaseSafety.safeCurrentUser(applicationContext))
             val activeSession by remember {
                 CustomerSessionPrefs.observeActiveSession(applicationContext)
             }.collectAsStateWithLifecycle(
@@ -111,7 +107,7 @@ class CustomerMainActivity : ComponentActivity() {
             var githubCareRelease by remember { mutableStateOf<AppReleaseInfo?>(null) }
             var centralCareRelease by remember { mutableStateOf<AppReleaseInfo?>(null) }
             var showVersionCheckScreen by remember { mutableStateOf(false) }
-            var isAutoSigningIn by remember { mutableStateOf(Firebase.auth.currentUser == null) }
+            var isAutoSigningIn by remember { mutableStateOf(FirebaseSafety.safeCurrentUser(applicationContext) == null) }
             var isRestoringCloudSession by remember(currentUser?.uid) { mutableStateOf(false) }
 
             val effectiveGitHubRepo = remember(latestCareRelease, centralCareRelease, manuallyFetchedRelease) {
@@ -184,7 +180,7 @@ class CustomerMainActivity : ComponentActivity() {
 
             // Enforce remote device revocation cleanly
             LaunchedEffect(isDeviceRevoked) {
-                if (isDeviceRevoked && Firebase.auth.currentUser != null) {
+                if (isDeviceRevoked && FirebaseSafety.safeCurrentUser(applicationContext) != null) {
                     CustomerSessionPrefs.clearSession(applicationContext)
                     CustomerAuthHelper.signOut(credentialManager, scope) {
                         scope.launch {

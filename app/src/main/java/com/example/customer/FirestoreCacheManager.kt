@@ -1,7 +1,7 @@
 package com.example.customer
 
 import android.content.Context
-import com.example.R
+import com.example.FirebaseSafety
 import com.google.firebase.firestore.FirebaseFirestore
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -24,16 +24,19 @@ object FirestoreCacheManager {
     private val _cacheEpoch = MutableStateFlow(0L)
     val cacheEpoch: StateFlow<Long> = _cacheEpoch.asStateFlow()
 
+    fun getFirestoreOrNull(context: Context): FirebaseFirestore? =
+        FirebaseSafety.safeFirestoreOrNull(context)
+
     fun getFirestore(context: Context): FirebaseFirestore {
-        val appContext = context.applicationContext
-        val databaseId = appContext.getString(R.string.firestore_database_id)
-        return FirebaseFirestore.getInstance(databaseId)
+        return getFirestoreOrNull(context)
+            ?: throw IllegalStateException("Firebase Cloud database is not configured in this build.")
     }
 
     suspend fun clearLocalPersistenceCache(context: Context): Result<Unit> = mutex.withLock {
         val appContext = context.applicationContext
         val result = runCatching {
-            val instance = getFirestore(appContext)
+            val instance = getFirestoreOrNull(appContext)
+                ?: throw IllegalStateException("Firebase Cloud database is not configured.")
             instance.terminate().await()
             instance.clearPersistence().await()
             Unit

@@ -12,14 +12,12 @@ import androidx.credentials.exceptions.GetCredentialCancellationException
 import androidx.credentials.exceptions.GetCredentialException
 import androidx.credentials.exceptions.GetCredentialUnsupportedException
 import androidx.credentials.exceptions.NoCredentialException
-import com.example.R
+import com.example.FirebaseSafety
 import com.google.android.libraries.identity.googleid.GetGoogleIdOption
 import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential.Companion.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL
-import com.google.firebase.Firebase
 import com.google.firebase.auth.GoogleAuthProvider
-import com.google.firebase.auth.auth
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
@@ -37,18 +35,22 @@ object CustomerAuthHelper {
 
     fun attemptAutoSignIn(
         context: Context,
-        credentialManager: CredentialManager,
+        credentialManager: CredentialManager?,
         scope: CoroutineScope,
         onAuthSuccess: () -> Unit,
         onUnauthenticated: () -> Unit
     ) {
-        if (Firebase.auth.currentUser != null) {
+        val auth = FirebaseSafety.safeAuthOrNull(context)
+        if (auth == null || credentialManager == null) {
+            onUnauthenticated()
+            return
+        }
+        if (auth.currentUser != null) {
             onAuthSuccess()
             return
         }
-        val clientId = try {
-            context.getString(R.string.default_web_client_id)
-        } catch (_: Exception) {
+        val clientId = FirebaseSafety.safeWebClientIdOrNull(context)
+        if (clientId == null) {
             onUnauthenticated()
             return
         }
@@ -67,7 +69,7 @@ object CustomerAuthHelper {
                 val cred = credentialManager.getCredential(targetContext, request).credential
                 if (cred is CustomCredential && cred.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
                     val token = GoogleIdTokenCredential.createFrom(cred.data).idToken
-                    Firebase.auth.signInWithCredential(
+                    auth.signInWithCredential(
                         GoogleAuthProvider.getCredential(token, null)
                     ).await()
                     onAuthSuccess()
@@ -82,16 +84,24 @@ object CustomerAuthHelper {
 
     fun onGoogleSignInClicked(
         context: Context,
-        credentialManager: CredentialManager,
+        credentialManager: CredentialManager?,
         scope: CoroutineScope,
         onAuthSuccess: () -> Unit,
         onAuthError: (String) -> Unit,
         onAuthCancelled: () -> Unit
     ) {
-        val clientId = try {
-            context.getString(R.string.default_web_client_id)
-        } catch (_: Exception) {
-            onAuthError("Google Sign-In configuration missing: default_web_client_id not found")
+        val auth = FirebaseSafety.safeAuthOrNull(context)
+        if (auth == null) {
+            onAuthError("Cloud Sign-In is not configured in this build.")
+            return
+        }
+        val clientId = FirebaseSafety.safeWebClientIdOrNull(context)
+        if (clientId == null) {
+            onAuthError("Google Sign-In configuration missing or placeholder (default_web_client_id).")
+            return
+        }
+        if (credentialManager == null) {
+            onAuthError("Credential Manager is unavailable on this device.")
             return
         }
 
@@ -111,7 +121,7 @@ object CustomerAuthHelper {
                 val cred = credentialManager.getCredential(activity, request).credential
                 if (cred is CustomCredential && cred.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
                     val token = GoogleIdTokenCredential.createFrom(cred.data).idToken
-                    Firebase.auth.signInWithCredential(
+                    auth.signInWithCredential(
                         GoogleAuthProvider.getCredential(token, null)
                     ).await()
                     onAuthSuccess()
@@ -138,18 +148,18 @@ object CustomerAuthHelper {
     }
 
     fun signOut(
-        credentialManager: CredentialManager,
+        credentialManager: CredentialManager?,
         scope: CoroutineScope,
         onSignOutComplete: () -> Unit = {}
     ) {
         scope.launch {
             withContext(NonCancellable) {
                 try {
-                    credentialManager.clearCredentialState(ClearCredentialStateRequest())
+                    credentialManager?.clearCredentialState(ClearCredentialStateRequest())
                 } catch (e: Exception) {
                     Log.w(TAG, "Failed to clear credential state: ${e.message}")
                 } finally {
-                    Firebase.auth.signOut()
+                    FirebaseSafety.safeSignOut()
                     onSignOutComplete()
                 }
             }

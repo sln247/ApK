@@ -1,10 +1,9 @@
 package com.rocketisp.customer.service
 
-import com.google.firebase.Firebase
-import com.google.firebase.auth.auth
 import com.google.firebase.messaging.FirebaseMessagingService
 import com.google.firebase.messaging.RemoteMessage
 import com.rocketisp.customer.BuildConfig
+import com.rocketisp.customer.FirebaseSafety
 import com.rocketisp.customer.data.CustomerPortalRepository
 import com.rocketisp.customer.data.CustomerSessionPrefs
 import com.rocketisp.customer.model.IspNotice
@@ -22,7 +21,7 @@ class RocketCareMessagingService : FirebaseMessagingService() {
         super.onNewToken(token)
         val appCtx = applicationContext
         CustomerSessionPrefs.savePendingFcmToken(appCtx, token)
-        val currentUser = Firebase.auth.currentUser ?: return
+        val currentUser = FirebaseSafety.safeCurrentUser(appCtx) ?: return
         val session = CustomerSessionPrefs.getCurrentSession(appCtx)
         serviceScope.launch {
             CustomerPortalRepository(appCtx).registerFcmToken(

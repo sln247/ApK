@@ -59,13 +59,13 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
+import com.example.FirebaseSafety
 import com.example.admin.AdminSyncViewModel
 import com.example.cloudconnect.CloudConnectRepository
 import com.example.customer.AdminSyncRepository
 import com.example.customer.CustomerAuthHelper
 import com.example.customer.PaymentStatus
 import com.example.customer.PppoeEndpointSyncResult
-import com.example.customer.authStateFlow
 import com.example.ui.components.ProvideSafeTextToolbar
 import com.example.ui.theme.CyanAccent
 import com.example.ui.theme.DeepNavy
@@ -75,8 +75,6 @@ import com.example.ui.theme.RoyalBlue
 import com.example.ui.theme.StatusError
 import com.example.ui.theme.StatusSuccess
 import com.example.ui.theme.StatusWarning
-import com.google.firebase.Firebase
-import com.google.firebase.auth.auth
 
 enum class AdminSyncTab(val label: String) {
     SYNC("Sync"),
@@ -97,9 +95,11 @@ fun AdminSyncDialog(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val credentialManager = remember(context) { CredentialManager.create(context) }
-    val auth = Firebase.auth
-    val currentUser by auth.authStateFlow().collectAsStateWithLifecycle(initialValue = auth.currentUser)
+    val credentialManager = remember(context) {
+        runCatching { CredentialManager.create(context) }.getOrNull()
+    }
+    val currentUser by remember(context) { FirebaseSafety.safeAuthStateFlow(context) }
+        .collectAsStateWithLifecycle(initialValue = FirebaseSafety.safeCurrentUser(context))
 
     val viewModel: AdminSyncViewModel = viewModel(
         factory = viewModelFactory {

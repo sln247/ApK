@@ -59,6 +59,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.example.BuildConfig
+import com.example.FirebaseSafety
 import com.example.cloudconnect.CloudConnectRepository
 import com.example.ui.components.ProvideSafeTextToolbar
 import com.example.ui.theme.CyanAccent
@@ -70,8 +71,6 @@ import com.example.ui.theme.RoyalBlue
 import com.example.ui.theme.StatusError
 import com.example.ui.theme.StatusSuccess
 import com.example.ui.theme.StatusWarning
-import com.google.firebase.Firebase
-import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FirebaseFirestore
 import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
@@ -95,7 +94,7 @@ sealed interface VersionCheckUiState {
 
 @Composable
 fun VersionCheckDialog(
-    firestore: FirebaseFirestore,
+    firestore: FirebaseFirestore?,
     builtInRepo: String = BuildConfig.GITHUB_RELEASES_REPO,
     currentVersionCode: Int = BuildConfig.VERSION_CODE,
     currentVersionName: String = BuildConfig.VERSION_NAME,
@@ -136,7 +135,7 @@ fun VersionCheckDialog(
                     appId = AppUpdateConstants.APP_ID_MANAGER
                 )
             }
-            val fsDeferred = if (Firebase.auth.currentUser != null) {
+            val fsDeferred = if (firestore != null && FirebaseSafety.safeCurrentUser(context) != null) {
                 async {
                     InAppUpdateManager.fetchLatestReleaseOnce(
                         db = firestore,

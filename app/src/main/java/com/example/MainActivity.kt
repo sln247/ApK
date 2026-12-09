@@ -88,7 +88,6 @@ import com.example.customer.MainPanelDomBridge
 import com.example.customer.MonitoringBackgroundSyncService
 import com.example.customer.PppoeClientListSyncService
 import com.example.customer.PppoeEndpointSyncResult
-import com.example.customer.authStateFlow
 import com.example.network.AndroidConnectivityObserver
 import com.example.ui.CloudPanelSyncStatus
 import com.example.ui.MainUiState
@@ -116,8 +115,6 @@ import com.example.webview.HeadlessPanelExtractor
 import com.example.webview.RocketWebViewContainer
 import com.example.webview.UrlPolicy
 import com.example.webview.WebViewHolder
-import com.google.firebase.Firebase
-import com.google.firebase.auth.auth
 
 class MainActivity : ComponentActivity() {
 
@@ -162,19 +159,21 @@ class MainActivity : ComponentActivity() {
             )
 
             DisposableEffect(Unit) {
-                downloadReceiver = DownloadHelper.registerDownloadReceiver(this@MainActivity) { downloadId ->
-                    val completed = DownloadHelper.queryCompletedDownload(this@MainActivity, downloadId)
-                    if (completed != null) {
-                        viewModel.emitSnackbar(
-                            message = getString(R.string.download_complete, completed.fileName),
-                            actionLabel = getString(R.string.download_action_open),
-                            fileUriString = completed.uri.toString(),
-                            mimeType = completed.mimeType
-                        )
-                    } else {
-                        viewModel.emitSnackbar(getString(R.string.download_failed))
+                downloadReceiver = runCatching {
+                    DownloadHelper.registerDownloadReceiver(this@MainActivity) { downloadId ->
+                        val completed = DownloadHelper.queryCompletedDownload(this@MainActivity, downloadId)
+                        if (completed != null) {
+                            viewModel.emitSnackbar(
+                                message = getString(R.string.download_complete, completed.fileName),
+                                actionLabel = getString(R.string.download_action_open),
+                                fileUriString = completed.uri.toString(),
+                                mimeType = completed.mimeType
+                            )
+                        } else {
+                            viewModel.emitSnackbar(getString(R.string.download_failed))
+                        }
                     }
-                }
+                }.getOrNull()
                 onDispose {
                     downloadReceiver?.let { receiver ->
                         runCatching { unregisterReceiver(receiver) }
@@ -284,12 +283,14 @@ private fun RocketIspApp(
     val appContext = LocalContext.current.applicationContext
     val focusManager = androidx.compose.ui.platform.LocalFocusManager.current
     val scope = rememberCoroutineScope()
-    val credentialManager = remember(appContext) { CredentialManager.create(appContext) }
-    val firestore = remember(appContext) { FirestoreCacheManager.getFirestore(appContext) }
+    val credentialManager = remember(appContext) {
+        runCatching { CredentialManager.create(appContext) }.getOrNull()
+    }
+    val firestore = remember(appContext) { FirestoreCacheManager.getFirestoreOrNull(appContext) }
     val cloudConnectRepo = remember(appContext, firestore) { CloudConnectRepository(appContext, firestore) }
     val adminSyncRepo = remember(appContext) { AdminSyncRepository(appContext) }
-    val currentCloudUser by remember { Firebase.auth.authStateFlow() }
-        .collectAsStateWithLifecycle(initialValue = Firebase.auth.currentUser)
+    val currentCloudUser by remember(appContext) { FirebaseSafety.safeAuthStateFlow(appContext) }
+        .collectAsStateWithLifecycle(initialValue = FirebaseSafety.safeCurrentUser(appContext))
     val isCurrentDeviceRevoked by remember(currentCloudUser?.uid) {
         val uid = currentCloudUser?.uid
         if (uid.isNullOrBlank()) flowOf(false)
@@ -304,7 +305,7 @@ private fun RocketIspApp(
     }
 
     LaunchedEffect(isCurrentDeviceRevoked) {
-        if (isCurrentDeviceRevoked && Firebase.auth.currentUser != null) {
+        if (isCurrentDeviceRevoked && FirebaseSafety.safeCurrentUser(appContext) != null) {
             CustomerAuthHelper.signOut(credentialManager, scope) {
                 viewModel.emitSnackbar("This device was remotely revoked from Rocket Cloud Connect.")
             }

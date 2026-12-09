@@ -2,16 +2,15 @@ package com.example.customer
 
 import android.content.Context
 import android.util.Base64
+import com.example.FirebaseSafety
 import com.example.R
 import com.example.updater.ApkUploadProgress
 import com.example.updater.AppReleaseInfo
 import com.example.updater.AppUpdateConstants
 import com.example.updater.InAppUpdateManager
-import com.google.firebase.Firebase
 import com.google.firebase.Timestamp
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.FirebaseUser
-import com.google.firebase.auth.auth
 import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
@@ -43,32 +42,40 @@ import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 
 class AdminSyncRepository(
-    private val db: FirebaseFirestore,
-    private val auth: FirebaseAuth = Firebase.auth,
+    private val db: FirebaseFirestore?,
+    private val auth: FirebaseAuth? = FirebaseSafety.safeAuthOrNull(),
     private val localStore: CustomerLocalBridgeStore? = null,
     private val appContext: Context? = null
 ) {
     constructor(context: Context) : this(
-        db = FirestoreCacheManager.getFirestore(context),
+        db = FirestoreCacheManager.getFirestoreOrNull(context),
+        auth = FirebaseSafety.safeAuthOrNull(context),
         localStore = CustomerLocalBridgeStore.getInstance(context),
         appContext = context.applicationContext
     )
 
-    private fun currentDb(): FirebaseFirestore =
-        appContext?.let { FirestoreCacheManager.getFirestore(it) } ?: db
+    private fun currentDb(): FirebaseFirestore? =
+        appContext?.let { FirestoreCacheManager.getFirestoreOrNull(it) } ?: db
+
+    private fun requireDb(): FirebaseFirestore =
+        currentDb() ?: throw IllegalStateException("Firebase Cloud Sync is not configured in this build.")
+
+    private fun currentAuth(): FirebaseAuth? =
+        auth ?: FirebaseSafety.safeAuthOrNull(appContext)
 
     suspend fun verifyAdminStatus(user: FirebaseUser?): Boolean {
         if (user == null) return false
         if (user.isEmailVerified && user.email.equals(BOOTSTRAP_ADMIN_EMAIL, ignoreCase = true)) {
             return true
         }
+        val firestore = currentDb() ?: return false
         return runCatching {
-            currentDb().collection("admins").document(user.uid).get().await().exists()
+            firestore.collection("admins").document(user.uid).get().await().exists()
         }.getOrDefault(false)
     }
 
     private fun requireAdminUid(): String {
-        return auth.currentUser?.uid
+        return currentAuth()?.currentUser?.uid
             ?: throw IllegalStateException("Admin must be signed in with Google to sync Main Panel data.")
     }
 
@@ -76,7 +83,12 @@ class AdminSyncRepository(
     fun observeIspPublicConfig(): Flow<IspPublicConfig?> {
         val cloudFlow = FirestoreCacheManager.cacheEpoch.flatMapLatest {
             flow {
-                val docRef = currentDb().collection("isp_config").document(PUBLIC_CONFIG_DOC_ID)
+                val firestore = currentDb()
+                if (firestore == null) {
+                    emit(null)
+                    return@flow
+                }
+                val docRef = firestore.collection("isp_config").document(PUBLIC_CONFIG_DOC_ID)
                 emitAll(
                     docRef.snapshots()
                         .map { snapshot ->
@@ -103,7 +115,12 @@ class AdminSyncRepository(
     fun observeSyncedSubscribers(): Flow<List<SyncedSubscriber>> {
         val cloudFlow = FirestoreCacheManager.cacheEpoch.flatMapLatest {
             flow {
-                val colRef = currentDb().collection("subscribers")
+                val firestore = currentDb()
+                if (firestore == null) {
+                    emit(emptyList())
+                    return@flow
+                }
+                val colRef = firestore.collection("subscribers")
                 emitAll(
                     colRef.snapshots()
                         .map { snapshot ->
@@ -180,10 +197,10 @@ class AdminSyncRepository(
     }
 
     suspend fun refreshSubscribersFromCloud(): Result<Int> {
-        val currentUser = auth.currentUser ?: return Result.success(0)
+        val currentUser = currentAuth()?.currentUser ?: return Result.success(0)
         if (!verifyAdminStatus(currentUser)) return Result.success(0)
         return try {
-            val snapshot = currentDb().collection("subscribers").get().await()
+            val snapshot = requireDb().collection("subscribers").get().await()
             val rawList = snapshot.toObjects(
                 SyncedSubscriber::class.java,
                 DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
@@ -211,7 +228,12 @@ class AdminSyncRepository(
     fun observeAllCustomerPayments(): Flow<List<MfsPayment>> {
         val cloudFlow = FirestoreCacheManager.cacheEpoch.flatMapLatest {
             flow {
-                val query = currentDb().collectionGroup("payments")
+                val firestore = currentDb()
+                if (firestore == null) {
+                    emit(emptyList())
+                    return@flow
+                }
+                val query = firestore.collectionGroup("payments")
                 emitAll(
                     query.snapshots()
                         .map { snapshot ->
@@ -238,7 +260,12 @@ class AdminSyncRepository(
     fun observeAllCustomerComplaints(): Flow<List<CustomerComplaint>> {
         val cloudFlow = FirestoreCacheManager.cacheEpoch.flatMapLatest {
             flow {
-                val query = currentDb().collectionGroup("complaints")
+                val firestore = currentDb()
+                if (firestore == null) {
+                    emit(emptyList())
+                    return@flow
+                }
+                val query = firestore.collectionGroup("complaints")
                 emitAll(
                     query.snapshots()
                         .map { snapshot ->
@@ -284,7 +311,7 @@ class AdminSyncRepository(
             require(trimmedRocket.length <= 24) { "Rocket number must be 24 characters or fewer." }
             require(trimmedNotice.length <= 240) { "Support notice must be 240 characters or fewer." }
 
-            val docRef = currentDb().collection("isp_config").document(PUBLIC_CONFIG_DOC_ID)
+            val docRef = requireDb().collection("isp_config").document(PUBLIC_CONFIG_DOC_ID)
             if (existing == null) {
                 docRef.set(
                     mapOf(
@@ -372,8 +399,9 @@ class AdminSyncRepository(
             require(dueAmountBdt in 0L..1_000_000L) { "Due amount must be 0–1,000,000 BDT." }
             require(trimmedCycle.length in 1..40) { "Billing cycle must be 1–40 characters." }
 
+            val firestore = requireDb()
             val claimToken = MainPanelDomBridge.computeClaimToken(key, trimmedPass)
-            val subRef = currentDb().collection("subscribers").document(key)
+            val subRef = firestore.collection("subscribers").document(key)
             val existingSnap = subRef.get().await()
             val existingLinkedUid = existingSnap.getString("linkedUserId").orEmpty()
             val oldClaimToken = existingSnap.getString("claimToken").orEmpty()
@@ -407,10 +435,10 @@ class AdminSyncRepository(
             val existingMonTs = (existingSnap.getLong("monitoringUpdatedAtMs") ?: 0L).coerceAtLeast(0L)
             val existingSamplesCsv = existingSnap.getString("trafficSamplesCsv").orEmpty().take(512)
 
-            val claimRef = currentDb().collection("subscriber_claims").document(claimToken)
+            val claimRef = firestore.collection("subscriber_claims").document(claimToken)
             val existingClaimSnap = claimRef.get().await()
 
-            val batch = currentDb().batch()
+            val batch = firestore.batch()
             if (!existingClaimSnap.exists()) {
                 batch.set(
                     claimRef,
@@ -437,7 +465,7 @@ class AdminSyncRepository(
             }
 
             if (oldClaimToken.matches(CLAIM_TOKEN_REGEX) && oldClaimToken != claimToken) {
-                batch.delete(currentDb().collection("subscriber_claims").document(oldClaimToken))
+                batch.delete(firestore.collection("subscriber_claims").document(oldClaimToken))
             }
 
             if (!existingSnap.exists()) {
@@ -645,7 +673,7 @@ class AdminSyncRepository(
             val targets = store.getLocalSubscribersSnapshot().filter { it.claimToken.isBlank() }
             val updatedLocal = store.applyPortalPasswordToUnclaimed(trimmedPass)
 
-            val currentUser = auth.currentUser
+            val currentUser = currentAuth()?.currentUser
             if (currentUser != null && verifyAdminStatus(currentUser)) {
                 for (sub in targets) {
                     val safeName = sub.customerName.trim().take(80).takeIf { it.length >= 2 }
@@ -690,8 +718,10 @@ class AdminSyncRepository(
         snapshot: AutoSyncSnapshot,
         fallbackPortalPassword: String = MainPanelDomBridge.defaultPppoePortalPassword()
     ): CloudAutoSyncOutcome {
-        val currentUser = auth.currentUser ?: return CloudAutoSyncOutcome(needsAdminAuth = true)
+        val currentUser = currentAuth()?.currentUser ?: return CloudAutoSyncOutcome(needsAdminAuth = true)
         if (!verifyAdminStatus(currentUser)) return CloudAutoSyncOutcome(needsAdminAuth = true)
+        val firestore = currentDb()
+            ?: return CloudAutoSyncOutcome(errorMessage = "Firebase Cloud Sync is not configured in this build.")
         val safeFallback = fallbackPortalPassword.trim().takeIf { it.length in 4..64 }.orEmpty()
 
         return try {
@@ -699,7 +729,7 @@ class AdminSyncRepository(
                 snapshot.nagadNumber.isNotBlank() ||
                 snapshot.rocketNumber.isNotBlank()
             if (hasWalletInfo) {
-                val docRef = currentDb().collection("isp_config").document(PUBLIC_CONFIG_DOC_ID)
+                val docRef = firestore.collection("isp_config").document(PUBLIC_CONFIG_DOC_ID)
                 val existingSnap = docRef.get().await()
                 val existing = if (existingSnap.exists()) {
                     existingSnap.toObject(IspPublicConfig::class.java)
@@ -736,7 +766,7 @@ class AdminSyncRepository(
                         ops += { batch -> batch.delete(staleDoc.reference) }
                         val staleToken = staleDoc.getString("claimToken").orEmpty()
                         if (staleToken.matches(CLAIM_TOKEN_REGEX)) {
-                            ops += { batch -> batch.delete(currentDb().collection("subscriber_claims").document(staleToken)) }
+                            ops += { batch -> batch.delete(firestore.collection("subscriber_claims").document(staleToken)) }
                         }
                         existingSubsByKey.remove(staleDoc.id)
                     }
@@ -895,7 +925,7 @@ class AdminSyncRepository(
                         )
                         if (backfillIp != null) monUpdates["ipAddress"] = backfillIp
                         if (backfillMac != null) monUpdates["macAddress"] = backfillMac
-                        val targetRef = doc?.reference ?: currentDb().collection("subscribers").document(subKey)
+                        val targetRef = doc?.reference ?: firestore.collection("subscribers").document(subKey)
                         ops += { batch -> batch.update(targetRef, monUpdates) }
                         uploadedCount++
                     }
@@ -922,8 +952,10 @@ class AdminSyncRepository(
         fallbackPortalPassword: String = MainPanelDomBridge.defaultPppoePortalPassword()
     ): CloudAutoSyncOutcome {
         val store = localStore ?: return CloudAutoSyncOutcome()
-        val currentUser = auth.currentUser ?: return CloudAutoSyncOutcome(needsAdminAuth = true)
+        val currentUser = currentAuth()?.currentUser ?: return CloudAutoSyncOutcome(needsAdminAuth = true)
         if (!verifyAdminStatus(currentUser)) return CloudAutoSyncOutcome(needsAdminAuth = true)
+        val firestore = currentDb()
+            ?: return CloudAutoSyncOutcome(errorMessage = "Firebase Cloud Sync is not configured in this build.")
         val safeFallback = fallbackPortalPassword.trim().takeIf { it.length in 4..64 } ?: "1133"
 
         return try {
@@ -935,7 +967,7 @@ class AdminSyncRepository(
                         localConfig.ispName.isNotBlank()
                     )
             ) {
-                val docRef = currentDb().collection("isp_config").document(PUBLIC_CONFIG_DOC_ID)
+                val docRef = firestore.collection("isp_config").document(PUBLIC_CONFIG_DOC_ID)
                 val existingSnap = docRef.get().await()
                 val existing = if (existingSnap.exists()) existingSnap.toObject(IspPublicConfig::class.java) else null
                 saveIspPublicConfig(
@@ -964,7 +996,7 @@ class AdminSyncRepository(
                         ops += { batch -> batch.delete(staleDoc.reference) }
                         val staleToken = staleDoc.getString("claimToken").orEmpty()
                         if (staleToken.matches(CLAIM_TOKEN_REGEX)) {
-                            ops += { batch -> batch.delete(currentDb().collection("subscriber_claims").document(staleToken)) }
+                            ops += { batch -> batch.delete(firestore.collection("subscriber_claims").document(staleToken)) }
                         }
                         existingSubsByKey.remove(staleDoc.id)
                     }
@@ -986,11 +1018,11 @@ class AdminSyncRepository(
                 val safeStatus = ConnectionStatus.fromRaw(sub.connectionStatus)
 
                 val existingSnap = existingSubsByKey[key]
-                val subRef = currentDb().collection("subscribers").document(key)
+                val subRef = firestore.collection("subscribers").document(key)
                 if (existingSnap == null || !existingSnap.exists()) {
                     val claimToken = sub.claimToken.takeIf { it.matches(CLAIM_TOKEN_REGEX) }
                         ?: MainPanelDomBridge.computeClaimToken(key, safeFallback)
-                    val claimRef = currentDb().collection("subscriber_claims").document(claimToken)
+                    val claimRef = firestore.collection("subscriber_claims").document(claimToken)
                     val claimExists = existingClaimsByToken[claimToken]?.exists() == true
                     if (!claimExists) {
                         ops += { batch ->
@@ -1056,7 +1088,7 @@ class AdminSyncRepository(
                     val claimToken = existingClaim.takeIf { it.matches(CLAIM_TOKEN_REGEX) }
                         ?: sub.claimToken.takeIf { it.matches(CLAIM_TOKEN_REGEX) }
                         ?: MainPanelDomBridge.computeClaimToken(key, safeFallback)
-                    val claimRef = currentDb().collection("subscriber_claims").document(claimToken)
+                    val claimRef = firestore.collection("subscriber_claims").document(claimToken)
                     val claimExists = existingClaimsByToken[claimToken]?.exists() == true
                     val localSeconds = sub.updatedAt?.seconds ?: 0L
                     val cloudSeconds = existingSnap.getTimestamp("updatedAt")?.seconds ?: 0L
@@ -1173,7 +1205,7 @@ class AdminSyncRepository(
     }
 
     private suspend fun fetchExistingDocsById(collectionName: String): Map<String, com.google.firebase.firestore.DocumentSnapshot> {
-        val firestore = currentDb()
+        val firestore = requireDb()
         val docs = runCatching {
             firestore.collection(collectionName).get(Source.SERVER).await().documents
         }.getOrElse {
@@ -1186,7 +1218,7 @@ class AdminSyncRepository(
         ops: List<(com.google.firebase.firestore.WriteBatch) -> Unit>
     ) {
         if (ops.isEmpty()) return
-        val firestore = currentDb()
+        val firestore = requireDb()
         ops.chunked(320).forEach { chunk ->
             val batch = firestore.batch()
             chunk.forEach { applyOp -> applyOp(batch) }
@@ -1242,8 +1274,9 @@ class AdminSyncRepository(
         val resolvedIp = row.ipAddress.trim().take(64).ifBlank { existingSubSnap?.getString("ipAddress").orEmpty().take(64) }
         val resolvedMac = row.macAddress.trim().take(32).ifBlank { existingSubSnap?.getString("macAddress").orEmpty().take(32) }
 
+        val firestore = requireDb()
         val ops = mutableListOf<(com.google.firebase.firestore.WriteBatch) -> Unit>()
-        val claimRef = currentDb().collection("subscriber_claims").document(chosenToken)
+        val claimRef = firestore.collection("subscriber_claims").document(chosenToken)
         val claimSnap = existingClaimsByToken[chosenToken]
         if (claimSnap == null || !claimSnap.exists()) {
             ops += { batch ->
@@ -1276,11 +1309,11 @@ class AdminSyncRepository(
 
         if (oldClaimToken.matches(CLAIM_TOKEN_REGEX) && oldClaimToken != chosenToken) {
             ops += { batch ->
-                batch.delete(currentDb().collection("subscriber_claims").document(oldClaimToken))
+                batch.delete(firestore.collection("subscriber_claims").document(oldClaimToken))
             }
         }
 
-        val subRef = currentDb().collection("subscribers").document(key)
+        val subRef = firestore.collection("subscribers").document(key)
         if (!existingExists) {
             ops += { batch ->
                 batch.set(
@@ -1391,14 +1424,15 @@ class AdminSyncRepository(
     }
 
     suspend fun adminUnlinkSubscriberDevice(subscriber: SyncedSubscriber): Result<Unit> = runCatching {
-        val currentUser = auth.currentUser
+        val currentUser = currentAuth()?.currentUser
         val cleanKey = MainPanelDomBridge.normalizeSubscriberKey(subscriber.subscriberKey.ifBlank { subscriber.subscriberId })
         require(cleanKey.length >= 2) { "Invalid subscriber key." }
 
-        if (currentUser != null && verifyAdminStatus(currentUser)) {
-            val subRef = currentDb().collection("subscribers").document(cleanKey)
+        val firestore = currentDb()
+        if (firestore != null && currentUser != null && verifyAdminStatus(currentUser)) {
+            val subRef = firestore.collection("subscribers").document(cleanKey)
             val snap = subRef.get().await()
-            val batch = currentDb().batch()
+            val batch = firestore.batch()
             if (snap.exists()) {
                 val claimToken = snap.getString("claimToken").orEmpty().ifBlank { subscriber.claimToken }
                 batch.update(
@@ -1410,7 +1444,7 @@ class AdminSyncRepository(
                     )
                 )
                 if (claimToken.matches(CLAIM_TOKEN_REGEX)) {
-                    val claimRef = currentDb().collection("subscriber_claims").document(claimToken)
+                    val claimRef = firestore.collection("subscriber_claims").document(claimToken)
                     val claimSnap = claimRef.get().await()
                     if (claimSnap.exists()) {
                         batch.update(
@@ -1433,9 +1467,9 @@ class AdminSyncRepository(
     suspend fun adminDeleteSingleSubscriber(subscriberKey: String): Result<Unit> = runCatching {
         val cleanKey = MainPanelDomBridge.normalizeSubscriberKey(subscriberKey)
         require(cleanKey.length >= 2) { "Invalid subscriber key." }
-        val currentUser = auth.currentUser
-        if (currentUser != null && verifyAdminStatus(currentUser)) {
-            val firestore = currentDb()
+        val currentUser = currentAuth()?.currentUser
+        val firestore = currentDb()
+        if (firestore != null && currentUser != null && verifyAdminStatus(currentUser)) {
             val subRef = firestore.collection("subscribers").document(cleanKey)
             val subSnap = subRef.get().await()
             val pppoeUserRef = firestore.collection(PPPOE_USERS_COLLECTION).document(cleanKey)
@@ -1465,10 +1499,10 @@ class AdminSyncRepository(
     }
 
     suspend fun adminDeleteAllSubscribers(): Result<Int> = runCatching {
-        val currentUser = auth.currentUser
+        val currentUser = currentAuth()?.currentUser
         var cloudDeletedCount = 0
-        if (currentUser != null && verifyAdminStatus(currentUser)) {
-            val firestore = currentDb()
+        val firestore = currentDb()
+        if (firestore != null && currentUser != null && verifyAdminStatus(currentUser)) {
             val existingSubs = fetchExistingDocsById("subscribers")
             val existingClaims = fetchExistingDocsById("subscriber_claims")
             val existingPppoeUsers = fetchExistingDocsById(PPPOE_USERS_COLLECTION)
@@ -1494,9 +1528,10 @@ class AdminSyncRepository(
 
     suspend fun adminMarkSubscriberPaid(subscriber: SyncedSubscriber): Result<Unit> = runCatching {
         val updatedLocal = localStore?.markLocalSubscriberPaid(subscriber.subscriberKey)
-        val currentUser = auth.currentUser
-        if (currentUser != null && verifyAdminStatus(currentUser)) {
-            val subRef = currentDb().collection("subscribers").document(subscriber.subscriberKey)
+        val currentUser = currentAuth()?.currentUser
+        val firestore = currentDb()
+        if (firestore != null && currentUser != null && verifyAdminStatus(currentUser)) {
+            val subRef = firestore.collection("subscribers").document(subscriber.subscriberKey)
             val snap = subRef.get().await()
             if (snap.exists()) {
                 val updates = mutableMapOf<String, Any>(
@@ -1538,9 +1573,10 @@ class AdminSyncRepository(
         newStatus: ConnectionStatus
     ): Result<Unit> = runCatching {
         localStore?.updateLocalSubscriberStatus(subscriber.subscriberKey, newStatus)
-        val currentUser = auth.currentUser
-        if (currentUser != null && verifyAdminStatus(currentUser)) {
-            val subRef = currentDb().collection("subscribers").document(subscriber.subscriberKey)
+        val currentUser = currentAuth()?.currentUser
+        val firestore = currentDb()
+        if (firestore != null && currentUser != null && verifyAdminStatus(currentUser)) {
+            val subRef = firestore.collection("subscribers").document(subscriber.subscriberKey)
             val snap = subRef.get().await()
             if (snap.exists()) {
                 val updates = mutableMapOf<String, Any>(
@@ -1581,8 +1617,8 @@ class AdminSyncRepository(
             connectionStatus = connectionStatus
         )?.getOrThrow() ?: throw IllegalStateException("Local storage unavailable.")
 
-        val currentUser = auth.currentUser
-        if (currentUser != null && verifyAdminStatus(currentUser)) {
+        val currentUser = currentAuth()?.currentUser
+        if (currentDb() != null && currentUser != null && verifyAdminStatus(currentUser)) {
             upsertSyncedSubscriber(
                 subscriberId = savedLocal.subscriberId,
                 pppoePassword = pppoePassword,
@@ -1601,15 +1637,18 @@ class AdminSyncRepository(
     suspend fun adminVerifyCustomerPayment(payment: MfsPayment): Result<Unit> {
         val path = "users/${payment.userId}/payments/${payment.id}"
         return try {
-            val adminUid = requireAdminUid()
             require(payment.userId.isNotBlank() && payment.id.isNotBlank()) { "Invalid payment reference." }
 
             if (payment.userId.startsWith("pppoe_")) {
                 localStore?.adminVerifyLocalPayment(payment)
+                val adminUid = currentAuth()?.currentUser?.uid
+                val firestore = currentDb()
                 val subKey = MainPanelDomBridge.normalizeSubscriberKey(payment.subscriberId)
-                val subRef = if (subKey.length >= 2) currentDb().collection("subscribers").document(subKey) else null
+                val subRef = if (firestore != null && adminUid != null && subKey.length >= 2) {
+                    firestore.collection("subscribers").document(subKey)
+                } else null
                 val subSnap = subRef?.get()?.await()
-                if (subRef != null && subSnap != null && subSnap.exists()) {
+                if (subRef != null && subSnap != null && subSnap.exists() && adminUid != null) {
                     val curSubDue = subSnap.getLong("dueAmountBdt") ?: 0L
                     val newSubDue = (curSubDue - payment.amountBdt).coerceAtLeast(0L)
                     val newSubStatus = if (newSubDue == 0L) ConnectionStatus.ACTIVE.name
@@ -1629,19 +1668,21 @@ class AdminSyncRepository(
                 return Result.success(Unit)
             }
 
-            val paymentRef = currentDb().collection("users").document(payment.userId)
+            val adminUid = requireAdminUid()
+            val firestore = requireDb()
+            val paymentRef = firestore.collection("users").document(payment.userId)
                 .collection("payments").document(payment.id)
-            val profileRef = currentDb().collection("users").document(payment.userId)
+            val profileRef = firestore.collection("users").document(payment.userId)
                 .collection("billing_profile").document(CustomerPortalRepository.PROFILE_DOC_ID)
 
             val profileSnap = profileRef.get().await()
             val linkedKey = profileSnap.getString("linkedSubscriberKey")
                 ?.takeIf { it.isNotBlank() }
                 ?: MainPanelDomBridge.normalizeSubscriberKey(payment.subscriberId)
-            val subRef = if (linkedKey.length >= 2) currentDb().collection("subscribers").document(linkedKey) else null
+            val subRef = if (linkedKey.length >= 2) firestore.collection("subscribers").document(linkedKey) else null
             val subSnap = subRef?.get()?.await()
 
-            val batch = currentDb().batch()
+            val batch = firestore.batch()
             if (payment.status != PaymentStatus.VERIFIED.name) {
                 batch.update(
                     paymentRef,
@@ -1764,7 +1805,6 @@ class AdminSyncRepository(
     suspend fun adminRejectCustomerPayment(payment: MfsPayment, reason: String): Result<Unit> {
         val path = "users/${payment.userId}/payments/${payment.id}"
         return try {
-            requireAdminUid()
             require(payment.userId.isNotBlank() && payment.id.isNotBlank()) { "Invalid payment reference." }
             val cleanReason = reason.trim().ifBlank { "TxnID did not match merchant statement." }.take(200)
 
@@ -1773,7 +1813,8 @@ class AdminSyncRepository(
                 return Result.success(Unit)
             }
 
-            currentDb().collection("users").document(payment.userId)
+            requireAdminUid()
+            requireDb().collection("users").document(payment.userId)
                 .collection("payments").document(payment.id)
                 .update(
                     mapOf(
@@ -1798,7 +1839,6 @@ class AdminSyncRepository(
     ): Result<Unit> {
         val path = "users/${complaint.userId}/complaints/${complaint.id}"
         return try {
-            requireAdminUid()
             require(complaint.userId.isNotBlank() && complaint.id.isNotBlank()) { "Invalid complaint reference." }
 
             if (complaint.userId.startsWith("pppoe_")) {
@@ -1806,7 +1846,8 @@ class AdminSyncRepository(
                     ?: Result.failure(IllegalStateException("Local bridge unavailable."))
             }
 
-            currentDb().collection("users").document(complaint.userId)
+            requireAdminUid()
+            requireDb().collection("users").document(complaint.userId)
                 .collection("complaints").document(complaint.id)
                 .update(
                     mapOf(
@@ -1837,7 +1878,7 @@ class AdminSyncRepository(
         rows: List<ExtractedMainPanelSubscriber>,
         syncBatchId: String = java.util.UUID.randomUUID().toString()
     ): AtomicPppoeUsersBatchOutcome {
-        val currentUser = auth.currentUser
+        val currentUser = currentAuth()?.currentUser
         if (currentUser == null || !verifyAdminStatus(currentUser)) {
             return AtomicPppoeUsersBatchOutcome(
                 needsAdminAuth = true,
@@ -1866,7 +1907,7 @@ class AdminSyncRepository(
             .ifBlank { "batch_${System.currentTimeMillis()}" }
 
         return try {
-            val firestore = currentDb()
+            val firestore = requireDb()
             val colRef = firestore.collection(PPPOE_USERS_COLLECTION)
             val existingDocs = fetchExistingDocsById(PPPOE_USERS_COLLECTION)
 
@@ -2017,7 +2058,12 @@ class AdminSyncRepository(
     fun observeSupportChatThreads(): Flow<List<SupportChatThread>> =
         FirestoreCacheManager.cacheEpoch.flatMapLatest {
             flow {
-                val colRef = currentDb().collection("support_chats")
+                val firestore = currentDb()
+                if (firestore == null) {
+                    emit(emptyList())
+                    return@flow
+                }
+                val colRef = firestore.collection("support_chats")
                 emitAll(
                     colRef.snapshots()
                         .map { snapshot ->
@@ -2038,11 +2084,12 @@ class AdminSyncRepository(
         FirestoreCacheManager.cacheEpoch.flatMapLatest {
             flow {
                 val cleanKey = MainPanelDomBridge.normalizeSubscriberKey(subscriberKey)
-                if (cleanKey.length < 2) {
+                val firestore = currentDb()
+                if (cleanKey.length < 2 || firestore == null) {
                     emit(emptyList())
                     return@flow
                 }
-                val colRef = currentDb().collection("support_chats").document(cleanKey).collection("messages")
+                val colRef = firestore.collection("support_chats").document(cleanKey).collection("messages")
                 emitAll(
                     colRef.snapshots()
                         .map { snapshot ->
@@ -2068,11 +2115,12 @@ class AdminSyncRepository(
         val path = "support_chats/$cleanKey"
         return try {
             val adminUid = requireAdminUid()
+            val firestore = requireDb()
             val trimmedText = text.trim()
             require(cleanKey.length in 2..40) { "Invalid subscriber key for chat." }
             require(trimmedText.length in 1..1000) { "Message must be 1–1000 characters." }
 
-            val threadRef = currentDb().collection("support_chats").document(cleanKey)
+            val threadRef = firestore.collection("support_chats").document(cleanKey)
             val threadSnap = threadRef.get().await()
             val msgRef = threadRef.collection("messages").document()
             val safeSubId = subscriber.subscriberId.trim().take(40).ifBlank { cleanKey }
@@ -2082,7 +2130,7 @@ class AdminSyncRepository(
             }.take(128)
             val preview = trimmedText.take(300)
 
-            val batch = currentDb().batch()
+            val batch = firestore.batch()
             if (!threadSnap.exists()) {
                 batch.set(
                     threadRef,
@@ -2141,7 +2189,7 @@ class AdminSyncRepository(
         val path = "support_chats/$cleanKey"
         return try {
             requireAdminUid()
-            val threadRef = currentDb().collection("support_chats").document(cleanKey)
+            val threadRef = requireDb().collection("support_chats").document(cleanKey)
             val snap = threadRef.get().await()
             if (snap.exists() && (snap.getLong("unreadForAdmin") ?: 0L) > 0L) {
                 threadRef.update(
@@ -2164,7 +2212,12 @@ class AdminSyncRepository(
     fun observeAllScreenShareSessions(): Flow<List<ScreenShareSession>> =
         FirestoreCacheManager.cacheEpoch.flatMapLatest {
             flow {
-                val colRef = currentDb().collection("screen_share_sessions")
+                val firestore = currentDb()
+                if (firestore == null) {
+                    emit(emptyList())
+                    return@flow
+                }
+                val colRef = firestore.collection("screen_share_sessions")
                 emitAll(
                     colRef.snapshots()
                         .map { snapshot ->
@@ -2185,11 +2238,12 @@ class AdminSyncRepository(
         FirestoreCacheManager.cacheEpoch.flatMapLatest {
             flow {
                 val cleanKey = MainPanelDomBridge.normalizeSubscriberKey(subscriberKey)
-                if (cleanKey.length < 2) {
+                val firestore = currentDb()
+                if (cleanKey.length < 2 || firestore == null) {
                     emit(null)
                     return@flow
                 }
-                val docRef = currentDb().collection("screen_share_sessions").document(cleanKey)
+                val docRef = firestore.collection("screen_share_sessions").document(cleanKey)
                 emitAll(
                     docRef.snapshots()
                         .map { snapshot ->
@@ -2216,7 +2270,7 @@ class AdminSyncRepository(
             require(cleanKey.length in 2..40) { "Invalid subscriber key for screen share." }
             val safeSubId = subscriber.subscriberId.trim().take(40).ifBlank { cleanKey }
             val safeName = subscriber.customerName.trim().take(80).takeIf { it.length >= 2 } ?: safeSubId
-            val docRef = currentDb().collection("screen_share_sessions").document(cleanKey)
+            val docRef = requireDb().collection("screen_share_sessions").document(cleanKey)
             val snap = docRef.get().await()
             val linkedUid = subscriber.linkedUserId.trim().ifBlank {
                 snap.getString("linkedUserId").orEmpty()
@@ -2272,7 +2326,7 @@ class AdminSyncRepository(
         val path = "screen_share_sessions/$cleanKey"
         return try {
             val adminUid = requireAdminUid()
-            val docRef = currentDb().collection("screen_share_sessions").document(cleanKey)
+            val docRef = requireDb().collection("screen_share_sessions").document(cleanKey)
             val snap = docRef.get().await()
             if (snap.exists()) {
                 docRef.update(
@@ -2321,9 +2375,10 @@ class AdminSyncRepository(
         val path = "${AppUpdateConstants.APP_RELEASES_COLLECTION}/$appId"
         try {
             val adminUid = requireAdminUid()
-            val isVerifiedAdmin = verifyAdminStatus(auth.currentUser)
+            val activeUser = currentAuth()?.currentUser
+            val isVerifiedAdmin = verifyAdminStatus(activeUser)
             require(isVerifiedAdmin) {
-                "Signed-in Google account (${auth.currentUser?.email ?: adminUid}) is not authorized as ISP Admin."
+                "Signed-in Google account (${activeUser?.email ?: adminUid}) is not authorized as ISP Admin."
             }
             require(appId == AppUpdateConstants.APP_ID_MANAGER || appId == AppUpdateConstants.APP_ID_CARE) {
                 "Unsupported app release ID."
@@ -2358,7 +2413,7 @@ class AdminSyncRepository(
             )
 
             val bundleId = "b_v${versionCode}_${System.currentTimeMillis()}"
-            val firestore = currentDb()
+            val firestore = requireDb()
             val releaseRef = firestore.collection(AppUpdateConstants.APP_RELEASES_COLLECTION).document(appId)
             val existingSnap = withTimeout(20_000L) {
                 runCatching { releaseRef.get(Source.SERVER).await() }
@@ -2575,8 +2630,9 @@ class AdminSyncRepository(
         val path = "${AppUpdateConstants.APP_RELEASES_COLLECTION}/$appId"
         try {
             val adminUid = requireAdminUid()
-            require(verifyAdminStatus(auth.currentUser)) {
-                "Signed-in Google account (${auth.currentUser?.email ?: adminUid}) is not authorized as ISP Admin."
+            val activeUser = currentAuth()?.currentUser
+            require(verifyAdminStatus(activeUser)) {
+                "Signed-in Google account (${activeUser?.email ?: adminUid}) is not authorized as ISP Admin."
             }
             require(appId == AppUpdateConstants.APP_ID_MANAGER || appId == AppUpdateConstants.APP_ID_CARE) {
                 "Unsupported app release ID."
@@ -2602,7 +2658,7 @@ class AdminSyncRepository(
             }
             val cleanBundleId = packageBundleId.trim().take(64)
 
-            val releaseRef = currentDb().collection(AppUpdateConstants.APP_RELEASES_COLLECTION).document(appId)
+            val releaseRef = requireDb().collection(AppUpdateConstants.APP_RELEASES_COLLECTION).document(appId)
             val existingSnap = withTimeout(20_000L) {
                 runCatching { releaseRef.get(Source.SERVER).await() }
                     .getOrElse { releaseRef.get().await() }
@@ -2663,7 +2719,7 @@ class AdminSyncRepository(
         val path = "${AppUpdateConstants.APP_RELEASES_COLLECTION}/$appId"
         try {
             requireAdminUid()
-            val releaseRef = currentDb().collection(AppUpdateConstants.APP_RELEASES_COLLECTION).document(appId)
+            val releaseRef = requireDb().collection(AppUpdateConstants.APP_RELEASES_COLLECTION).document(appId)
             val snap = runCatching { releaseRef.get(Source.SERVER).await() }.getOrNull()
             val bundleId = snap?.getString("packageBundleId").orEmpty()
             releaseRef.delete().await()
@@ -2683,7 +2739,12 @@ class AdminSyncRepository(
     fun observeNotices(): Flow<List<IspNotice>> =
         FirestoreCacheManager.cacheEpoch.flatMapLatest {
             flow {
-                val colRef = currentDb().collection(NOTICES_COLLECTION)
+                val firestore = currentDb()
+                if (firestore == null) {
+                    emit(emptyList())
+                    return@flow
+                }
+                val colRef = firestore.collection(NOTICES_COLLECTION)
                 emitAll(
                     colRef.snapshots()
                         .map { snapshot ->
@@ -2717,8 +2778,9 @@ class AdminSyncRepository(
         val path = "$NOTICES_COLLECTION/$noticeId"
         try {
             val adminUid = requireAdminUid()
-            require(verifyAdminStatus(auth.currentUser)) {
-                "Signed-in Google account (${auth.currentUser?.email ?: adminUid}) is not authorized as ISP Admin."
+            val activeUser = currentAuth()?.currentUser
+            require(verifyAdminStatus(activeUser)) {
+                "Signed-in Google account (${activeUser?.email ?: adminUid}) is not authorized as ISP Admin."
             }
             val cleanTitle = title.trim().take(IspNotice.MAX_TITLE_LEN)
             val cleanDesc = description.trim().take(IspNotice.MAX_DESC_LEN)
@@ -2728,7 +2790,7 @@ class AdminSyncRepository(
             val validationError = IspNotice.validateInput(cleanTitle, cleanDesc, cleanDateLabel)
             require(validationError == null) { validationError ?: "Invalid notice input." }
 
-            val docRef = currentDb().collection(NOTICES_COLLECTION).document(noticeId)
+            val docRef = requireDb().collection(NOTICES_COLLECTION).document(noticeId)
             val serverSnap = if (existingNotice != null) {
                 runCatching { docRef.get(Source.SERVER).await() }.getOrElse { docRef.get().await() }
             } else {
@@ -2822,11 +2884,12 @@ class AdminSyncRepository(
         val path = "$NOTICES_COLLECTION/$cleanId"
         try {
             val adminUid = requireAdminUid()
-            require(verifyAdminStatus(auth.currentUser)) {
-                "Signed-in Google account (${auth.currentUser?.email ?: adminUid}) is not authorized as ISP Admin."
+            val activeUser = currentAuth()?.currentUser
+            require(verifyAdminStatus(activeUser)) {
+                "Signed-in Google account (${activeUser?.email ?: adminUid}) is not authorized as ISP Admin."
             }
             require(cleanId.length in 2..128) { "Invalid notice ID." }
-            currentDb().collection(NOTICES_COLLECTION).document(cleanId).delete().await()
+            requireDb().collection(NOTICES_COLLECTION).document(cleanId).delete().await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -2846,7 +2909,7 @@ class AdminSyncRepository(
             .firstOrNull()
         if (firestoreError == null && error is CancellationException) throw error
         val exceptionToLog = firestoreError ?: (error as? Exception)
-        if (exceptionToLog != null && auth.currentUser != null) {
+        if (exceptionToLog != null && currentAuth()?.currentUser != null) {
             handleFirestoreError(exceptionToLog, operation, path)
         }
         throw error

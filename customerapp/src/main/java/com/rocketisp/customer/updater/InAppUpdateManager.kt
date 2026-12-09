@@ -23,6 +23,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
@@ -122,9 +123,10 @@ object InAppUpdateManager {
     }
 
     fun observeAppRelease(
-        db: FirebaseFirestore,
+        db: FirebaseFirestore?,
         appId: String = AppUpdateConstants.APP_ID_CARE
     ): Flow<AppReleaseInfo?> {
+        if (db == null) return flowOf(null)
         return db.collection(AppUpdateConstants.APP_RELEASES_COLLECTION)
             .document(appId)
             .snapshots()
@@ -137,9 +139,10 @@ object InAppUpdateManager {
     }
 
     suspend fun fetchLatestReleaseOnce(
-        db: FirebaseFirestore,
+        db: FirebaseFirestore?,
         appId: String = AppUpdateConstants.APP_ID_CARE
     ): Result<AppReleaseInfo?> = withContext(Dispatchers.IO) {
+        if (db == null) return@withContext Result.success(null)
         try {
             val docRef = db.collection(AppUpdateConstants.APP_RELEASES_COLLECTION).document(appId)
             val snap = withTimeout(15_000L) {
@@ -190,7 +193,7 @@ object InAppUpdateManager {
 
     suspend fun downloadUpdateToCache(
         context: Context,
-        db: FirebaseFirestore,
+        db: FirebaseFirestore?,
         release: AppReleaseInfo,
         onStateChange: (InAppUpdateDownloadState) -> Unit
     ): Result<File> = withContext(Dispatchers.IO) {
@@ -254,16 +257,18 @@ object InAppUpdateManager {
     }
 
     private suspend fun downloadFromFirestoreChunks(
-        db: FirebaseFirestore,
+        db: FirebaseFirestore?,
         release: AppReleaseInfo,
         outFile: File,
         onProgress: (InAppUpdateDownloadState) -> Unit
     ): String {
+        val firestore = db
+            ?: throw IllegalStateException("Cloud package updater is unavailable because Firebase is not configured.")
         val totalChunks = release.chunkCount
         require(totalChunks > 0 && release.packageBundleId.isNotBlank()) {
             "Cloud package chunks are missing for this release."
         }
-        val chunksCol = db.collection(AppUpdateConstants.APP_RELEASES_COLLECTION)
+        val chunksCol = firestore.collection(AppUpdateConstants.APP_RELEASES_COLLECTION)
             .document(release.appId)
             .collection("packages")
             .document(release.packageBundleId)

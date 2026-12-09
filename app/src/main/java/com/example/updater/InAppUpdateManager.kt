@@ -24,6 +24,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
@@ -123,9 +124,10 @@ object InAppUpdateManager {
     }
 
     fun observeAppRelease(
-        db: FirebaseFirestore,
+        db: FirebaseFirestore?,
         appId: String
     ): Flow<AppReleaseInfo?> {
+        if (db == null) return flowOf(null)
         return db.collection(AppUpdateConstants.APP_RELEASES_COLLECTION)
             .document(appId)
             .snapshots()
@@ -137,7 +139,8 @@ object InAppUpdateManager {
             }
     }
 
-    fun observeAllReleases(db: FirebaseFirestore): Flow<List<AppReleaseInfo>> {
+    fun observeAllReleases(db: FirebaseFirestore?): Flow<List<AppReleaseInfo>> {
+        if (db == null) return flowOf(emptyList())
         return db.collection(AppUpdateConstants.APP_RELEASES_COLLECTION)
             .snapshots()
             .map { snapshot ->
@@ -152,9 +155,10 @@ object InAppUpdateManager {
     }
 
     suspend fun fetchLatestReleaseOnce(
-        db: FirebaseFirestore,
+        db: FirebaseFirestore?,
         appId: String
     ): Result<AppReleaseInfo?> = withContext(Dispatchers.IO) {
+        if (db == null) return@withContext Result.success(null)
         try {
             val docRef = db.collection(AppUpdateConstants.APP_RELEASES_COLLECTION).document(appId)
             val snap = withTimeout(15_000L) {
@@ -205,7 +209,7 @@ object InAppUpdateManager {
 
     suspend fun downloadUpdateToCache(
         context: Context,
-        db: FirebaseFirestore,
+        db: FirebaseFirestore?,
         release: AppReleaseInfo,
         onStateChange: (InAppUpdateDownloadState) -> Unit
     ): Result<File> = withContext(Dispatchers.IO) {
@@ -222,12 +226,16 @@ object InAppUpdateManager {
             if (finalFile.exists()) finalFile.delete()
 
             val computedSha256 = when (release.deliveryMode) {
-                AppUpdateConstants.DELIVERY_MODE_FIRESTORE_CHUNKS -> downloadFromFirestoreChunks(
-                    db = db,
-                    release = release,
-                    outFile = partFile,
-                    onProgress = onStateChange
-                )
+                AppUpdateConstants.DELIVERY_MODE_FIRESTORE_CHUNKS -> {
+                    val firestore = db
+                        ?: throw IllegalStateException("Cloud database unavailable for chunked update download.")
+                    downloadFromFirestoreChunks(
+                        db = firestore,
+                        release = release,
+                        outFile = partFile,
+                        onProgress = onStateChange
+                    )
+                }
                 AppUpdateConstants.DELIVERY_MODE_DIRECT_HTTPS -> downloadDirectHttps(
                     urlString = release.apkDownloadUrl,
                     expectedTotalBytes = release.apkSizeBytes,

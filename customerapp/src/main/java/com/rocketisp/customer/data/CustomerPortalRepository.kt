@@ -4,16 +4,14 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.os.Build
 import android.provider.Settings
-import com.google.firebase.Firebase
 import com.google.firebase.Timestamp
 import com.google.firebase.auth.FirebaseAuth
-import com.google.firebase.auth.auth
 import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FirebaseFirestoreException
 import com.google.firebase.firestore.snapshots
-import com.rocketisp.customer.R
+import com.rocketisp.customer.FirebaseSafety
 import com.rocketisp.customer.model.BillingProfile
 import com.rocketisp.customer.model.CloudPreferences
 import com.rocketisp.customer.model.ComplaintCategory
@@ -42,23 +40,38 @@ import kotlinx.coroutines.flow.retryWhen
 import kotlinx.coroutines.tasks.await
 
 class CustomerPortalRepository(
-    private val db: FirebaseFirestore,
-    private val auth: FirebaseAuth = Firebase.auth
+    private val db: FirebaseFirestore?,
+    private val auth: FirebaseAuth? = FirebaseSafety.safeAuthOrNull(),
+    private val appContext: Context? = null
 ) {
     constructor(context: Context) : this(
-        db = FirebaseFirestore.getInstance(
-            context.applicationContext.getString(R.string.firestore_database_id)
-        )
+        db = FirebaseSafety.safeFirestoreOrNull(context),
+        auth = FirebaseSafety.safeAuthOrNull(context),
+        appContext = context.applicationContext
     )
 
+    private fun currentDb(): FirebaseFirestore? =
+        appContext?.let { FirebaseSafety.safeFirestoreOrNull(it) } ?: db
+
+    private fun requireDb(): FirebaseFirestore =
+        currentDb() ?: throw IllegalStateException("Firebase Cloud services are not configured in this build.")
+
+    private fun currentAuth(): FirebaseAuth? =
+        auth ?: FirebaseSafety.safeAuthOrNull(appContext)
+
     private fun requireUserId(): String {
-        return auth.currentUser?.uid
+        return currentAuth()?.currentUser?.uid
             ?: throw IllegalStateException("Please sign in with Google first.")
     }
 
     fun observeBillingProfile(userId: String): Flow<BillingProfile?> {
         return flow {
-            val docRef = db.collection("users").document(userId)
+            val firestore = currentDb()
+            if (firestore == null) {
+                emit(null)
+                return@flow
+            }
+            val docRef = firestore.collection("users").document(userId)
                 .collection("billing_profile").document(PROFILE_DOC_ID)
             emitAll(
                 docRef.snapshots()
@@ -75,7 +88,12 @@ class CustomerPortalRepository(
 
     fun observePayments(userId: String): Flow<List<MfsPayment>> {
         return flow {
-            val colRef = db.collection("users").document(userId).collection("payments")
+            val firestore = currentDb()
+            if (firestore == null) {
+                emit(emptyList())
+                return@flow
+            }
+            val colRef = firestore.collection("users").document(userId).collection("payments")
             emitAll(
                 colRef.snapshots()
                     .map { snapshot ->
@@ -92,7 +110,12 @@ class CustomerPortalRepository(
 
     fun observeComplaints(userId: String): Flow<List<CustomerComplaint>> {
         return flow {
-            val colRef = db.collection("users").document(userId).collection("complaints")
+            val firestore = currentDb()
+            if (firestore == null) {
+                emit(emptyList())
+                return@flow
+            }
+            val colRef = firestore.collection("users").document(userId).collection("complaints")
             emitAll(
                 colRef.snapshots()
                     .map { snapshot ->
@@ -109,7 +132,12 @@ class CustomerPortalRepository(
 
     fun observeIspPublicConfig(): Flow<IspPublicConfig?> {
         return flow {
-            val docRef = db.collection("isp_config").document(PUBLIC_CONFIG_DOC_ID)
+            val firestore = currentDb()
+            if (firestore == null) {
+                emit(null)
+                return@flow
+            }
+            val docRef = firestore.collection("isp_config").document(PUBLIC_CONFIG_DOC_ID)
             emitAll(
                 docRef.snapshots()
                     .map { snapshot ->
@@ -129,7 +157,12 @@ class CustomerPortalRepository(
 
     fun observeNotices(): Flow<List<IspNotice>> {
         return flow {
-            val colRef = db.collection("notices")
+            val firestore = currentDb()
+            if (firestore == null) {
+                emit(emptyList())
+                return@flow
+            }
+            val colRef = firestore.collection("notices")
             emitAll(
                 colRef.snapshots()
                     .map { snapshot ->
@@ -146,7 +179,7 @@ class CustomerPortalRepository(
                             .firstOrNull()
                         if (firestoreError == null && error is CancellationException) throw error
                         val exceptionToLog = firestoreError ?: (error as? Exception)
-                        if (exceptionToLog != null && auth.currentUser != null) {
+                        if (exceptionToLog != null && currentAuth()?.currentUser != null) {
                             handleFirestoreError(exceptionToLog, OperationType.LIST, colRef.path)
                         }
                         throw error
@@ -167,10 +200,11 @@ class CustomerPortalRepository(
         val tokenId = sha256Hex(cleanToken).take(64)
         val path = "users/$userId/fcm_tokens/$tokenId"
         return try {
-            val uid = auth.currentUser?.uid ?: return Result.success(Unit)
+            val uid = currentAuth()?.currentUser?.uid ?: return Result.success(Unit)
             if (uid != userId) return Result.success(Unit)
+            val firestore = currentDb() ?: return Result.success(Unit)
             val safeVersion = appVersionCode.coerceIn(1, 1_000_000)
-            db.collection("users").document(uid)
+            firestore.collection("users").document(uid)
                 .collection("fcm_tokens").document(tokenId)
                 .set(
                     mapOf(
@@ -196,11 +230,12 @@ class CustomerPortalRepository(
     fun observeSyncedSubscriber(subscriberKey: String): Flow<SyncedSubscriber?> {
         val cleanKey = PppoeClaimUtils.normalizeSubscriberKey(subscriberKey)
         return flow {
-            if (cleanKey.length < 2) {
+            val firestore = currentDb()
+            if (cleanKey.length < 2 || firestore == null) {
                 emit(null)
                 return@flow
             }
-            val docRef = db.collection("subscribers").document(cleanKey)
+            val docRef = firestore.collection("subscribers").document(cleanKey)
             emitAll(
                 docRef.snapshots()
                     .map { snapshot ->
@@ -213,7 +248,7 @@ class CustomerPortalRepository(
                             .firstOrNull()
                         if (firestoreError == null && error is CancellationException) throw error
                         val exceptionToLog = firestoreError ?: (error as? Exception)
-                        if (exceptionToLog != null && auth.currentUser != null) {
+                        if (exceptionToLog != null && currentAuth()?.currentUser != null) {
                             handleFirestoreError(exceptionToLog, OperationType.GET, docRef.path)
                         }
                         emit(null)
@@ -241,8 +276,9 @@ class CustomerPortalRepository(
                 "Enter your PPPoE / Portal Password (at least 4 characters)."
             }
 
+            val firestore = requireDb()
             val claimToken = PppoeClaimUtils.computeClaimToken(key, pppoePassword)
-            val claimRef = db.collection("subscriber_claims").document(claimToken)
+            val claimRef = firestore.collection("subscriber_claims").document(claimToken)
             docPath = claimRef.path
             val claimSnap = claimRef.get().await()
             if (!claimSnap.exists()) {
@@ -268,7 +304,7 @@ class CustomerPortalRepository(
             }
 
             val subKey = claimSnap.getString("subscriberKey").orEmpty().ifBlank { key }
-            val subRef = db.collection("subscribers").document(subKey)
+            val subRef = firestore.collection("subscribers").document(subKey)
             docPath = subRef.path
             val subSnap = subRef.get().await()
             val synced = (if (subSnap.exists()) subSnap.toSafeSyncedSubscriber() else null)
@@ -290,13 +326,13 @@ class CustomerPortalRepository(
             }
 
             val ispConfig = runCatching {
-                val cfgSnap = db.collection("isp_config")
+                val cfgSnap = firestore.collection("isp_config")
                     .document(PUBLIC_CONFIG_DOC_ID)
                     .get().await()
                 if (cfgSnap.exists()) cfgSnap.toSafeIspPublicConfig() else null
             }.getOrNull()
 
-            val profileRef = db.collection("users").document(uid)
+            val profileRef = firestore.collection("users").document(uid)
                 .collection("billing_profile").document(PROFILE_DOC_ID)
             docPath = profileRef.path
             val profileSnap = profileRef.get().await()
@@ -410,6 +446,7 @@ class CustomerPortalRepository(
             require(trimmedName.length in 2..80) { "Customer name must be 2–80 characters." }
             require(trimmedPhone.length <= 20) { "Phone number is too long." }
 
+            val firestore = requireDb()
             val updates = mutableMapOf<String, Any>(
                 "customerName" to trimmedName,
                 "phoneNumber" to trimmedPhone,
@@ -418,7 +455,7 @@ class CustomerPortalRepository(
             val linkedKey = existing.linkedSubscriberKey.trim()
             if (linkedKey.length >= 2) {
                 val subSnap = runCatching {
-                    db.collection("subscribers").document(linkedKey).get().await()
+                    firestore.collection("subscribers").document(linkedKey).get().await()
                 }.getOrNull()
                 if (subSnap != null && subSnap.exists()) {
                     val syncedDue = (subSnap.getLong("dueAmountBdt") ?: existing.dueAmountBdt)
@@ -431,7 +468,7 @@ class CustomerPortalRepository(
                 }
             }
 
-            db.collection("users").document(uid)
+            firestore.collection("users").document(uid)
                 .collection("billing_profile").document(PROFILE_DOC_ID)
                 .update(updates).await()
             Result.success(Unit)
@@ -477,7 +514,7 @@ class CustomerPortalRepository(
             require(trimmedMonth.length in 3..32) { "Billing month must be 3–32 characters." }
             require(trimmedNote.length <= 200) { "Note must be 200 characters or fewer." }
 
-            val paymentRef = db.collection("users").document(uid).collection("payments").document()
+            val paymentRef = requireDb().collection("users").document(uid).collection("payments").document()
             docPath = paymentRef.path
 
             val paymentPayload = mapOf(
@@ -512,7 +549,7 @@ class CustomerPortalRepository(
             check(uid == userId) { "Signed-in user mismatch." }
             require(paymentId.isNotBlank()) { "Payment ID must not be blank." }
 
-            db.collection("users").document(uid).collection("payments").document(paymentId)
+            requireDb().collection("users").document(uid).collection("payments").document(paymentId)
                 .delete().await()
             Result.success(Unit)
         } catch (e: CancellationException) {
@@ -547,7 +584,7 @@ class CustomerPortalRepository(
             require(trimmedSubject.length in 3..100) { "Complaint subject must be 3–100 characters." }
             require(trimmedDesc.length in 5..500) { "Description must be 5–500 characters." }
 
-            val compRef = db.collection("users").document(uid).collection("complaints").document()
+            val compRef = requireDb().collection("users").document(uid).collection("complaints").document()
             docPath = compRef.path
 
             val payload = mapOf(
@@ -579,7 +616,7 @@ class CustomerPortalRepository(
             check(uid == userId) { "Signed-in user mismatch." }
             require(complaintId.isNotBlank()) { "Complaint ID must not be blank." }
 
-            db.collection("users").document(uid).collection("complaints").document(complaintId)
+            requireDb().collection("users").document(uid).collection("complaints").document(complaintId)
                 .update(
                     mapOf(
                         "status" to ComplaintStatus.RESOLVED.name,
@@ -602,7 +639,7 @@ class CustomerPortalRepository(
             check(uid == userId) { "Signed-in user mismatch." }
             require(complaintId.isNotBlank()) { "Complaint ID must not be blank." }
 
-            db.collection("users").document(uid).collection("complaints").document(complaintId)
+            requireDb().collection("users").document(uid).collection("complaints").document(complaintId)
                 .delete().await()
             Result.success(Unit)
         } catch (e: CancellationException) {
@@ -617,11 +654,12 @@ class CustomerPortalRepository(
         val cleanKey = PppoeClaimUtils.normalizeSubscriberKey(subscriberKey)
         if (cleanKey.length < 2) return kotlinx.coroutines.flow.flowOf(null)
         return flow {
-            if (auth.currentUser == null) {
+            val firestore = currentDb()
+            if (firestore == null || currentAuth()?.currentUser == null) {
                 emit(null)
                 return@flow
             }
-            val docRef = db.collection("support_chats").document(cleanKey)
+            val docRef = firestore.collection("support_chats").document(cleanKey)
             emitAll(
                 docRef.snapshots()
                     .map { snapshot ->
@@ -643,11 +681,12 @@ class CustomerPortalRepository(
         val cleanKey = PppoeClaimUtils.normalizeSubscriberKey(subscriberKey)
         if (cleanKey.length < 2) return kotlinx.coroutines.flow.flowOf(emptyList())
         return flow {
-            if (auth.currentUser == null) {
+            val firestore = currentDb()
+            if (firestore == null || currentAuth()?.currentUser == null) {
                 emit(emptyList())
                 return@flow
             }
-            val colRef = db.collection("support_chats").document(cleanKey).collection("messages")
+            val colRef = firestore.collection("support_chats").document(cleanKey).collection("messages")
             emitAll(
                 colRef.snapshots()
                     .map { snapshot ->
@@ -680,14 +719,15 @@ class CustomerPortalRepository(
             require(cleanKey.length in 2..40) { "Connect your PPPoE account first to start Live Chat." }
             require(trimmedText.length in 1..1000) { "Message must be 1–1000 characters." }
 
-            val threadRef = db.collection("support_chats").document(cleanKey)
+            val firestore = requireDb()
+            val threadRef = firestore.collection("support_chats").document(cleanKey)
             val threadSnap = threadRef.get().await()
             val msgRef = threadRef.collection("messages").document()
             val safeSubId = subscriberId.trim().take(40).takeIf { it.length >= 2 } ?: cleanKey
             val safeName = customerName.trim().take(80).takeIf { it.length >= 2 } ?: safeSubId
             val preview = trimmedText.take(300)
 
-            val batch = db.batch()
+            val batch = firestore.batch()
             if (!threadSnap.exists()) {
                 batch.set(
                     threadRef,
@@ -745,8 +785,9 @@ class CustomerPortalRepository(
         if (cleanKey.length < 2) return Result.success(Unit)
         val path = "support_chats/$cleanKey"
         return try {
-            if (auth.currentUser == null) return Result.success(Unit)
-            val threadRef = db.collection("support_chats").document(cleanKey)
+            if (currentAuth()?.currentUser == null) return Result.success(Unit)
+            val firestore = currentDb() ?: return Result.success(Unit)
+            val threadRef = firestore.collection("support_chats").document(cleanKey)
             val snap = threadRef.get().await()
             if (snap.exists() && (snap.getLong("unreadForCustomer") ?: 0L) > 0L) {
                 threadRef.update(
@@ -769,11 +810,12 @@ class CustomerPortalRepository(
         val cleanKey = PppoeClaimUtils.normalizeSubscriberKey(subscriberKey)
         if (cleanKey.length < 2) return kotlinx.coroutines.flow.flowOf(null)
         return flow {
-            if (auth.currentUser == null) {
+            val firestore = currentDb()
+            if (firestore == null || currentAuth()?.currentUser == null) {
                 emit(null)
                 return@flow
             }
-            val docRef = db.collection("screen_share_sessions").document(cleanKey)
+            val docRef = firestore.collection("screen_share_sessions").document(cleanKey)
             emitAll(
                 docRef.snapshots()
                     .map { snapshot ->
@@ -805,7 +847,7 @@ class CustomerPortalRepository(
             val safeSubId = subscriberId.trim().take(40).takeIf { it.length >= 2 } ?: cleanKey
             val safeName = customerName.trim().take(80).takeIf { it.length >= 2 } ?: safeSubId
             val safeDevice = deviceInfo.trim().take(100)
-            val docRef = db.collection("screen_share_sessions").document(cleanKey)
+            val docRef = requireDb().collection("screen_share_sessions").document(cleanKey)
             val snap = docRef.get().await()
 
             if (!snap.exists()) {
@@ -874,7 +916,7 @@ class CustomerPortalRepository(
             val safeSeq = frameSeq.coerceAtLeast(0L)
             val safeDevice = deviceInfo.trim().take(100)
 
-            db.collection("screen_share_sessions").document(cleanKey)
+            requireDb().collection("screen_share_sessions").document(cleanKey)
                 .update(
                     mapOf(
                         "subscriberId" to safeSubId,
@@ -908,8 +950,9 @@ class CustomerPortalRepository(
         if (cleanKey.length < 2) return Result.success(Unit)
         val path = "screen_share_sessions/$cleanKey"
         return try {
-            val uid = auth.currentUser?.uid ?: return Result.success(Unit)
-            val docRef = db.collection("screen_share_sessions").document(cleanKey)
+            val uid = currentAuth()?.currentUser?.uid ?: return Result.success(Unit)
+            val firestore = currentDb() ?: return Result.success(Unit)
+            val docRef = firestore.collection("screen_share_sessions").document(cleanKey)
             val snap = docRef.get().await()
             if (snap.exists()) {
                 val safeSubId = subscriberId.trim().take(40).takeIf { it.length >= 2 }
@@ -965,10 +1008,11 @@ class CustomerPortalRepository(
             .firstOrNull()
         if (firestoreError == null && error is CancellationException) throw error
         val exceptionToLog = firestoreError ?: (error as? Exception)
+        val activeUser = currentAuth()?.currentUser
         val shouldLog = if (expectedUid != null) {
-            auth.currentUser?.uid == expectedUid
+            activeUser?.uid == expectedUid
         } else {
-            auth.currentUser != null
+            activeUser != null
         }
         if (exceptionToLog != null && shouldLog) {
             handleFirestoreError(exceptionToLog, operation, path)
@@ -1198,8 +1242,9 @@ class CustomerPortalRepository(
 
     suspend fun restorePppoeSessionFromCloud(userId: String): ActivePppoeSession? {
         if (userId.isBlank()) return null
+        val firestore = currentDb() ?: return null
         return try {
-            val profileSnap = db.collection("users").document(userId)
+            val profileSnap = firestore.collection("users").document(userId)
                 .collection("billing_profile").document(PROFILE_DOC_ID)
                 .get()
                 .await()
@@ -1232,12 +1277,13 @@ class CustomerPortalRepository(
         appVersionName: String,
         initialLanguageCode: String = "EN"
     ): Result<Unit> {
-        val uid = auth.currentUser?.uid ?: return Result.failure(IllegalStateException("Not signed in."))
+        val uid = currentAuth()?.currentUser?.uid ?: return Result.failure(IllegalStateException("Not signed in."))
         if (uid != userId) return Result.failure(IllegalStateException("User mismatch."))
         return try {
+            val firestore = requireDb()
             val safeEmail = email.trim().ifBlank { "$uid@rocket.local" }.take(160)
             val safeName = displayName.trim().ifBlank { safeEmail.substringBefore('@') }.ifBlank { "Rocket Customer" }.take(80)
-            val accountRef = db.collection("cloud_accounts").document(uid)
+            val accountRef = firestore.collection("cloud_accounts").document(uid)
             val accSnap = accountRef.get().await()
             if (!accSnap.exists()) {
                 accountRef.set(
@@ -1334,7 +1380,12 @@ class CustomerPortalRepository(
     fun observeDeviceRevoked(userId: String, deviceId: String): Flow<Boolean> {
         if (userId.isBlank() || deviceId.isBlank()) return kotlinx.coroutines.flow.flowOf(false)
         return flow {
-            val docRef = db.collection("cloud_accounts").document(userId)
+            val firestore = currentDb()
+            if (firestore == null) {
+                emit(false)
+                return@flow
+            }
+            val docRef = firestore.collection("cloud_accounts").document(userId)
                 .collection("devices").document(deviceId)
             emitAll(
                 docRef.snapshots()
@@ -1353,7 +1404,12 @@ class CustomerPortalRepository(
     fun observeCloudPreferences(userId: String): Flow<CloudPreferences?> {
         if (userId.isBlank()) return kotlinx.coroutines.flow.flowOf(null)
         return flow {
-            val docRef = db.collection("cloud_accounts").document(userId)
+            val firestore = currentDb()
+            if (firestore == null) {
+                emit(null)
+                return@flow
+            }
+            val docRef = firestore.collection("cloud_accounts").document(userId)
                 .collection("preferences").document("default")
             emitAll(
                 docRef.snapshots()
@@ -1379,12 +1435,12 @@ class CustomerPortalRepository(
     }
 
     suspend fun saveCloudLanguagePreference(userId: String, languageCode: String): Result<Unit> {
-        val uid = auth.currentUser?.uid ?: return Result.failure(IllegalStateException("Not signed in."))
+        val uid = currentAuth()?.currentUser?.uid ?: return Result.failure(IllegalStateException("Not signed in."))
         if (uid != userId) return Result.failure(IllegalStateException("User mismatch."))
         val safeLang = if (languageCode.equals("BN", ignoreCase = true)) "BN" else "EN"
-        val docRef = db.collection("cloud_accounts").document(uid)
-            .collection("preferences").document("default")
         return try {
+            val docRef = requireDb().collection("cloud_accounts").document(uid)
+                .collection("preferences").document("default")
             val snap = docRef.get().await()
             docRef.set(
                 mapOf(
@@ -1400,7 +1456,7 @@ class CustomerPortalRepository(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.WRITE, docRef.path)
+            handleFirestoreError(e, OperationType.WRITE, "cloud_accounts/$uid/preferences/default")
             Result.failure(mapFriendlyError(e))
         }
     }

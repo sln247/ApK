@@ -94,9 +94,8 @@ import androidx.compose.ui.unit.dp
 import androidx.credentials.CredentialManager
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
-import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseUser
-import com.google.firebase.auth.auth
+import com.rocketisp.customer.FirebaseSafety
 import com.rocketisp.customer.R
 import com.rocketisp.customer.data.CustomerAuthHelper
 import com.rocketisp.customer.data.CustomerPortalRepository
@@ -125,7 +124,7 @@ import kotlinx.coroutines.launch
 @Composable
 fun CustomerPppoeLoginScreen(
     currentCloudUser: FirebaseUser?,
-    credentialManager: CredentialManager,
+    credentialManager: CredentialManager?,
     isAutoSigningIn: Boolean,
     onLoginSuccess: (subscriberId: String) -> Unit,
     hasAppUpdateAvailable: Boolean = false,
@@ -156,7 +155,7 @@ fun CustomerPppoeLoginScreen(
 
         val trimmedUser = uiState.username.trim()
         val trimmedPass = uiState.password.trim()
-        val alreadySignedInUser = Firebase.auth.currentUser
+        val alreadySignedInUser = FirebaseSafety.safeCurrentUser(context)
 
         scope.launch {
             val cloudUserResult = if (alreadySignedInUser != null) {

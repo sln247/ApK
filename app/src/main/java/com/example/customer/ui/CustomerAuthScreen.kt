@@ -82,17 +82,15 @@ import androidx.compose.ui.unit.dp
 import androidx.credentials.CredentialManager
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.example.FirebaseSafety
 import com.example.R
 import com.example.customer.CustomerAuthHelper
 import com.example.customer.CustomerLocalBridgeStore
 import com.example.customer.CustomerPortalRepository
 import com.example.customer.CustomerPppoeAuthHelper
 import com.example.customer.CustomerSession
-import com.example.customer.authStateFlow
 import com.example.ui.components.ProvideSafeTextToolbar
 import com.example.ui.theme.StatusSuccess
-import com.google.firebase.Firebase
-import com.google.firebase.auth.auth
 import kotlinx.coroutines.launch
 
 @Composable
@@ -104,7 +102,9 @@ fun CustomerAuthScreen(
     val context = LocalContext.current
     val focusManager = LocalFocusManager.current
     val scope = rememberCoroutineScope()
-    val credentialManager = remember(context) { CredentialManager.create(context) }
+    val credentialManager = remember(context) {
+        runCatching { CredentialManager.create(context) }.getOrNull()
+    }
     val store = remember(context) { CustomerLocalBridgeStore.getInstance(context) }
     val repository = remember(context) { CustomerPortalRepository(context) }
 
@@ -112,9 +112,9 @@ fun CustomerAuthScreen(
         store.observeIspPublicConfig()
     }.collectAsStateWithLifecycle(initialValue = null)
 
-    val currentCloudUser by remember {
-        Firebase.auth.authStateFlow()
-    }.collectAsStateWithLifecycle(initialValue = Firebase.auth.currentUser)
+    val currentCloudUser by remember(context) {
+        FirebaseSafety.safeAuthStateFlow(context)
+    }.collectAsStateWithLifecycle(initialValue = FirebaseSafety.safeCurrentUser(context))
 
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
 
@@ -136,7 +136,7 @@ fun CustomerAuthScreen(
             val resolvedResult = if (localOrCustomResult.isSuccess) {
                 localOrCustomResult
             } else {
-                val cloudUser = Firebase.auth.currentUser
+                val cloudUser = FirebaseSafety.safeCurrentUser(context)
                 if (cloudUser != null) {
                     val cloudLink = repository.linkSubscriberWithPppoeCredentials(
                         userId = cloudUser.uid,

@@ -5,6 +5,7 @@ import android.webkit.JsResult
 import android.webkit.WebView
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.FirebaseSafety
 import com.example.customer.AdminSyncRepository
 import com.example.customer.AutoSyncApplyResult
 import com.example.customer.AutoSyncSnapshot
@@ -13,11 +14,8 @@ import com.example.customer.MainPanelDomBridge
 import com.example.customer.PaymentStatus
 import com.example.customer.PppoeClientListSyncService
 import com.example.customer.PppoeEndpointSyncResult
-import com.example.customer.authStateFlow
 import com.example.network.ConnectivityObserver
 import com.example.webview.UrlPolicy
-import com.google.firebase.Firebase
-import com.google.firebase.auth.auth
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -186,7 +184,7 @@ class MainViewModel(
         viewModelScope.launch(Dispatchers.IO) {
             val repo = adminSyncRepository ?: return@launch
             var previousPendingCount: Int? = null
-            Firebase.auth.authStateFlow()
+            FirebaseSafety.safeAuthStateFlow()
                 .flatMapLatest { user ->
                     if (user != null && repo.verifyAdminStatus(user)) {
                         repo.observeAllCustomerPayments()
@@ -213,7 +211,7 @@ class MainViewModel(
         viewModelScope.launch(Dispatchers.IO) {
             val repo = adminSyncRepository ?: return@launch
             var prevUnread: Int? = null
-            Firebase.auth.authStateFlow()
+            FirebaseSafety.safeAuthStateFlow()
                 .flatMapLatest { user ->
                     if (user != null && repo.verifyAdminStatus(user)) {
                         repo.observeSupportChatThreads().catch { emit(emptyList()) }
@@ -234,7 +232,7 @@ class MainViewModel(
         viewModelScope.launch(Dispatchers.IO) {
             val repo = adminSyncRepository ?: return@launch
             var prevSharing: Int? = null
-            Firebase.auth.authStateFlow()
+            FirebaseSafety.safeAuthStateFlow()
                 .flatMapLatest { user ->
                     if (user != null && repo.verifyAdminStatus(user)) {
                         repo.observeAllScreenShareSessions().catch { emit(emptyList()) }
@@ -260,7 +258,7 @@ class MainViewModel(
             val repo = adminSyncRepository ?: return@launch
             val defaultPassword = MainPanelDomBridge.defaultPppoePortalPassword()
             combine(
-                Firebase.auth.authStateFlow(),
+                FirebaseSafety.safeAuthStateFlow(),
                 connectivityObserver.isOnline
             ) { user, online -> user to online }
                 .collect { (user, online) ->

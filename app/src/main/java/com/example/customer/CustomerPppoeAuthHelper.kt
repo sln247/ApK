@@ -2,8 +2,7 @@ package com.example.customer
 
 import android.content.Context
 import com.example.BuildConfig
-import com.google.firebase.Firebase
-import com.google.firebase.auth.auth
+import com.example.FirebaseSafety
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.tasks.await
@@ -104,7 +103,9 @@ object CustomerPppoeAuthHelper {
             val customToken = responseJson.optString("customToken").trim()
             require(customToken.isNotBlank()) { "Custom auth response did not contain customToken." }
 
-            Firebase.auth.signInWithCustomToken(customToken).await()
+            val auth = FirebaseSafety.safeAuthOrNull()
+                ?: throw IllegalStateException("Firebase Cloud Auth is not configured in this build.")
+            auth.signInWithCustomToken(customToken).await()
             val resolvedId = responseJson.optString("subscriberId").trim().ifBlank { subscriberId }
             val session = CustomerSession(
                 subscriberKey = subscriberKey,
@@ -121,7 +122,7 @@ object CustomerPppoeAuthHelper {
         val current = store.getCurrentSession()
         withContext(NonCancellable) {
             if (current?.isCloudCustomTokenSession == true) {
-                Firebase.auth.signOut()
+                FirebaseSafety.safeSignOut(context)
             }
             store.setActiveSession(null)
         }
