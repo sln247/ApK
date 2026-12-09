@@ -112,20 +112,18 @@ jobs:
 
       - name: Run Firestore security rules emulator tests
         run: |
+          set -euo pipefail
+          export NODE_PATH="${PWD}/cloud-backend/node_modules${NODE_PATH:+:${NODE_PATH}}"
+          node -e "const resolved = require.resolve('@firebase/rules-unit-testing'); console.log('Verified @firebase/rules-unit-testing:', resolved);"
           if ! command -v firebase >/dev/null 2>&1; then
             npm install -g firebase-tools
-          fi
-          RULES_DEPS_DIR="${RUNNER_TEMP}/rules-unit-testing"
-          if ! node -e "require.resolve('@firebase/rules-unit-testing')" >/dev/null 2>&1; then
-            mkdir -p "${RULES_DEPS_DIR}"
-            npm install --prefix "${RULES_DEPS_DIR}" --no-save --no-audit --no-fund @firebase/rules-unit-testing@^5.0.1
-            export NODE_PATH="${RULES_DEPS_DIR}/node_modules:${NODE_PATH:-}"
           fi
           firebase emulators:exec --only firestore --project demo-no-project \
             "FIRESTORE_EMULATOR_HOST=127.0.0.1:8085 GCP_PROJECT=demo-no-project node --test firestore.test.js"
 
       - name: Deploy Firebase Backend / Rules (asia-southeast1)
         if: |
+          success() &&
           github.event_name != 'pull_request' &&
           (github.event_name == 'push' || github.event.inputs.deploy == 'true')
         env:
