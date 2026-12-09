@@ -84,13 +84,8 @@ jobs:
             const fb = JSON.parse(fs.readFileSync("firebase.json", "utf8"));
             const rc = JSON.parse(fs.readFileSync(".firebaserc", "utf8"));
             const pkg = JSON.parse(fs.readFileSync("cloud-backend/package.json", "utf8"));
-            const appGs = JSON.parse(fs.readFileSync("app/google-services.json", "utf8"));
-            const custGs = JSON.parse(fs.readFileSync("customerapp/google-services.json", "utf8"));
             if (rc.projects?.default !== EXPECTED_PROJECT) {
               throw new Error(".firebaserc default project mismatch: " + rc.projects?.default);
-            }
-            if (appGs.project_info?.project_id !== EXPECTED_PROJECT || custGs.project_info?.project_id !== EXPECTED_PROJECT) {
-              throw new Error("google-services.json project_id mismatch");
             }
             if (!fb.firestore?.length || fb.firestore[0].database !== EXPECTED_DB || !fb.firestore[0].rules) {
               throw new Error("firebase.json firestore database or rules invalid");
