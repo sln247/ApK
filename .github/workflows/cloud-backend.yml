@@ -63,11 +63,11 @@ jobs:
           cache: "npm"
           cache-dependency-path: cloud-backend/package-lock.json
 
-      - name: Set up Java 17 for Firestore Emulator
+      - name: Set up Java 21 for Firestore Emulator
         uses: actions/setup-java@v4
         with:
           distribution: "temurin"
-          java-version: "17"
+          java-version: "21"
 
       - name: Install dependencies, typecheck & build cloud-backend
         run: |
@@ -108,6 +108,12 @@ jobs:
       - name: Run Firestore security rules emulator tests
         run: |
           set -euo pipefail
+          JAVA_VER_OUT="$(java -version 2>&1)"
+          printf '%s\n' "${JAVA_VER_OUT}"
+          if ! printf '%s\n' "${JAVA_VER_OUT}" | grep -Eq 'version "21(\.|")'; then
+            echo "ERROR: Expected Java 21 before starting Firebase Emulator, got: ${JAVA_VER_OUT}" >&2
+            exit 1
+          fi
           export NODE_PATH="${PWD}/cloud-backend/node_modules${NODE_PATH:+:${NODE_PATH}}"
           node -e "const resolved = require.resolve('@firebase/rules-unit-testing'); console.log('Verified @firebase/rules-unit-testing:', resolved);"
           if ! command -v firebase >/dev/null 2>&1; then
