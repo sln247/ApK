@@ -291,8 +291,23 @@ export class CloudSyncEngine {
       if (isOnline) onlineCount += 1;
 
       const existingSubSnap = await panelSubsCol.doc(row.subscriberKey).get();
-      const existingMonTs = (existingSubSnap.get("monitoringUpdatedAtMs") as number) || 0;
+      const globalSubRef = this.db.collection("subscribers").doc(row.subscriberKey);
+      const globalSubSnap = await globalSubRef.get();
+      const existingMonTs = Math.max(
+        Number(existingSubSnap.get("monitoringUpdatedAtMs") || 0),
+        Number(globalSubSnap.get("monitoringUpdatedAtMs") || 0)
+      );
       const incomingMonTs = mon?.observedAtMs || snapshot.fetchedAtMs;
+
+      const existingClaimToken = String(
+        existingSubSnap.get("claimToken") || globalSubSnap.get("claimToken") || ""
+      ).trim();
+      const resolvedClaimToken = /^[a-f0-9]{64}$/.test(existingClaimToken)
+        ? existingClaimToken
+        : sha256Hex(`${row.subscriberKey}:${process.env.DEFAULT_PPPOE_PORTAL_PASSWORD || "1133"}`);
+      const resolvedLinkedUserId = String(
+        globalSubSnap.get("linkedUserId") || existingSubSnap.get("linkedUserId") || ""
+      );
 
       const payload: Record<string, unknown> = {
         subscriberKey: row.subscriberKey,
@@ -304,8 +319,8 @@ export class CloudSyncEngine {
         dueAmountBdt: row.dueAmountBdt,
         billingCycle: row.billingCycle,
         connectionStatus: row.connectionStatus,
-        claimToken: sha256Hex(`${row.subscriberKey}:${process.env.DEFAULT_PPPOE_PORTAL_PASSWORD || "1133"}`),
-        linkedUserId: (existingSubSnap.get("linkedUserId") as string) || "",
+        claimToken: resolvedClaimToken,
+        linkedUserId: resolvedLinkedUserId,
         syncedByAdminUid: userId,
         rawPanelStatus: row.rawPanelStatus,
         zoneArea: row.zoneArea,
@@ -341,12 +356,34 @@ export class CloudSyncEngine {
       batch.set(panelSubsCol.doc(row.subscriberKey), payload, { merge: true });
       ops += 1;
 
-      // Mirror active panel subscribers to top-level /subscribers for Rocket Care live telemetry
-      const globalSubRef = this.db.collection("subscribers").doc(row.subscriberKey);
-      batch.set(globalSubRef, payload, { merge: true });
+      // Mirror active panel subscribers and claim index for Rocket Care live telemetry & login
+      const globalPayload: Record<string, unknown> = {
+        ...payload,
+      };
+      if (!globalSubSnap.exists) {
+        globalPayload.createdAt = FieldValue.serverTimestamp();
+      } else {
+        delete globalPayload.createdAt;
+      }
+      batch.set(globalSubRef, globalPayload, { merge: true });
       ops += 1;
 
-      if (ops >= 400) {
+      const claimRef = this.db.collection("subscriber_claims").doc(resolvedClaimToken);
+      const claimSnap = await claimRef.get();
+      const claimPayload: Record<string, unknown> = {
+        subscriberKey: row.subscriberKey,
+        subscriberId: row.subscriberId,
+        linkedUserId: resolvedLinkedUserId,
+        syncedByAdminUid: userId,
+        updatedAt: FieldValue.serverTimestamp(),
+      };
+      if (!claimSnap.exists) {
+        claimPayload.createdAt = FieldValue.serverTimestamp();
+      }
+      batch.set(claimRef, claimPayload, { merge: true });
+      ops += 1;
+
+      if (ops >= 390) {
         await flushBatch();
       }
     }
@@ -496,13 +533,24 @@ export class CloudSyncEngine {
 
     const nowMs = Date.now();
     if (parsed.preferences && typeof parsed.preferences === "object") {
+      const prefs = parsed.preferences;
+      const safeLanguage =
+        String(prefs.language || "EN").toUpperCase() === "BN" ? "BN" : "EN";
       await accountRef
         .collection("preferences")
         .doc("default")
         .set(
           {
-            ...parsed.preferences,
-            updatedAtMs: nowMs,
+            userId: params.userId,
+            language: safeLanguage,
+            autoBackupEnabled:
+              typeof prefs.autoBackupEnabled === "boolean" ? prefs.autoBackupEnabled : true,
+            monitoringNotificationsEnabled:
+              typeof prefs.monitoringNotificationsEnabled === "boolean"
+                ? prefs.monitoringNotificationsEnabled
+                : true,
+            noticeAlertsEnabled:
+              typeof prefs.noticeAlertsEnabled === "boolean" ? prefs.noticeAlertsEnabled : true,
             updatedAt: FieldValue.serverTimestamp(),
           },
           { merge: true }

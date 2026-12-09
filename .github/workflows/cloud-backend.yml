@@ -9,14 +9,36 @@ on:
       - "cloud-backend/**"
       - "firestore.rules"
       - "firestore.test.js"
+      - "firebase.json"
+      - ".firebaserc"
+      - ".github/workflows/cloud-backend.yml"
+  pull_request:
+    branches:
+      - main
+      - master
+    paths:
+      - "cloud-backend/**"
+      - "firestore.rules"
+      - "firestore.test.js"
+      - "firebase.json"
+      - ".firebaserc"
       - ".github/workflows/cloud-backend.yml"
   workflow_dispatch:
     inputs:
       deploy:
-        description: "Deploy Firebase Functions & Firestore Rules (requires FIREBASE_SERVICE_ACCOUNT)"
+        description: "Deploy after tests pass (requires FIREBASE_SERVICE_ACCOUNT secret)"
         type: boolean
         required: false
         default: true
+      deploy_target:
+        description: "Firebase deploy target"
+        type: choice
+        required: false
+        default: "all"
+        options:
+          - "all"
+          - "functions"
+          - "firestore:rules"
 
 concurrency:
   group: cloud-backend-${{ github.ref }}
@@ -41,12 +63,51 @@ jobs:
           cache: "npm"
           cache-dependency-path: cloud-backend/package-lock.json
 
-      - name: Install cloud-backend dependencies & build TypeScript
+      - name: Set up Java 17 for Firestore Emulator
+        uses: actions/setup-java@v4
+        with:
+          distribution: "temurin"
+          java-version: "17"
+
+      - name: Install dependencies, typecheck & build cloud-backend
         run: |
           npm --prefix cloud-backend ci
+          npm --prefix cloud-backend run typecheck
           npm --prefix cloud-backend run build
 
-      - name: Run cloud-backend API & update server unit tests
+      - name: Validate Firebase & Cloud Backend configuration
+        run: |
+          node -e '
+            const fs = require("node:fs");
+            const EXPECTED_PROJECT = "gen-lang-client-0311178457";
+            const EXPECTED_DB = "ai-studio-android-rocketis-72e6d9ff-5bf5-48e3-964a-c148e6508971";
+            const fb = JSON.parse(fs.readFileSync("firebase.json", "utf8"));
+            const rc = JSON.parse(fs.readFileSync(".firebaserc", "utf8"));
+            const pkg = JSON.parse(fs.readFileSync("cloud-backend/package.json", "utf8"));
+            const appGs = JSON.parse(fs.readFileSync("app/google-services.json", "utf8"));
+            const custGs = JSON.parse(fs.readFileSync("customerapp/google-services.json", "utf8"));
+            if (rc.projects?.default !== EXPECTED_PROJECT) {
+              throw new Error(".firebaserc default project mismatch: " + rc.projects?.default);
+            }
+            if (appGs.project_info?.project_id !== EXPECTED_PROJECT || custGs.project_info?.project_id !== EXPECTED_PROJECT) {
+              throw new Error("google-services.json project_id mismatch");
+            }
+            if (!fb.firestore?.length || fb.firestore[0].database !== EXPECTED_DB || !fb.firestore[0].rules) {
+              throw new Error("firebase.json firestore database or rules invalid");
+            }
+            if (!fb.functions?.length || fb.functions[0].source !== "cloud-backend" || fb.functions[0].runtime !== "nodejs20") {
+              throw new Error("firebase.json functions configuration invalid");
+            }
+            if (!fs.existsSync(fb.firestore[0].rules)) {
+              throw new Error("Missing rules file: " + fb.firestore[0].rules);
+            }
+            if (!fs.existsSync("cloud-backend/" + pkg.main)) {
+              throw new Error("Missing built entrypoint: cloud-backend/" + pkg.main);
+            }
+            console.log("Verified Firebase config -> project=" + rc.projects.default + ", db=" + fb.firestore[0].database + ", runtime=" + fb.functions[0].runtime);
+          '
+
+      - name: Run cloud-backend unit & security tests
         run: npm --prefix cloud-backend test
 
       - name: Run Firestore security rules emulator tests
@@ -54,19 +115,110 @@ jobs:
           if ! command -v firebase >/dev/null 2>&1; then
             npm install -g firebase-tools
           fi
-          firebase emulators:exec --only firestore "node --test firestore.test.js"
+          RULES_DEPS_DIR="${RUNNER_TEMP}/rules-unit-testing"
+          if ! node -e "require.resolve('@firebase/rules-unit-testing')" >/dev/null 2>&1; then
+            mkdir -p "${RULES_DEPS_DIR}"
+            npm install --prefix "${RULES_DEPS_DIR}" --no-save --no-audit --no-fund @firebase/rules-unit-testing@^5.0.1
+            export NODE_PATH="${RULES_DEPS_DIR}/node_modules:${NODE_PATH:-}"
+          fi
+          firebase emulators:exec --only firestore --project demo-no-project \
+            "FIRESTORE_EMULATOR_HOST=127.0.0.1:8085 GCP_PROJECT=demo-no-project node --test firestore.test.js"
 
-      - name: Deploy Firebase Functions & Firestore Rules (asia-southeast1)
-        if: github.event_name == 'push' || github.event.inputs.deploy == 'true'
+      - name: Deploy Firebase Backend / Rules (asia-southeast1)
+        if: |
+          github.event_name != 'pull_request' &&
+          (github.event_name == 'push' || github.event.inputs.deploy == 'true')
         env:
           FIREBASE_SA: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+          FIREBASE_PROJECT_ID_SECRET: ${{ secrets.FIREBASE_PROJECT_ID }}
+          CI_PUBLISH_TOKEN_SECRET: ${{ secrets.CLOUD_CONNECT_CI_TOKEN }}
+          DEPLOY_TARGET_INPUT: ${{ github.event.inputs.deploy_target || 'all' }}
         run: |
-          if [ -z "$FIREBASE_SA" ]; then
-            echo "::notice::Skipping Firebase Functions deploy because FIREBASE_SERVICE_ACCOUNT secret is not configured."
+          set -euo pipefail
+          if [ -z "${FIREBASE_SA}" ]; then
+            echo "::notice::Skipping Firebase deploy because FIREBASE_SERVICE_ACCOUNT secret is not configured."
             exit 0
           fi
+
+          EXPECTED_PROJECT="$(node -e 'console.log(require("./.firebaserc").projects.default)')"
+          TARGET_PROJECT_ID="${FIREBASE_PROJECT_ID_SECRET:-${EXPECTED_PROJECT}}"
+          if [ "${TARGET_PROJECT_ID}" != "${EXPECTED_PROJECT}" ]; then
+            echo "ERROR: FIREBASE_PROJECT_ID ('${TARGET_PROJECT_ID}') does not match verified repository project ('${EXPECTED_PROJECT}'). Refusing deploy." >&2
+            exit 1
+          fi
+
           SA_FILE="${RUNNER_TEMP}/firebase-sa.json"
-          printf '%s' "$FIREBASE_SA" > "$SA_FILE"
-          export GOOGLE_APPLICATION_CREDENTIALS="$SA_FILE"
-          firebase deploy --only functions,firestore:rules --non-interactive --force
-          rm -f "$SA_FILE"
+          ENV_DEPLOY_FILE="cloud-backend/.env.${TARGET_PROJECT_ID}"
+          cleanup() {
+            rm -f "${SA_FILE}" "${ENV_DEPLOY_FILE}"
+          }
+          trap cleanup EXIT
+          umask 077
+          printf '%s' "${FIREBASE_SA}" > "${SA_FILE}"
+
+          SA_PATH="${SA_FILE}" node -e '
+            const fs = require("node:fs");
+            const sa = JSON.parse(fs.readFileSync(process.env.SA_PATH, "utf8"));
+            if (!sa.client_email || !sa.private_key || !sa.project_id) {
+              throw new Error("Invalid FIREBASE_SERVICE_ACCOUNT JSON structure.");
+            }
+          '
+
+          export GOOGLE_APPLICATION_CREDENTIALS="${SA_FILE}"
+
+          case "${DEPLOY_TARGET_INPUT}" in
+            functions)
+              ONLY_TARGET="functions"
+              ;;
+            firestore:rules)
+              ONLY_TARGET="firestore:rules"
+              ;;
+            *)
+              ONLY_TARGET="functions,firestore:rules"
+              ;;
+          esac
+
+          if [[ "${ONLY_TARGET}" == *"functions"* ]]; then
+            set +e
+            DESCRIBE_OUT="$(firebase functions:secrets:describe CLOUD_CONNECT_MASTER_KEY --project "${TARGET_PROJECT_ID}" 2>&1)"
+            DESCRIBE_CODE=$?
+            set -e
+            if [ "${DESCRIBE_CODE}" -ne 0 ]; then
+              if printf '%s' "${DESCRIBE_OUT}" | grep -qiE "not found|404|does not exist"; then
+                GENERATED_KEY="$(node -e "console.log(require('node:crypto').randomBytes(32).toString('hex'))")"
+                printf '%s' "${GENERATED_KEY}" | firebase functions:secrets:set CLOUD_CONNECT_MASTER_KEY --project "${TARGET_PROJECT_ID}" --data-file=- >/dev/null
+                unset GENERATED_KEY
+                echo "Provisioned 256-bit CLOUD_CONNECT_MASTER_KEY secret in Firebase Secret Manager."
+              else
+                echo "ERROR: Failed to verify Secret Manager secret CLOUD_CONNECT_MASTER_KEY (check APIs/IAM/Blaze plan): ${DESCRIBE_OUT}" >&2
+                exit 1
+              fi
+            else
+              echo "CLOUD_CONNECT_MASTER_KEY secret verified in Secret Manager (preserved existing key)."
+            fi
+
+            if [ -n "${CI_PUBLISH_TOKEN_SECRET}" ]; then
+              printf 'CLOUD_CONNECT_CI_TOKEN=%s\n' "${CI_PUBLISH_TOKEN_SECRET}" > "${ENV_DEPLOY_FILE}"
+            fi
+          fi
+
+          firebase deploy \
+            --project "${TARGET_PROJECT_ID}" \
+            --config firebase.json \
+            --only "${ONLY_TARGET}" \
+            --non-interactive \
+            --force
+
+          if [[ "${ONLY_TARGET}" == *"functions"* ]]; then
+            HEALTH_URL="https://asia-southeast1-${TARGET_PROJECT_ID}.cloudfunctions.net/cloudConnectApi/health"
+            HEALTH_JSON="$(curl -fsS --max-time 20 "${HEALTH_URL}")"
+            if ! printf '%s' "${HEALTH_JSON}" | grep -q '"ok":true'; then
+              echo "ERROR: Health check failed at ${HEALTH_URL}" >&2
+              exit 1
+            fi
+            echo "Cloud Functions /health verified: ok=true"
+          fi
+
+      - name: Cleanup temporary credentials
+        if: always()
+        run: rm -f "${RUNNER_TEMP}/firebase-sa.json" cloud-backend/.env.*

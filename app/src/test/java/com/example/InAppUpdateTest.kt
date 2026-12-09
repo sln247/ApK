@@ -3,16 +3,22 @@ package com.example
 import android.content.Context
 import android.provider.Settings
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTextClearance
+import androidx.compose.ui.test.performTextInput
 import androidx.test.core.app.ApplicationProvider
 import com.example.ui.theme.RocketIspTheme
 import com.example.updater.AppReleaseInfo
 import com.example.updater.AppUpdateConstants
 import com.example.updater.InAppUpdateDialog
 import com.example.updater.InAppUpdateManager
+import com.example.updater.VersionCheckScreenContent
+import com.example.updater.VersionCheckSummary
+import com.example.updater.VersionCheckUiState
 import com.google.firebase.firestore.FirebaseFirestore
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -337,5 +343,101 @@ class InAppUpdateTest {
             .performScrollTo()
             .performClick()
         assertEquals("v_000004", rollbackCalledTarget)
+    }
+
+    @Test
+    fun versionCheckScreen_displaysLatestGitHubTagAndPromptsUpdateDownload() {
+        val candidate = AppReleaseInfo(
+            appId = AppUpdateConstants.APP_ID_MANAGER,
+            appName = "Rocket ISP Manager",
+            packageName = "com.rocketisp.manager",
+            versionCode = 16,
+            versionName = "1.6.0",
+            releaseTag = "manager-v1.6.0",
+            releaseNotes = "Live diagnostics and faster PPPoE sync",
+            apkDownloadUrl = "https://github.com/myorg/rocket-isp/releases/download/manager-v1.6.0/RocketISP-Manager.apk",
+            apkSizeBytes = 19_500_000L,
+            isMandatory = false
+        )
+        var promptedRelease: AppReleaseInfo? = null
+        composeRule.setContent {
+            RocketIspTheme {
+                VersionCheckScreenContent(
+                    appTitle = "Rocket ISP Manager",
+                    packageName = "com.rocketisp.manager",
+                    currentVersionCode = 5,
+                    currentVersionName = "1.2.0",
+                    configuredRepo = "myorg/rocket-isp",
+                    uiState = VersionCheckUiState.Loaded(
+                        VersionCheckSummary(
+                            configuredRepo = "myorg/rocket-isp",
+                            latestReleaseTag = "manager-v1.6.0",
+                            releaseTitle = "Rocket ISP Manager v1.6.0",
+                            publishedAt = "2026-12-07T00:00:00Z",
+                            candidateRelease = candidate,
+                            isUpdateAvailable = true
+                        )
+                    ),
+                    onSaveRepoAndCheck = {},
+                    onRefreshCheck = {},
+                    onPromptDownload = { promptedRelease = it },
+                    onClose = {}
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("version_check_screen").assertIsDisplayed()
+        composeRule.onNodeWithTag("version_check_configured_repo")
+            .assertTextContains("github.com/myorg/rocket-isp", substring = true)
+        composeRule.onNodeWithTag("version_check_update_available_card")
+            .performScrollTo()
+            .assertIsDisplayed()
+        composeRule.onNodeWithTag("version_check_latest_tag")
+            .assertTextContains("manager-v1.6.0", substring = true)
+        composeRule.onNodeWithTag("version_check_download_button")
+            .performScrollTo()
+            .performClick()
+        assertEquals(candidate, promptedRelease)
+    }
+
+    @Test
+    fun versionCheckScreen_supportsUpToDateAndRepoEditSave() {
+        var savedRepo = ""
+        composeRule.setContent {
+            RocketIspTheme {
+                VersionCheckScreenContent(
+                    appTitle = "Rocket ISP Manager",
+                    packageName = "com.rocketisp.manager",
+                    currentVersionCode = 16,
+                    currentVersionName = "1.6.0",
+                    configuredRepo = "myorg/rocket-isp",
+                    uiState = VersionCheckUiState.Loaded(
+                        VersionCheckSummary(
+                            configuredRepo = "myorg/rocket-isp",
+                            latestReleaseTag = "manager-v1.6.0",
+                            releaseTitle = "Rocket ISP Manager v1.6.0",
+                            publishedAt = "2026-12-07T00:00:00Z",
+                            candidateRelease = null,
+                            isUpdateAvailable = false
+                        )
+                    ),
+                    onSaveRepoAndCheck = { savedRepo = it },
+                    onRefreshCheck = {},
+                    onPromptDownload = {},
+                    onClose = {}
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("version_check_uptodate_card")
+            .performScrollTo()
+            .assertIsDisplayed()
+        composeRule.onNodeWithTag("version_check_edit_repo_button").performClick()
+        composeRule.onNodeWithTag("version_check_repo_input").performTextClearance()
+        composeRule.onNodeWithTag("version_check_repo_input").performTextInput("rocketisp/apps")
+        composeRule.onNodeWithTag("version_check_save_repo_button")
+            .performScrollTo()
+            .performClick()
+        assertEquals("rocketisp/apps", savedRepo)
     }
 }

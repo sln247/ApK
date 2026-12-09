@@ -110,7 +110,7 @@ import com.example.updater.AppUpdateConstants
 import com.example.updater.GitHubReleaseUpdater
 import com.example.updater.InAppUpdateDialog
 import com.example.updater.InAppUpdateManager
-import kotlinx.coroutines.async
+import com.example.updater.VersionCheckDialog
 import com.example.webview.DownloadHelper
 import com.example.webview.HeadlessPanelExtractor
 import com.example.webview.RocketWebViewContainer
@@ -332,9 +332,10 @@ private fun RocketIspApp(
         )
     }
 
-    LaunchedEffect(BuildConfig.CLOUD_CONNECT_BASE_URL) {
+    LaunchedEffect(appContext) {
+        val backendUrl = CloudConnectRepository.resolveConfiguredBackendUrl(appContext)
         InAppUpdateManager.fetchFromCentralUpdateServer(
-            baseUrl = BuildConfig.CLOUD_CONNECT_BASE_URL,
+            baseUrl = backendUrl,
             appId = AppUpdateConstants.APP_ID_MANAGER
         ).onSuccess { fetched ->
             centralManagerRelease = fetched
@@ -364,10 +365,11 @@ private fun RocketIspApp(
     )
     var activePortal by rememberSaveable { mutableStateOf(PortalTab.CLOUD_PANEL) }
     var showAdminSyncDialog by remember { mutableStateOf(false) }
+    var showVersionCheckScreen by remember { mutableStateOf(false) }
     var adminSyncInitialTab by remember { mutableStateOf(AdminSyncTab.SYNC) }
     var isWebViewReadyToMount by remember { mutableStateOf(false) }
 
-    LaunchedEffect(activePortal, showAdminSyncDialog) {
+    LaunchedEffect(activePortal, showAdminSyncDialog, showVersionCheckScreen) {
         focusManager.clearFocus(force = true)
     }
 
@@ -457,6 +459,7 @@ private fun RocketIspApp(
 
     BackHandler {
         when {
+            showVersionCheckScreen -> showVersionCheckScreen = false
             showAdminSyncDialog -> showAdminSyncDialog = false
             uiState.popupWebView != null -> viewModel.closePopupWebView()
             uiState.jsDialog != null -> viewModel.dismissJsDialog(confirmed = false)
@@ -807,84 +810,7 @@ private fun RocketIspApp(
                         hasAppUpdateAvailable = (effectiveManagerRelease?.versionCode ?: 0) > BuildConfig.VERSION_CODE &&
                             !effectiveManagerRelease?.releaseStatus.equals("DISABLED", ignoreCase = true),
                         onCheckAppUpdate = {
-                            val current = Firebase.auth.currentUser
-                            val repoNow = GitHubReleaseUpdater.resolveEffectiveGitHubRepo(
-                                context = appContext,
-                                builtInRepo = BuildConfig.GITHUB_RELEASES_REPO,
-                                centralManagerRelease,
-                                latestManagerRelease,
-                                manuallyFetchedRelease
-                            )
-                            if (current == null && repoNow.isNullOrBlank() && BuildConfig.CLOUD_CONNECT_BASE_URL.isBlank()) {
-                                adminSyncInitialTab = AdminSyncTab.UPDATES
-                                showAdminSyncDialog = true
-                            } else {
-                                scope.launch {
-                                    val centralDeferred = async {
-                                        InAppUpdateManager.fetchFromCentralUpdateServer(
-                                            baseUrl = BuildConfig.CLOUD_CONNECT_BASE_URL,
-                                            appId = AppUpdateConstants.APP_ID_MANAGER
-                                        )
-                                    }
-                                    val fsDeferred = if (current != null) {
-                                        async {
-                                            InAppUpdateManager.fetchLatestReleaseOnce(
-                                                db = firestore,
-                                                appId = AppUpdateConstants.APP_ID_MANAGER
-                                            )
-                                        }
-                                    } else null
-                                    val centralResult = centralDeferred.await()
-                                    val centralFetched = centralResult.getOrNull()
-                                    if (centralFetched != null) {
-                                        centralManagerRelease = centralFetched
-                                    }
-                                    val fsResult = fsDeferred?.await()
-                                    val fsFetched = fsResult?.getOrNull()
-                                    val refreshedRepo = GitHubReleaseUpdater.resolveEffectiveGitHubRepo(
-                                        context = appContext,
-                                        builtInRepo = BuildConfig.GITHUB_RELEASES_REPO,
-                                        centralFetched,
-                                        fsFetched,
-                                        latestManagerRelease,
-                                        manuallyFetchedRelease
-                                    )
-                                    val ghResult = if (!refreshedRepo.isNullOrBlank()) {
-                                        GitHubReleaseUpdater.fetchLatestReleaseForApp(
-                                            repo = refreshedRepo,
-                                            appId = AppUpdateConstants.APP_ID_MANAGER,
-                                            currentVersionCode = BuildConfig.VERSION_CODE,
-                                            currentVersionName = BuildConfig.VERSION_NAME
-                                        )
-                                    } else null
-                                    val ghFetched = ghResult?.getOrNull()
-                                    if (ghFetched != null) {
-                                        githubManagerRelease = ghFetched
-                                    }
-                                    val resolved = GitHubReleaseUpdater.pickBestRelease(
-                                        centralFetched ?: centralManagerRelease,
-                                        GitHubReleaseUpdater.pickBestRelease(
-                                            ghFetched ?: githubManagerRelease,
-                                            fsFetched ?: latestManagerRelease
-                                        )
-                                    )
-                                    if (resolved != null && resolved.versionCode > BuildConfig.VERSION_CODE &&
-                                        !resolved.releaseStatus.equals("DISABLED", ignoreCase = true)
-                                    ) {
-                                        manuallyFetchedRelease = resolved
-                                        forceShowUpdateDialog = true
-                                    } else {
-                                        val ghErr = ghResult?.exceptionOrNull()?.message
-                                        val fsErr = fsResult?.exceptionOrNull()?.message
-                                        val message = when {
-                                            !ghErr.isNullOrBlank() && fsFetched == null && centralFetched == null && latestManagerRelease == null -> ghErr
-                                            !fsErr.isNullOrBlank() && ghResult == null && centralFetched == null -> fsErr
-                                            else -> appContext.getString(R.string.updater_up_to_date, BuildConfig.VERSION_NAME)
-                                        }
-                                        viewModel.emitSnackbar(message)
-                                    }
-                                }
-                            }
+                            showVersionCheckScreen = true
                         },
                         onShowMessage = { msg -> viewModel.emitSnackbar(msg) },
                         onSyncLatestFromPanel = {
@@ -1050,6 +976,22 @@ private fun RocketIspApp(
                     onExitApp()
                 },
                 onDismiss = viewModel::dismissExitConfirmation
+            )
+        }
+
+        if (showVersionCheckScreen) {
+            VersionCheckDialog(
+                firestore = firestore,
+                builtInRepo = BuildConfig.GITHUB_RELEASES_REPO,
+                currentVersionCode = BuildConfig.VERSION_CODE,
+                currentVersionName = BuildConfig.VERSION_NAME,
+                initialKnownRelease = effectiveManagerRelease,
+                onPromptDownload = { rel ->
+                    showVersionCheckScreen = false
+                    manuallyFetchedRelease = rel
+                    forceShowUpdateDialog = true
+                },
+                onDismiss = { showVersionCheckScreen = false }
             )
         }
 

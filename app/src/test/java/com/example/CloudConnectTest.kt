@@ -1,11 +1,15 @@
 package com.example
 
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
 import androidx.test.core.app.ApplicationProvider
@@ -20,6 +24,7 @@ import com.example.cloudconnect.IspPanelConfig
 import com.example.ui.theme.RocketIspTheme
 import com.google.firebase.FirebaseApp
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -163,5 +168,110 @@ class CloudConnectTest {
         composeRule.onNodeWithTag("cloud_connect_delete_confirm_button").assertIsEnabled()
         composeRule.onNodeWithTag("cloud_connect_delete_confirm_button").performClick()
         assertTrue(deleteInvoked)
+    }
+
+    @Test
+    fun validateBackendBaseUrl_enforcesHttpsAndBlocksLocalhostOrPrivateIps() {
+        assertTrue(CloudConnectRepository.validateBackendBaseUrl("").isFailure)
+        assertTrue(CloudConnectRepository.validateBackendBaseUrl("http://example.com/api").isFailure)
+        assertTrue(CloudConnectRepository.validateBackendBaseUrl("https://localhost:8080/api").isFailure)
+        assertTrue(CloudConnectRepository.validateBackendBaseUrl("https://127.0.0.1/api").isFailure)
+        assertTrue(CloudConnectRepository.validateBackendBaseUrl("https://192.168.1.50/api").isFailure)
+        assertTrue(CloudConnectRepository.validateBackendBaseUrl("https://169.254.169.254/latest").isFailure)
+        assertTrue(CloudConnectRepository.validateBackendBaseUrl("https://user:pass@example.com/api").isFailure)
+
+        val valid = CloudConnectRepository.validateBackendBaseUrl(
+            "https://asia-southeast1-gen-lang-client-0311178457.cloudfunctions.net/cloudConnectApi/health/"
+        )
+        assertTrue(valid.isSuccess)
+        assertEquals(
+            CloudConnectRepository.DEFAULT_FIREBASE_FUNCTIONS_URL,
+            valid.getOrNull()
+        )
+    }
+
+    @Test
+    fun parseHealthResponse_validatesServiceAndVaultFlag() {
+        val okJson = """
+            {
+              "ok": true,
+              "service": "rocket-cloud-connect",
+              "region": "asia-southeast1",
+              "databaseId": "ai-studio-android-rocketis-72e6d9ff-5bf5-48e3-964a-c148e6508971",
+              "vaultConfigured": true,
+              "timestampMs": 1760000000000
+            }
+        """.trimIndent()
+        val parsed = CloudConnectRepository.parseHealthResponse(
+            CloudConnectRepository.DEFAULT_FIREBASE_FUNCTIONS_URL,
+            okJson
+        )
+        assertTrue(parsed.isSuccess)
+        val report = parsed.getOrThrow()
+        assertTrue(report.ok)
+        assertTrue(report.vaultConfigured)
+        assertEquals("asia-southeast1", report.region)
+
+        val wrongService = CloudConnectRepository.parseHealthResponse(
+            CloudConnectRepository.DEFAULT_FIREBASE_FUNCTIONS_URL,
+            """{"ok": true, "service": "other-app"}"""
+        )
+        assertTrue(wrongService.isFailure)
+
+        val notOk = CloudConnectRepository.parseHealthResponse(
+            CloudConnectRepository.DEFAULT_FIREBASE_FUNCTIONS_URL,
+            """{"ok": false, "service": "rocket-cloud-connect"}"""
+        )
+        assertTrue(notOk.isFailure)
+    }
+
+    @Test
+    fun unconfiguredRepository_neverFakesBackendConfigured() {
+        val ctx = ApplicationProvider.getApplicationContext<android.content.Context>()
+        val repo = CloudConnectRepository(ctx)
+        repo.clearCustomBackendUrl()
+        if (BuildConfig.CLOUD_CONNECT_BASE_URL.isBlank()) {
+            assertFalse(repo.isBackendConfigured())
+        }
+    }
+
+    @Test
+    fun cloudConnectTab_showsDisconnectedAndBackendActivationCardWhenUnconfigured() {
+        var verifiedUrl = ""
+        composeRule.setContent {
+            RocketIspTheme {
+                CloudConnectTab(
+                    account = null,
+                    panels = emptyList(),
+                    devices = emptyList(),
+                    backups = emptyList(),
+                    syncLogs = emptyList(),
+                    currentDeviceId = "dev_1",
+                    isBackendConfigured = false,
+                    isBusy = false,
+                    onTestPanel = { _, _, _, _ -> },
+                    onConnectOrReplacePanel = { _, _, _, _, _, _ -> },
+                    onSwitchPanel = {},
+                    onDisconnectPanel = {},
+                    onTriggerServerSync = {},
+                    onCreateBackup = {},
+                    onRestoreBackup = { _, _ -> },
+                    onRevokeDevice = {},
+                    onDeleteCloudData = {},
+                    backendBaseUrl = "",
+                    onVerifyAndSaveBackendUrl = { verifiedUrl = it }
+                )
+            }
+        }
+
+        composeRule.onNodeWithText("DISCONNECTED").assertIsDisplayed()
+        composeRule.onNodeWithTag("cloud_connect_backend_card").assertIsDisplayed()
+        composeRule.onNodeWithTag("cloud_connect_prefill_url_chip")
+            .performScrollTo()
+            .performClick()
+        composeRule.onNodeWithTag("cloud_connect_verify_backend_button")
+            .performScrollTo()
+            .performClick()
+        assertEquals(CloudConnectRepository.DEFAULT_FIREBASE_FUNCTIONS_URL, verifiedUrl)
     }
 }

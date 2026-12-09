@@ -4,7 +4,7 @@ import { Auth } from "firebase-admin/auth";
 import { FieldValue, Firestore } from "firebase-admin/firestore";
 import { Messaging } from "firebase-admin/messaging";
 import { CloudSyncEngine } from "../sync/syncEngine";
-import { assertSafePanelUrl } from "../crypto/vault";
+import { assertSafePanelUrl, isMasterKeyConfigured } from "../crypto/vault";
 import { IspPanelClient } from "../panel/ispPanelClient";
 import { isSupportedAppId, UpdateManager } from "../updates/updateManager";
 
@@ -107,8 +107,41 @@ export function createCloudConnectApp(deps: {
     return adminDoc.exists;
   };
 
+  const configuredDatabaseId =
+    process.env.FIRESTORE_DATABASE_ID ||
+    "ai-studio-android-rocketis-72e6d9ff-5bf5-48e3-964a-c148e6508971";
+
   app.get("/health", (_req, res) => {
-    res.json({ ok: true, service: "rocket-cloud-connect", timestampMs: Date.now() });
+    res.json({
+      ok: true,
+      service: "rocket-cloud-connect",
+      region: "asia-southeast1",
+      databaseId: configuredDatabaseId,
+      vaultConfigured: isMasterKeyConfigured(),
+      timestampMs: Date.now(),
+    });
+  });
+
+  app.get("/v1/cloud/status", requireAuth, async (req: AuthenticatedRequest, res: Response) => {
+    const user = req.authUser!;
+    const admin = await isVerifiedAdmin(user);
+    const snap = await deps.db.collection("cloud_accounts").doc(user.uid).get();
+    res.json({
+      ok: true,
+      userId: user.uid,
+      email: user.email,
+      emailVerified: user.emailVerified,
+      role: admin ? "ADMIN" : "CUSTOMER",
+      adminAuthorized: admin,
+      activePanelId: snap.exists ? String(snap.get("activePanelId") || "") : "",
+      syncStatus: snap.exists ? String(snap.get("syncStatus") || "DISCONNECTED") : "DISCONNECTED",
+      lastSyncAtMs: snap.exists ? Number(snap.get("lastSyncAtMs") || 0) : 0,
+      lastBackupAtMs: snap.exists ? Number(snap.get("lastBackupAtMs") || 0) : 0,
+      vaultConfigured: isMasterKeyConfigured(),
+      region: "asia-southeast1",
+      databaseId: configuredDatabaseId,
+      timestampMs: Date.now(),
+    });
   });
 
   app.post("/v1/cloud/account/bootstrap", requireAuth, async (req: AuthenticatedRequest, res: Response) => {
@@ -255,7 +288,13 @@ export function createCloudConnectApp(deps: {
       return;
     }
     const accountRef = deps.db.collection("cloud_accounts").doc(user.uid);
-    await accountRef.collection("panels").doc(panelId).update({
+    const panelRef = accountRef.collection("panels").doc(panelId);
+    const panelSnap = await panelRef.get();
+    if (!panelSnap.exists) {
+      res.status(404).json({ error: "Target panel configuration not found." });
+      return;
+    }
+    await panelRef.update({
       status: "DISCONNECTED",
       credentialStatus: "UNSET",
       updatedAt: FieldValue.serverTimestamp(),

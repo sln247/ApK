@@ -10,6 +10,15 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.util.Locale
 
+data class GitHubReleaseCheckResult(
+    val repo: String,
+    val latestTag: String,
+    val releaseTitle: String,
+    val publishedAt: String,
+    val releaseNotes: String,
+    val release: AppReleaseInfo?
+)
+
 object GitHubReleaseUpdater {
     private const val PREFS_NAME = "rocket_care_github_updater"
     private const val KEY_GITHUB_REPO = "github_releases_repo"
@@ -108,10 +117,23 @@ object GitHubReleaseUpdater {
         appId: String = AppUpdateConstants.APP_ID_CARE,
         currentVersionCode: Int,
         currentVersionName: String
-    ): Result<AppReleaseInfo?> = withContext(Dispatchers.IO) {
+    ): Result<AppReleaseInfo?> =
+        fetchLatestReleaseCheckForApp(
+            repo = repo,
+            appId = appId,
+            currentVersionCode = currentVersionCode,
+            currentVersionName = currentVersionName
+        ).map { it.release }
+
+    suspend fun fetchLatestReleaseCheckForApp(
+        repo: String,
+        appId: String = AppUpdateConstants.APP_ID_CARE,
+        currentVersionCode: Int,
+        currentVersionName: String
+    ): Result<GitHubReleaseCheckResult> = withContext(Dispatchers.IO) {
         try {
             val normalizedRepo = normalizeGitHubRepo(repo)
-                ?: throw IllegalArgumentException("GitHub repository is not configured.")
+                ?: throw IllegalArgumentException("GitHub repository is not configured in project settings.")
             val listUrl = "https://api.github.com/repos/$normalizedRepo/releases?per_page=12"
             val releasesArrayRaw = runCatching {
                 withTimeout(18_000L) {
@@ -121,6 +143,10 @@ object GitHubReleaseUpdater {
 
             val parsedArray = releasesArrayRaw?.let { runCatching { org.json.JSONArray(it) }.getOrNull() }
             if (parsedArray != null && parsedArray.length() > 0) {
+                var fallbackTag = ""
+                var fallbackTitle = ""
+                var fallbackPublishedAt = ""
+                var fallbackNotes = ""
                 for (i in 0 until parsedArray.length()) {
                     val obj = parsedArray.optJSONObject(i) ?: continue
                     if (obj.optBoolean("draft", false)) continue
@@ -130,6 +156,12 @@ object GitHubReleaseUpdater {
                     }
                     if (appId == AppUpdateConstants.APP_ID_MANAGER && tag.startsWith("care-", ignoreCase = true)) {
                         continue
+                    }
+                    if (fallbackTag.isBlank()) {
+                        fallbackTag = tag
+                        fallbackTitle = obj.optString("name").trim().ifBlank { tag }
+                        fallbackPublishedAt = obj.optString("published_at").trim()
+                        fallbackNotes = obj.optString("body").trim()
                     }
                     val releaseJson = obj.toString()
                     val manifestUrl = findManifestAssetUrl(releaseJson)
@@ -149,10 +181,28 @@ object GitHubReleaseUpdater {
                         currentVersionName = currentVersionName
                     )
                     if (candidate != null) {
-                        return@withContext Result.success(candidate)
+                        return@withContext Result.success(
+                            GitHubReleaseCheckResult(
+                                repo = normalizedRepo,
+                                latestTag = tag.ifBlank { candidate.releaseTag },
+                                releaseTitle = obj.optString("name").trim().ifBlank { tag },
+                                publishedAt = obj.optString("published_at").trim(),
+                                releaseNotes = candidate.releaseNotes,
+                                release = candidate
+                            )
+                        )
                     }
                 }
-                return@withContext Result.success(null)
+                return@withContext Result.success(
+                    GitHubReleaseCheckResult(
+                        repo = normalizedRepo,
+                        latestTag = fallbackTag,
+                        releaseTitle = fallbackTitle,
+                        publishedAt = fallbackPublishedAt,
+                        releaseNotes = fallbackNotes,
+                        release = null
+                    )
+                )
             }
 
             val apiUrl = "https://api.github.com/repos/$normalizedRepo/releases/latest"
@@ -169,14 +219,24 @@ object GitHubReleaseUpdater {
             } else {
                 null
             }
+            val root = JSONObject(releaseJson)
+            val latestTag = root.optString("tag_name").trim()
+            val parsed = parseGitHubReleaseJson(
+                releaseJson = releaseJson,
+                manifestJson = manifestJson,
+                repo = normalizedRepo,
+                appId = appId,
+                currentVersionCode = currentVersionCode,
+                currentVersionName = currentVersionName
+            )
             Result.success(
-                parseGitHubReleaseJson(
-                    releaseJson = releaseJson,
-                    manifestJson = manifestJson,
+                GitHubReleaseCheckResult(
                     repo = normalizedRepo,
-                    appId = appId,
-                    currentVersionCode = currentVersionCode,
-                    currentVersionName = currentVersionName
+                    latestTag = latestTag,
+                    releaseTitle = root.optString("name").trim().ifBlank { latestTag },
+                    publishedAt = root.optString("published_at").trim(),
+                    releaseNotes = parsed?.releaseNotes ?: root.optString("body").trim(),
+                    release = parsed
                 )
             )
         } catch (e: CancellationException) {

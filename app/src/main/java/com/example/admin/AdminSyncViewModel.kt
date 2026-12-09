@@ -4,9 +4,11 @@ import android.content.Context
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.cloudconnect.BackendHealthReport
 import com.example.cloudconnect.CloudAccountProfile
 import com.example.cloudconnect.CloudBackupRecord
 import com.example.cloudconnect.CloudConnectRepository
+import com.example.cloudconnect.CloudConnectivityDiagnostic
 import com.example.cloudconnect.CloudDeviceInfo
 import com.example.cloudconnect.CloudSyncLogEntry
 import com.example.cloudconnect.IspPanelConfig
@@ -196,6 +198,15 @@ class AdminSyncViewModel(
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
 
+    private val _cloudBackendUrl = MutableStateFlow(cloudConnectRepository?.backendBaseUrl.orEmpty())
+    val cloudBackendUrl: StateFlow<String> = _cloudBackendUrl.asStateFlow()
+
+    private val _cloudBackendHealth = MutableStateFlow<BackendHealthReport?>(null)
+    val cloudBackendHealth: StateFlow<BackendHealthReport?> = _cloudBackendHealth.asStateFlow()
+
+    private val _cloudConnectivityDiagnostic = MutableStateFlow<CloudConnectivityDiagnostic?>(null)
+    val cloudConnectivityDiagnostic: StateFlow<CloudConnectivityDiagnostic?> = _cloudConnectivityDiagnostic.asStateFlow()
+
     val isCloudBackendConfigured: Boolean
         get() = cloudConnectRepository?.isBackendConfigured() == true
 
@@ -323,8 +334,81 @@ class AdminSyncViewModel(
             val verified = repository.verifyAdminStatus(user)
             _isAdminVerified.value = verified
             _isCheckingAdmin.value = false
-            if (verified && user != null) {
-                cloudConnectRepository?.bootstrapAccountAndRegisterDevice(user)
+            val ccRepo = cloudConnectRepository
+            if (verified && user != null && ccRepo != null) {
+                _cloudBackendUrl.value = ccRepo.backendBaseUrl
+                ccRepo.bootstrapAccountAndRegisterDevice(user)
+                if (ccRepo.isBackendConfigured()) {
+                    ccRepo.runLiveConnectivityDiagnostic().onSuccess { diag ->
+                        _cloudConnectivityDiagnostic.value = diag
+                    }
+                }
+            }
+        }
+    }
+
+    fun verifyAndSaveCloudBackendUrl(rawUrl: String) {
+        val ccRepo = cloudConnectRepository ?: return
+        viewModelScope.launch {
+            _isBusy.value = true
+            try {
+                ccRepo.verifyAndSaveBackendUrl(rawUrl).fold(
+                    onSuccess = { report ->
+                        _cloudBackendUrl.value = report.baseUrl
+                        _cloudBackendHealth.value = report
+                        val diag = ccRepo.runLiveConnectivityDiagnostic().getOrNull()
+                        if (diag != null) _cloudConnectivityDiagnostic.value = diag
+                        val vaultNote = if (report.vaultConfigured) {
+                            "AES-256-GCM Vault active."
+                        } else {
+                            "Warning: CLOUD_CONNECT_MASTER_KEY missing on server."
+                        }
+                        _feedback.tryEmit("Verified & activated Cloud Backend (${report.region}). $vaultNote")
+                    },
+                    onFailure = { err ->
+                        _cloudBackendHealth.value = null
+                        _feedback.tryEmit(err.message ?: "Cloud Backend verification failed.")
+                    }
+                )
+            } finally {
+                _isBusy.value = false
+            }
+        }
+    }
+
+    fun clearCloudBackendUrl() {
+        val ccRepo = cloudConnectRepository ?: return
+        ccRepo.clearCustomBackendUrl()
+        _cloudBackendUrl.value = ccRepo.backendBaseUrl
+        _cloudBackendHealth.value = null
+        _cloudConnectivityDiagnostic.value = null
+        _feedback.tryEmit("Cleared custom Cloud Backend URL.")
+    }
+
+    fun runCloudConnectivityDiagnostic() {
+        val ccRepo = cloudConnectRepository ?: return
+        viewModelScope.launch {
+            _isBusy.value = true
+            try {
+                ccRepo.runLiveConnectivityDiagnostic().fold(
+                    onSuccess = { diag ->
+                        _cloudConnectivityDiagnostic.value = diag
+                        if (diag.healthReachable && diag.authVerified && diag.adminAuthorized && diag.vaultConfigured) {
+                            _feedback.tryEmit("Cloud Backend, Admin Auth & AES-256-GCM Vault verified.")
+                        } else {
+                            _feedback.tryEmit(
+                                diag.errorMessage.ifBlank {
+                                    "Cloud check incomplete: Health=${diag.healthReachable}, Vault=${diag.vaultConfigured}, Auth=${diag.authVerified}"
+                                }
+                            )
+                        }
+                    },
+                    onFailure = { err ->
+                        _feedback.tryEmit(err.message ?: "Connectivity check failed.")
+                    }
+                )
+            } finally {
+                _isBusy.value = false
             }
         }
     }
@@ -1003,7 +1087,8 @@ class AdminSyncViewModel(
                         CentralUpdateAdminClient.publishMetadataToCentralBackend(
                             release = release.copy(isMandatory = forceMandatory || release.isMandatory),
                             releaseTag = release.releaseTag,
-                            minSupportedVersionCode = release.minSupportedVersionCode
+                            minSupportedVersionCode = release.minSupportedVersionCode,
+                            context = context
                         )
                         publishedLabels += "${pushed.appName} v${pushed.versionName} (${pushed.versionCode})"
                     }.onFailure { err ->
@@ -1027,10 +1112,10 @@ class AdminSyncViewModel(
         viewModelScope.launch {
             val db = FirestoreCacheManager.getFirestore(context)
             val mgrDeferred = async {
-                CentralUpdateAdminClient.fetchReleaseHistory(AppUpdateConstants.APP_ID_MANAGER, db)
+                CentralUpdateAdminClient.fetchReleaseHistory(AppUpdateConstants.APP_ID_MANAGER, db, context)
             }
             val careDeferred = async {
-                CentralUpdateAdminClient.fetchReleaseHistory(AppUpdateConstants.APP_ID_CARE, db)
+                CentralUpdateAdminClient.fetchReleaseHistory(AppUpdateConstants.APP_ID_CARE, db, context)
             }
             mgrDeferred.await().onSuccess { _managerReleaseHistory.value = it }
             careDeferred.await().onSuccess { _careReleaseHistory.value = it }
@@ -1055,7 +1140,8 @@ class AdminSyncViewModel(
                     db = db,
                     enabled = enabled,
                     mandatory = mandatory,
-                    minSupportedVersionCode = minSupportedVersionCode
+                    minSupportedVersionCode = minSupportedVersionCode,
+                    context = context
                 ).fold(
                     onSuccess = { msg ->
                         _apkUploadSuccess.value = msg
@@ -1095,7 +1181,8 @@ class AdminSyncViewModel(
                     targetVersionId = targetVersionId,
                     newVersionCode = parsedNewCode,
                     newVersionName = newVersionName.takeIf { it.isNotBlank() },
-                    reason = reason.ifBlank { "Admin rollback" }
+                    reason = reason.ifBlank { "Admin rollback" },
+                    context = context
                 ).fold(
                     onSuccess = { outcome ->
                         val msg = "${outcome.mode}: ${outcome.guidance}"

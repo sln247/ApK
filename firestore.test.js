@@ -1568,6 +1568,82 @@ test("Cloud Connect enforces server_vault lockout, role isolation, panel namespa
       status: "ERROR",
     })
   );
+
+  // Nested /server_vault/{uid}/panels/{panelId} strictly blocked from all client SDKs (even Admin)
+  await assertFails(
+    adminDb.collection("server_vault").doc(ADMIN_UID).collection("panels").doc("panel_main_1").get()
+  );
+  await assertFails(
+    adminDb.collection("server_vault").doc(ADMIN_UID).collection("panels").doc("panel_main_1").set({
+      encryptedCredentials: "v1:fake",
+    })
+  );
+  await assertFails(
+    aliceDb.collection("server_vault").doc(ADMIN_UID).collection("panels").doc("panel_main_1").get()
+  );
+
+  // /admins collection cannot be written or listed by anyone (prevents admin escalation)
+  await assertFails(aliceDb.collection("admins").get());
+  await assertFails(aliceDb.collection("admins").doc(ALICE_UID).set({ uid: ALICE_UID }));
+  await assertFails(adminDb.collection("admins").get());
+  await assertFails(adminDb.collection("admins").doc(BOB_UID).set({ uid: BOB_UID }));
+
+  // Customer Alice cannot escalate her cloud_accounts role from CUSTOMER to ADMIN on update
+  await assertFails(
+    aliceDb.collection("cloud_accounts").doc(ALICE_UID).update({
+      role: "ADMIN",
+      updatedAt: new Date(Date.now() - 200),
+    })
+  );
+
+  // Panel metadata rejects password / apiKey / encryptedCredentials fields
+  await assertFails(
+    adminDb.collection("cloud_accounts").doc(ADMIN_UID).collection("panels").doc("panel_main_2").set({
+      panelId: "panel_main_2",
+      userId: ADMIN_UID,
+      panelName: "Secondary Panel",
+      panelUrl: "https://rocketinternet.ispdigital.cloud",
+      panelUsername: "admin2",
+      encryptedCredentials: "forbidden_field",
+      status: "ACTIVE",
+      credentialStatus: "VAULT_ENCRYPTED",
+      lastSuccessfulConnectionMs: nowMs,
+      lastSyncAtMs: nowMs,
+      subscriberCount: 0,
+      onlineCount: 0,
+      offlineCount: 0,
+      archivedAtMs: 0,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Owner preferences enforce strict owner-only access and canonical schema
+  await assertSucceeds(
+    aliceDb.collection("cloud_accounts").doc(ALICE_UID).collection("preferences").doc("default").set({
+      userId: ALICE_UID,
+      language: "BN",
+      autoBackupEnabled: true,
+      monitoringNotificationsEnabled: true,
+      noticeAlertsEnabled: true,
+      updatedAt: now,
+    })
+  );
+  await assertFails(
+    bobDb.collection("cloud_accounts").doc(ALICE_UID).collection("preferences").doc("default").get()
+  );
+  await assertFails(
+    aliceDb.collection("cloud_accounts").doc(ALICE_UID).collection("preferences").doc("default").set({
+      userId: ALICE_UID,
+      language: "BN",
+      autoBackupEnabled: true,
+      monitoringNotificationsEnabled: true,
+      noticeAlertsEnabled: true,
+      updatedAtMs: nowMs,
+      updatedAt: now,
+    })
+  );
 });
+
 
 

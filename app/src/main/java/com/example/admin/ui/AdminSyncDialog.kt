@@ -144,6 +144,9 @@ fun AdminSyncDialog(
     val cloudDevices by viewModel.cloudDevices.collectAsStateWithLifecycle()
     val cloudBackups by viewModel.cloudBackups.collectAsStateWithLifecycle()
     val cloudSyncLogs by viewModel.cloudSyncLogs.collectAsStateWithLifecycle()
+    val cloudBackendUrl by viewModel.cloudBackendUrl.collectAsStateWithLifecycle()
+    val cloudBackendHealth by viewModel.cloudBackendHealth.collectAsStateWithLifecycle()
+    val cloudConnectivityDiagnostic by viewModel.cloudConnectivityDiagnostic.collectAsStateWithLifecycle()
 
     val pendingPaymentsCount = remember(payments) {
         payments.count { PaymentStatus.fromRaw(it.status) == PaymentStatus.SUBMITTED }
@@ -427,7 +430,8 @@ fun AdminSyncDialog(
                                         backups = cloudBackups,
                                         syncLogs = cloudSyncLogs,
                                         currentDeviceId = viewModel.currentCloudDeviceId,
-                                        isBackendConfigured = viewModel.isCloudBackendConfigured,
+                                        isBackendConfigured = cloudBackendUrl.startsWith("https://", ignoreCase = true) ||
+                                            viewModel.isCloudBackendConfigured,
                                         isBusy = isBusy,
                                         onTestPanel = viewModel::testCloudPanelConnection,
                                         onConnectOrReplacePanel = viewModel::connectOrReplaceCloudPanel,
@@ -443,7 +447,13 @@ fun AdminSyncDialog(
                                                     onShowMessage("Cloud account deleted and signed out.")
                                                 }
                                             }
-                                        }
+                                        },
+                                        backendBaseUrl = cloudBackendUrl,
+                                        backendHealth = cloudBackendHealth,
+                                        connectivityDiagnostic = cloudConnectivityDiagnostic,
+                                        onVerifyAndSaveBackendUrl = viewModel::verifyAndSaveCloudBackendUrl,
+                                        onClearBackendUrl = viewModel::clearCloudBackendUrl,
+                                        onRunConnectivityDiagnostic = viewModel::runCloudConnectivityDiagnostic
                                     )
                                 }
 

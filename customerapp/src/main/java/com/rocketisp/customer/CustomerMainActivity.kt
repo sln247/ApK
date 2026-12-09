@@ -44,7 +44,7 @@ import com.rocketisp.customer.updater.AppUpdateConstants
 import com.rocketisp.customer.updater.GitHubReleaseUpdater
 import com.rocketisp.customer.updater.InAppUpdateDialog
 import com.rocketisp.customer.updater.InAppUpdateManager
-import kotlinx.coroutines.async
+import com.rocketisp.customer.updater.VersionCheckDialog
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 
@@ -110,6 +110,7 @@ class CustomerMainActivity : ComponentActivity() {
             var manuallyFetchedRelease by remember { mutableStateOf<AppReleaseInfo?>(null) }
             var githubCareRelease by remember { mutableStateOf<AppReleaseInfo?>(null) }
             var centralCareRelease by remember { mutableStateOf<AppReleaseInfo?>(null) }
+            var showVersionCheckScreen by remember { mutableStateOf(false) }
             var isAutoSigningIn by remember { mutableStateOf(Firebase.auth.currentUser == null) }
             var isRestoringCloudSession by remember(currentUser?.uid) { mutableStateOf(false) }
 
@@ -205,82 +206,6 @@ class CustomerMainActivity : ComponentActivity() {
                 }
             }
 
-            val runManualUpdateCheck: () -> Unit = {
-                scope.launch {
-                    val centralDeferred = async {
-                        InAppUpdateManager.fetchFromCentralUpdateServer(
-                            baseUrl = BuildConfig.CLOUD_CONNECT_BASE_URL,
-                            appId = AppUpdateConstants.APP_ID_CARE
-                        )
-                    }
-                    val fsDeferred = if (currentUser != null) {
-                        async {
-                            InAppUpdateManager.fetchLatestReleaseOnce(
-                                db = firestore,
-                                appId = AppUpdateConstants.APP_ID_CARE
-                            )
-                        }
-                    } else null
-                    val centralResult = centralDeferred.await()
-                    val centralFetched = centralResult.getOrNull()
-                    if (centralFetched != null) {
-                        centralCareRelease = centralFetched
-                    }
-                    val fsResult = fsDeferred?.await()
-                    val fsFetched = fsResult?.getOrNull()
-                    val repoNow = GitHubReleaseUpdater.resolveEffectiveGitHubRepo(
-                        context = applicationContext,
-                        builtInRepo = BuildConfig.GITHUB_RELEASES_REPO,
-                        centralFetched,
-                        fsFetched,
-                        latestCareRelease,
-                        manuallyFetchedRelease
-                    )
-                    val ghResult = if (!repoNow.isNullOrBlank()) {
-                        GitHubReleaseUpdater.fetchLatestReleaseForApp(
-                            repo = repoNow,
-                            appId = AppUpdateConstants.APP_ID_CARE,
-                            currentVersionCode = BuildConfig.VERSION_CODE,
-                            currentVersionName = BuildConfig.VERSION_NAME
-                        )
-                    } else null
-                    val ghFetched = ghResult?.getOrNull()
-                    if (ghFetched != null) {
-                        githubCareRelease = ghFetched
-                    }
-                    val resolved = GitHubReleaseUpdater.pickBestRelease(
-                        centralFetched ?: centralCareRelease,
-                        GitHubReleaseUpdater.pickBestRelease(
-                            ghFetched ?: githubCareRelease,
-                            fsFetched ?: latestCareRelease
-                        )
-                    )
-                    if (resolved != null && resolved.versionCode > BuildConfig.VERSION_CODE &&
-                        !resolved.releaseStatus.equals("DISABLED", ignoreCase = true)
-                    ) {
-                        manuallyFetchedRelease = resolved
-                        forceShowUpdateDialog = true
-                    } else {
-                        val ghErr = ghResult?.exceptionOrNull()?.message
-                        val fsErr = fsResult?.exceptionOrNull()?.message
-                        val message = when {
-                            repoNow.isNullOrBlank() && BuildConfig.CLOUD_CONNECT_BASE_URL.isBlank() && currentUser == null ->
-                                getString(R.string.updater_sign_in_or_github_hint)
-                            !ghErr.isNullOrBlank() && fsFetched == null && centralFetched == null && latestCareRelease == null ->
-                                ghErr
-                            !fsErr.isNullOrBlank() && ghResult == null && centralFetched == null ->
-                                fsErr
-                            else ->
-                                getString(R.string.updater_up_to_date, BuildConfig.VERSION_NAME)
-                        }
-                        snackbarHostState.showSnackbar(
-                            message = message,
-                            duration = SnackbarDuration.Short
-                        )
-                    }
-                }
-            }
-
             val effectiveCareRelease = GitHubReleaseUpdater.pickBestRelease(
                 centralCareRelease,
                 GitHubReleaseUpdater.pickBestRelease(
@@ -288,6 +213,9 @@ class CustomerMainActivity : ComponentActivity() {
                     GitHubReleaseUpdater.pickBestRelease(latestCareRelease, manuallyFetchedRelease)
                 )
             )
+            val runManualUpdateCheck: () -> Unit = {
+                showVersionCheckScreen = true
+            }
             val hasUpdateAvailable = (effectiveCareRelease?.versionCode ?: 0) > BuildConfig.VERSION_CODE &&
                 !effectiveCareRelease?.releaseStatus.equals("DISABLED", ignoreCase = true)
 
@@ -361,6 +289,23 @@ class CustomerMainActivity : ComponentActivity() {
                                         }
                                     )
                                 }
+                            }
+
+                            if (showVersionCheckScreen) {
+                                VersionCheckDialog(
+                                    firestore = firestore,
+                                    builtInRepo = BuildConfig.GITHUB_RELEASES_REPO,
+                                    centralBaseUrl = BuildConfig.CLOUD_CONNECT_BASE_URL,
+                                    currentVersionCode = BuildConfig.VERSION_CODE,
+                                    currentVersionName = BuildConfig.VERSION_NAME,
+                                    initialKnownRelease = effectiveCareRelease,
+                                    onPromptDownload = { rel ->
+                                        showVersionCheckScreen = false
+                                        manuallyFetchedRelease = rel
+                                        forceShowUpdateDialog = true
+                                    },
+                                    onDismiss = { showVersionCheckScreen = false }
+                                )
                             }
 
                             val pendingUpdate = effectiveCareRelease

@@ -19,15 +19,18 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Backup
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.CloudDone
 import androidx.compose.material.icons.rounded.CloudOff
 import androidx.compose.material.icons.rounded.CloudSync
 import androidx.compose.material.icons.rounded.DeleteForever
 import androidx.compose.material.icons.rounded.Devices
+import androidx.compose.material.icons.rounded.Dns
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.Restore
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.SwapHoriz
+import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material.icons.rounded.WarningAmber
@@ -58,8 +61,11 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.cloudconnect.BackendHealthReport
 import com.example.cloudconnect.CloudAccountProfile
 import com.example.cloudconnect.CloudBackupRecord
+import com.example.cloudconnect.CloudConnectRepository
+import com.example.cloudconnect.CloudConnectivityDiagnostic
 import com.example.cloudconnect.CloudDeviceInfo
 import com.example.cloudconnect.CloudSyncLogEntry
 import com.example.cloudconnect.IspPanelConfig
@@ -99,12 +105,22 @@ fun CloudConnectTab(
     onCreateBackup: () -> Unit,
     onRestoreBackup: (panelId: String, backupId: String) -> Unit,
     onRevokeDevice: (deviceId: String) -> Unit,
-    onDeleteCloudData: () -> Unit
+    onDeleteCloudData: () -> Unit,
+    backendBaseUrl: String = "",
+    backendHealth: BackendHealthReport? = null,
+    connectivityDiagnostic: CloudConnectivityDiagnostic? = null,
+    onVerifyAndSaveBackendUrl: (String) -> Unit = {},
+    onClearBackendUrl: () -> Unit = {},
+    onRunConnectivityDiagnostic: () -> Unit = {}
 ) {
     val colorScheme = MaterialTheme.colorScheme
     val activePanel = panels.firstOrNull { it.panelId == account?.activePanelId }
         ?: panels.firstOrNull { it.status == "ACTIVE" }
 
+    var showBackendConfig by remember(isBackendConfigured) { mutableStateOf(!isBackendConfigured) }
+    var backendUrlInput by remember(backendBaseUrl) {
+        mutableStateOf(backendBaseUrl)
+    }
     var showPanelForm by remember { mutableStateOf(activePanel == null) }
     var panelName by remember { mutableStateOf("Rocket Main Panel") }
     var panelUrl by remember { mutableStateOf("https://rocketinternet.ispdigital.cloud") }
@@ -198,7 +214,7 @@ fun CloudConnectTab(
                     if (!account?.syncErrorMessage.isNullOrBlank()) {
                         Spacer(modifier = Modifier.height(6.dp))
                         Text(
-                            text = account?.syncErrorMessage.orEmpty(),
+                            text = account.syncErrorMessage,
                             style = MaterialTheme.typography.bodySmall,
                             color = StatusError
                         )
@@ -207,30 +223,154 @@ fun CloudConnectTab(
             }
         }
 
-        if (!isBackendConfigured) {
-            item {
-                Surface(
-                    color = StatusWarning.copy(alpha = 0.12f),
-                    shape = RoundedCornerShape(14.dp),
-                    border = BorderStroke(1.dp, StatusWarning.copy(alpha = 0.45f)),
-                    modifier = Modifier.fillMaxWidth()
+        item {
+            Surface(
+                color = if (isBackendConfigured) colorScheme.surface else StatusWarning.copy(alpha = 0.09f),
+                shape = RoundedCornerShape(16.dp),
+                border = BorderStroke(
+                    1.dp,
+                    if (isBackendConfigured) StatusSuccess.copy(alpha = 0.4f) else StatusWarning.copy(alpha = 0.5f)
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("cloud_connect_backend_card")
+            ) {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.padding(14.dp)
                 ) {
                     Row(
-                        verticalAlignment = Alignment.Top,
-                        modifier = Modifier.padding(12.dp)
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier.fillMaxWidth()
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.WarningAmber,
-                            contentDescription = null,
-                            tint = StatusWarning,
-                            modifier = Modifier.size(20.dp)
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                            Icon(
+                                imageVector = if (isBackendConfigured) Icons.Rounded.Dns else Icons.Rounded.WarningAmber,
+                                contentDescription = null,
+                                tint = if (isBackendConfigured) StatusSuccess else StatusWarning,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = "Cloud Backend Activation",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                        TextButton(
+                            onClick = { showBackendConfig = !showBackendConfig },
+                            modifier = Modifier.heightIn(min = 48.dp)
+                        ) {
+                            Text(if (showBackendConfig) "Hide" else "Configure")
+                        }
+                    }
+
+                    Text(
+                        text = if (isBackendConfigured) {
+                            "Configured URL: $backendBaseUrl"
+                        } else {
+                            stringResource(R.string.cloud_connect_backend_missing_notice)
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        fontFamily = if (isBackendConfigured) JetBrainsMonoFontFamily else MaterialTheme.typography.bodySmall.fontFamily,
+                        color = colorScheme.onSurfaceVariant
+                    )
+
+                    val diag = connectivityDiagnostic
+                    val health = backendHealth
+                    if (diag != null || health != null) {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            DiagnosticChip(
+                                label = "API /health",
+                                ok = diag?.healthReachable ?: health?.ok ?: false
+                            )
+                            DiagnosticChip(
+                                label = "AES-256-GCM Vault",
+                                ok = diag?.vaultConfigured ?: health?.vaultConfigured ?: false
+                            )
+                            if (diag != null) {
+                                DiagnosticChip(
+                                    label = "Admin Auth",
+                                    ok = diag.authVerified && diag.adminAuthorized
+                                )
+                            }
+                        }
+                        if (!diag?.errorMessage.isNullOrBlank()) {
+                            Text(
+                                text = diag.errorMessage,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = StatusError
+                            )
+                        }
+                    }
+
+                    if (showBackendConfig) {
+                        OutlinedTextField(
+                            value = backendUrlInput,
+                            onValueChange = { backendUrlInput = it },
+                            label = { Text("CLOUD_CONNECT_BASE_URL (HTTPS)") },
+                            placeholder = { Text(CloudConnectRepository.DEFAULT_FIREBASE_FUNCTIONS_URL) },
+                            singleLine = true,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("cloud_connect_backend_url_input")
                         )
-                        Spacer(modifier = Modifier.width(10.dp))
-                        Text(
-                            text = stringResource(R.string.cloud_connect_backend_missing_notice),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = colorScheme.onSurface
-                        )
+
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            OutlinedButton(
+                                onClick = { backendUrlInput = CloudConnectRepository.DEFAULT_FIREBASE_FUNCTIONS_URL },
+                                enabled = !isBusy,
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("cloud_connect_prefill_url_chip")
+                            ) {
+                                Text("Fill Project Functions URL")
+                            }
+                            Button(
+                                onClick = { onVerifyAndSaveBackendUrl(backendUrlInput) },
+                                enabled = !isBusy && backendUrlInput.isNotBlank(),
+                                colors = ButtonDefaults.buttonColors(containerColor = RoyalBlue, contentColor = PureWhite),
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("cloud_connect_verify_backend_button")
+                            ) {
+                                Icon(Icons.Rounded.VerifiedUser, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Verify & Activate")
+                            }
+                            if (isBackendConfigured) {
+                                OutlinedButton(
+                                    onClick = onRunConnectivityDiagnostic,
+                                    enabled = !isBusy,
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("cloud_connect_test_diagnostic_button")
+                                ) {
+                                    Icon(Icons.Rounded.CheckCircle, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Test Live API")
+                                }
+                                TextButton(
+                                    onClick = {
+                                        backendUrlInput = ""
+                                        onClearBackendUrl()
+                                    },
+                                    enabled = !isBusy,
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("cloud_connect_clear_backend_button")
+                                ) {
+                                    Text("Reset", color = StatusError)
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -686,6 +826,27 @@ fun CloudConnectTab(
                     Text("Cancel")
                 }
             }
+        )
+    }
+}
+
+@Composable
+private fun DiagnosticChip(
+    label: String,
+    ok: Boolean
+) {
+    val tint = if (ok) StatusSuccess else StatusError
+    Surface(
+        color = tint.copy(alpha = 0.14f),
+        shape = RoundedCornerShape(10.dp),
+        border = BorderStroke(1.dp, tint.copy(alpha = 0.35f))
+    ) {
+        Text(
+            text = "${if (ok) "OK" else "FAIL"}: $label",
+            style = MaterialTheme.typography.labelSmall,
+            color = tint,
+            fontWeight = FontWeight.Bold,
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
         )
     }
 }

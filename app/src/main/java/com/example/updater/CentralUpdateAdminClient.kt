@@ -1,6 +1,8 @@
 package com.example.updater
 
+import android.content.Context
 import com.example.BuildConfig
+import com.example.cloudconnect.CloudConnectRepository
 import com.google.firebase.Firebase
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FieldValue
@@ -36,11 +38,13 @@ data class RollbackOutcome(
 )
 
 object CentralUpdateAdminClient {
-    private val backendBaseUrl: String
-        get() = BuildConfig.CLOUD_CONNECT_BASE_URL.trim().trimEnd('/')
+    fun resolveBackendBaseUrl(context: Context? = null): String {
+        val runtime = context?.let { CloudConnectRepository.resolveConfiguredBackendUrl(it) }.orEmpty()
+        return runtime.ifBlank { BuildConfig.CLOUD_CONNECT_BASE_URL.trim().trimEnd('/') }
+    }
 
-    fun isCentralBackendConfigured(): Boolean =
-        backendBaseUrl.startsWith("https://", ignoreCase = true)
+    fun isCentralBackendConfigured(context: Context? = null): Boolean =
+        resolveBackendBaseUrl(context).startsWith("https://", ignoreCase = true)
 
     private suspend fun requireFirebaseIdToken(): String {
         val user = Firebase.auth.currentUser
@@ -51,15 +55,17 @@ object CentralUpdateAdminClient {
 
     suspend fun fetchReleaseHistory(
         appId: String,
-        db: FirebaseFirestore
+        db: FirebaseFirestore,
+        context: Context? = null
     ): Result<CentralAppReleaseStatus> = withContext(Dispatchers.IO) {
         try {
-            if (isCentralBackendConfigured()) {
+            val baseUrl = resolveBackendBaseUrl(context)
+            if (baseUrl.startsWith("https://", ignoreCase = true)) {
                 val remote = runCatching {
                     val token = requireFirebaseIdToken()
                     val raw = httpJson(
                         method = "GET",
-                        url = "$backendBaseUrl/v1/updates/$appId/history",
+                        url = "$baseUrl/v1/updates/$appId/history",
                         bearerToken = token,
                         payload = null
                     )
@@ -138,10 +144,12 @@ object CentralUpdateAdminClient {
     suspend fun publishMetadataToCentralBackend(
         release: AppReleaseInfo,
         releaseTag: String = "",
-        minSupportedVersionCode: Int = 0
+        minSupportedVersionCode: Int = 0,
+        context: Context? = null
     ): Result<Unit> = withContext(Dispatchers.IO) {
         try {
-            if (!isCentralBackendConfigured()) return@withContext Result.success(Unit)
+            val baseUrl = resolveBackendBaseUrl(context)
+            if (!baseUrl.startsWith("https://", ignoreCase = true)) return@withContext Result.success(Unit)
             val token = requireFirebaseIdToken()
             val payload = JSONObject().apply {
                 put("versionCode", release.versionCode)
@@ -160,7 +168,7 @@ object CentralUpdateAdminClient {
             }
             val resp = httpJson(
                 method = "POST",
-                url = "$backendBaseUrl/v1/updates/${release.appId}/publish",
+                url = "$baseUrl/v1/updates/${release.appId}/publish",
                 bearerToken = token,
                 payload = payload
             )
@@ -179,10 +187,12 @@ object CentralUpdateAdminClient {
         db: FirebaseFirestore,
         enabled: Boolean? = null,
         mandatory: Boolean? = null,
-        minSupportedVersionCode: Int? = null
+        minSupportedVersionCode: Int? = null,
+        context: Context? = null
     ): Result<String> = withContext(Dispatchers.IO) {
         try {
-            if (isCentralBackendConfigured()) {
+            val baseUrl = resolveBackendBaseUrl(context)
+            if (baseUrl.startsWith("https://", ignoreCase = true)) {
                 val remoteRes = runCatching {
                     val token = requireFirebaseIdToken()
                     val payload = JSONObject().apply {
@@ -192,7 +202,7 @@ object CentralUpdateAdminClient {
                     }
                     val resp = httpJson(
                         method = "POST",
-                        url = "$backendBaseUrl/v1/updates/$appId/status",
+                        url = "$baseUrl/v1/updates/$appId/status",
                         bearerToken = token,
                         payload = payload
                     )
@@ -295,10 +305,12 @@ object CentralUpdateAdminClient {
         targetVersionId: String,
         newVersionCode: Int? = null,
         newVersionName: String? = null,
-        reason: String = "Admin rollback"
+        reason: String = "Admin rollback",
+        context: Context? = null
     ): Result<RollbackOutcome> = withContext(Dispatchers.IO) {
         try {
-            if (isCentralBackendConfigured()) {
+            val baseUrl = resolveBackendBaseUrl(context)
+            if (baseUrl.startsWith("https://", ignoreCase = true)) {
                 val remoteRes = runCatching {
                     val token = requireFirebaseIdToken()
                     val payload = JSONObject().apply {
@@ -310,7 +322,7 @@ object CentralUpdateAdminClient {
                     }
                     val resp = httpJson(
                         method = "POST",
-                        url = "$backendBaseUrl/v1/updates/$appId/rollback",
+                        url = "$baseUrl/v1/updates/$appId/rollback",
                         bearerToken = token,
                         payload = payload
                     )

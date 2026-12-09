@@ -21,10 +21,15 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 
+import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import com.rocketisp.customer.ui.CustomerLoginContent
 import com.rocketisp.customer.ui.CustomerLoginUiState
 import com.rocketisp.customer.updater.GitHubReleaseUpdater
+import com.rocketisp.customer.updater.VersionCheckScreenContent
+import com.rocketisp.customer.updater.VersionCheckSummary
+import com.rocketisp.customer.updater.VersionCheckUiState
 
 @RunWith(RobolectricTestRunner::class)
 class CustomerInAppUpdateTest {
@@ -250,5 +255,58 @@ class CustomerInAppUpdateTest {
             expectedCertSha256 = "b".repeat(64)
         )
         assertTrue(verifyRes.isFailure)
+    }
+
+    @Test
+    fun versionCheckScreen_displaysLatestGitHubTagAndPromptsDownloadForCustomer() {
+        val candidate = AppReleaseInfo(
+            appId = AppUpdateConstants.APP_ID_CARE,
+            appName = "Rocket Care",
+            packageName = "com.rocketisp.customer",
+            versionCode = 17,
+            versionName = "1.7.0",
+            releaseTag = "care-v1.7.0",
+            releaseNotes = "Self-service bill receipt & diagnostics",
+            apkDownloadUrl = "https://github.com/rocketisp/apps/releases/download/care-v1.7.0/RocketCare.apk",
+            apkSizeBytes = 16_000_000L,
+            isMandatory = false
+        )
+        var promptedRelease: AppReleaseInfo? = null
+        composeRule.setContent {
+            RocketCareTheme(darkTheme = false) {
+                VersionCheckScreenContent(
+                    appTitle = "Rocket Care",
+                    packageName = "com.rocketisp.customer",
+                    currentVersionCode = 3,
+                    currentVersionName = "1.2",
+                    configuredRepo = "rocketisp/apps",
+                    uiState = VersionCheckUiState.Loaded(
+                        VersionCheckSummary(
+                            configuredRepo = "rocketisp/apps",
+                            latestReleaseTag = "care-v1.7.0",
+                            releaseTitle = "Rocket Care v1.7.0",
+                            publishedAt = "2026-12-07T00:00:00Z",
+                            candidateRelease = candidate,
+                            isUpdateAvailable = true
+                        )
+                    ),
+                    onSaveRepoAndCheck = {},
+                    onRefreshCheck = {},
+                    onPromptDownload = { promptedRelease = it },
+                    onClose = {}
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("version_check_screen").assertIsDisplayed()
+        composeRule.onNodeWithTag("version_check_update_available_card")
+            .performScrollTo()
+            .assertIsDisplayed()
+        composeRule.onNodeWithTag("version_check_latest_tag")
+            .assertTextContains("care-v1.7.0", substring = true)
+        composeRule.onNodeWithTag("version_check_download_button")
+            .performScrollTo()
+            .performClick()
+        assertEquals(candidate, promptedRelease)
     }
 }

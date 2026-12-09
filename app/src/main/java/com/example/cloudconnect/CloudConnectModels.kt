@@ -102,3 +102,26 @@ data class CloudPreferences(
     val noticeAlertsEnabled: Boolean = true,
     @ServerTimestamp val updatedAt: Timestamp? = null
 )
+
+data class BackendHealthReport(
+    val baseUrl: String,
+    val ok: Boolean,
+    val service: String,
+    val region: String,
+    val databaseId: String,
+    val vaultConfigured: Boolean,
+    val timestampMs: Long
+)
+
+data class CloudConnectivityDiagnostic(
+    val urlConfigured: Boolean,
+    val backendUrl: String,
+    val healthReachable: Boolean,
+    val vaultConfigured: Boolean,
+    val authVerified: Boolean,
+    val adminAuthorized: Boolean,
+    val role: String = "",
+    val activePanelId: String = "",
+    val syncStatus: String = "DISCONNECTED",
+    val errorMessage: String = ""
+)

@@ -29,6 +29,15 @@ export function resolveMasterKey(rawKey = process.env.CLOUD_CONNECT_MASTER_KEY):
   );
 }
 
+export function isMasterKeyConfigured(rawKey = process.env.CLOUD_CONNECT_MASTER_KEY): boolean {
+  try {
+    resolveMasterKey(rawKey);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function encryptVaultSecret(plaintext: string, rawKey?: string): string {
   if (!plaintext || plaintext.length < 1) {
     throw new Error("Cannot encrypt empty secret payload.");

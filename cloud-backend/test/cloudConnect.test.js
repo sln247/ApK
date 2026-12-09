@@ -451,11 +451,315 @@ test("Express Update API enforces public read safety, CI publish token, and Admi
     assert.equal(adminHistory.status, 200);
     const histJson = await adminHistory.json();
     assert.equal(histJson.versions.length, 1);
+
+    // /health returns live service diagnostics without leaking master key
+    const healthRes = await fetch(`${base}/health`);
+    assert.equal(healthRes.status, 200);
+    const healthJson = await healthRes.json();
+    assert.equal(healthJson.ok, true);
+    assert.equal(healthJson.service, "rocket-cloud-connect");
+    assert.equal(healthJson.region, "asia-southeast1");
+    assert.equal(typeof healthJson.vaultConfigured, "boolean");
+
+    // /v1/cloud/status rejects unauthenticated and verifies admin role when signed in
+    const unauthStatus = await fetch(`${base}/v1/cloud/status`);
+    assert.equal(unauthStatus.status, 401);
+
+    const adminStatus = await fetch(`${base}/v1/cloud/status`, {
+      headers: { Authorization: "Bearer admin-token" },
+    });
+    assert.equal(adminStatus.status, 200);
+    const adminStatusJson = await adminStatus.json();
+    assert.equal(adminStatusJson.ok, true);
+    assert.equal(adminStatusJson.adminAuthorized, true);
+    assert.equal(adminStatusJson.role, "ADMIN");
   } finally {
     server.close();
     if (prevCiToken === undefined) delete process.env.CLOUD_CONNECT_CI_TOKEN;
     else process.env.CLOUD_CONNECT_CI_TOKEN = prevCiToken;
   }
 });
+
+test("CloudSyncEngine encrypts vault credentials, preserves custom claimToken, mirrors subscriber_claims, and restores canonical preferences", async () => {
+  const prevKey = process.env.CLOUD_CONNECT_MASTER_KEY;
+  process.env.CLOUD_CONNECT_MASTER_KEY = TEST_MASTER_KEY;
+  try {
+    const customClaim = sha256Hex("rocket_raihan:customPass99");
+    const db = createMemoryFirestore({
+      "cloud_accounts/admin_1": {
+        userId: "admin_1",
+        email: "sidratulmuntahahumaysha@gmail.com",
+        role: "ADMIN",
+        activePanelId: "",
+        syncStatus: "DISCONNECTED",
+      },
+      "subscribers/rocket_raihan": {
+        subscriberKey: "rocket_raihan",
+        subscriberId: "Rocket.Raihan",
+        claimToken: customClaim,
+        linkedUserId: "alice_uid",
+      },
+    });
+
+    const mockPanelClient = {
+      async verifyAndProbe(creds) {
+        return {
+          authenticated: true,
+          normalizedBaseUrl: creds.panelUrl,
+          clientCount: 2,
+          onlineCount: 1,
+          message: "Connected cleanly",
+        };
+      },
+      async fetchFullSnapshot(creds) {
+        return {
+          normalizedBaseUrl: creds.panelUrl,
+          fetchedAtMs: 1_700_000_100_000,
+          subscribers: [
+            {
+              subscriberKey: "rocket_raihan",
+              subscriberId: "Rocket.Raihan",
+              customerName: "Md Raihan",
+              phoneNumber: "01711000111",
+              packageName: "30 Mbps Home",
+              monthlyFeeBdt: 800,
+              dueAmountBdt: 0,
+              billingCycle: "Monthly • Due 10th",
+              connectionStatus: "ACTIVE",
+              rawPanelStatus: "Active",
+              zoneArea: "Mirpur",
+              subZoneBox: "",
+              connectionType: "PPPoE",
+              ipAddress: "",
+              macAddress: "",
+            },
+            {
+              subscriberKey: "rocket_karim",
+              subscriberId: "Rocket.Karim",
+              customerName: "Karim Uddin",
+              phoneNumber: "01822000222",
+              packageName: "20 Mbps Basic",
+              monthlyFeeBdt: 600,
+              dueAmountBdt: 600,
+              billingCycle: "Monthly • Due 10th",
+              connectionStatus: "DUE",
+              rawPanelStatus: "Active",
+              zoneArea: "Uttara",
+              subZoneBox: "",
+              connectionType: "PPPoE",
+              ipAddress: "",
+              macAddress: "",
+            },
+          ],
+          monitoringByKey: {
+            rocket_raihan: {
+              subscriberKey: "rocket_raihan",
+              subscriberId: "Rocket.Raihan",
+              activeOnline: true,
+              liveIp: "103.112.4.18",
+              uptime: "1d 02:00:00",
+              callerIdMac: "AA:BB:CC:11:22:33",
+              rxRate: "22 Mbps",
+              txRate: "5 Mbps",
+              rxTotal: "12 GB",
+              txTotal: "3 GB",
+              nasInterface: "ether1",
+              pingDetails: "9 ms • 0% loss",
+              observedAtMs: 1_700_000_100_000,
+            },
+          },
+        };
+      },
+    };
+
+    const engine = new CloudSyncEngine(db, null, mockPanelClient);
+    const connected = await engine.connectOrReplacePanel({
+      userId: "admin_1",
+      email: "sidratulmuntahahumaysha@gmail.com",
+      displayName: "Rocket Admin",
+      panelName: "Primary Fiber Panel",
+      panelUrl: "https://rocketinternet.ispdigital.cloud",
+      username: "reseller_admin",
+      password: "panel-secret-password",
+    });
+
+    // Vault holds encrypted payload; panel metadata holds zero plaintext passwords
+    const vaultDoc = await db
+      .collection("server_vault")
+      .doc("admin_1")
+      .collection("panels")
+      .doc(connected.panelId)
+      .get();
+    assert.ok(vaultDoc.exists);
+    const enc = vaultDoc.get("encryptedCredentials");
+    assert.equal(enc.includes("panel-secret-password"), false);
+    assert.equal(JSON.parse(decryptVaultSecret(enc)).password, "panel-secret-password");
+
+    const panelDoc = await db
+      .collection("cloud_accounts")
+      .doc("admin_1")
+      .collection("panels")
+      .doc(connected.panelId)
+      .get();
+    assert.equal(panelDoc.get("panelPassword"), undefined);
+    assert.equal(panelDoc.get("subscriberCount"), 2);
+    assert.equal(panelDoc.get("onlineCount"), 1);
+
+    // Custom claimToken and linkedUserId preserved; subscriber_claims mirrored
+    const raihanGlobal = await db.collection("subscribers").doc("rocket_raihan").get();
+    assert.equal(raihanGlobal.get("claimToken"), customClaim);
+    assert.equal(raihanGlobal.get("linkedUserId"), "alice_uid");
+
+    const raihanClaimDoc = await db.collection("subscriber_claims").doc(customClaim).get();
+    assert.ok(raihanClaimDoc.exists);
+    assert.equal(raihanClaimDoc.get("subscriberKey"), "rocket_raihan");
+    assert.equal(raihanClaimDoc.get("linkedUserId"), "alice_uid");
+
+    // Set preference, take backup, modify, and verify restore writes canonical schema only
+    await db.collection("cloud_accounts").doc("admin_1").collection("preferences").doc("default").set({
+      userId: "admin_1",
+      language: "BN",
+      autoBackupEnabled: true,
+      monitoringNotificationsEnabled: false,
+      noticeAlertsEnabled: true,
+    });
+    const backupId = await engine.createBackupSnapshot({
+      userId: "admin_1",
+      panelId: connected.panelId,
+      backupType: "MANUAL",
+      reason: "Test backup",
+    });
+    await db.collection("cloud_accounts").doc("admin_1").collection("preferences").doc("default").set({
+      userId: "admin_1",
+      language: "EN",
+      autoBackupEnabled: false,
+      monitoringNotificationsEnabled: true,
+      noticeAlertsEnabled: false,
+    });
+
+    await engine.restoreBackupSnapshot({
+      userId: "admin_1",
+      panelId: connected.panelId,
+      backupId,
+    });
+    const restoredPref = await db
+      .collection("cloud_accounts")
+      .doc("admin_1")
+      .collection("preferences")
+      .doc("default")
+      .get();
+    assert.equal(restoredPref.get("language"), "BN");
+    assert.equal(restoredPref.get("updatedAtMs"), undefined);
+  } finally {
+    if (prevKey === undefined) delete process.env.CLOUD_CONNECT_MASTER_KEY;
+    else process.env.CLOUD_CONNECT_MASTER_KEY = prevKey;
+  }
+});
+
+test("Cloud Connect Express routes block spoofed/unverified admins, customers, unknown panels, and missing delete phrase", async () => {
+  const db = createMemoryFirestore({
+    "cloud_accounts/cust_uid": {
+      userId: "cust_uid",
+      email: "customer@gmail.com",
+      role: "CUSTOMER",
+      activePanelId: "",
+      syncStatus: "DISCONNECTED",
+    },
+  });
+  const fakeAuth = {
+    async verifyIdToken(token) {
+      if (token === "spoofed-admin-token") {
+        return {
+          uid: "spoof_uid",
+          email: "sidratulmuntahahumaysha@gmail.com",
+          email_verified: false,
+          name: "Spoof",
+        };
+      }
+      if (token === "customer-token") {
+        return {
+          uid: "cust_uid",
+          email: "customer@gmail.com",
+          email_verified: true,
+          name: "Customer",
+        };
+      }
+      if (token === "admin-token") {
+        return {
+          uid: "admin_uid",
+          email: "sidratulmuntahahumaysha@gmail.com",
+          email_verified: true,
+          name: "Admin",
+        };
+      }
+      throw new Error("Invalid token");
+    },
+  };
+
+  const app = createCloudConnectApp({ db, auth: fakeAuth });
+  const server = await new Promise((resolve) => {
+    const s = app.listen(0, "127.0.0.1", () => resolve(s));
+  });
+  try {
+    const port = server.address().port;
+    const base = `http://127.0.0.1:${port}`;
+
+    // Unverified admin email cannot elevate
+    const spoofStatus = await fetch(`${base}/v1/cloud/status`, {
+      headers: { Authorization: "Bearer spoofed-admin-token" },
+    });
+    assert.equal(spoofStatus.status, 200);
+    const spoofJson = await spoofStatus.json();
+    assert.equal(spoofJson.adminAuthorized, false);
+    assert.equal(spoofJson.role, "CUSTOMER");
+
+    const spoofConnect = await fetch(`${base}/v1/cloud/panels/connect`, {
+      method: "POST",
+      headers: { Authorization: "Bearer spoofed-admin-token", "Content-Type": "application/json" },
+      body: JSON.stringify({
+        panelUrl: "https://rocketinternet.ispdigital.cloud",
+        panelUsername: "a",
+        panelPassword: "b",
+      }),
+    });
+    assert.equal(spoofConnect.status, 403);
+
+    // Customer cannot access admin cloud sync/backup endpoints
+    for (const endpoint of [
+      "/v1/cloud/panels/connect",
+      "/v1/cloud/panels/test",
+      "/v1/cloud/panels/disconnect",
+      "/v1/cloud/sync/trigger",
+      "/v1/cloud/backup/create",
+      "/v1/cloud/backup/restore",
+    ]) {
+      const res = await fetch(`${base}${endpoint}`, {
+        method: "POST",
+        headers: { Authorization: "Bearer customer-token", "Content-Type": "application/json" },
+        body: JSON.stringify({ panelId: "p1", backupId: "b1" }),
+      });
+      assert.equal(res.status, 403, `Expected 403 for customer on ${endpoint}`);
+    }
+
+    // Disconnecting non-existent panel returns 404 cleanly
+    const missingPanel = await fetch(`${base}/v1/cloud/panels/disconnect`, {
+      method: "POST",
+      headers: { Authorization: "Bearer admin-token", "Content-Type": "application/json" },
+      body: JSON.stringify({ panelId: "does_not_exist" }),
+    });
+    assert.equal(missingPanel.status, 404);
+
+    // Account delete requires explicit phrase
+    const badDelete = await fetch(`${base}/v1/cloud/account/delete`, {
+      method: "POST",
+      headers: { Authorization: "Bearer customer-token", "Content-Type": "application/json" },
+      body: JSON.stringify({ confirmPhrase: "WRONG" }),
+    });
+    assert.equal(badDelete.status, 400);
+  } finally {
+    server.close();
+  }
+});
+
 
 

@@ -20,6 +20,10 @@ import java.io.BufferedReader
 import java.io.InputStreamReader
 import java.io.OutputStreamWriter
 import java.net.HttpURLConnection
+import java.net.Inet4Address
+import java.net.Inet6Address
+import java.net.InetAddress
+import java.net.URI
 import java.net.URL
 import java.security.MessageDigest
 import kotlinx.coroutines.CancellationException
@@ -38,10 +42,154 @@ class CloudConnectRepository(
     private val auth: FirebaseAuth = Firebase.auth
 ) {
     val backendBaseUrl: String
-        get() = BuildConfig.CLOUD_CONNECT_BASE_URL.trim().trimEnd('/')
+        get() = resolveConfiguredBackendUrl(appContext)
 
     fun isBackendConfigured(): Boolean =
-        backendBaseUrl.startsWith("https://", ignoreCase = true)
+        validateBackendBaseUrl(backendBaseUrl).isSuccess
+
+    fun hasSavedCustomBackendUrl(): Boolean =
+        !appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getString(KEY_VERIFIED_BACKEND_URL, null)
+            .isNullOrBlank()
+
+    fun clearCustomBackendUrl() {
+        appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .remove(KEY_VERIFIED_BACKEND_URL)
+            .apply()
+    }
+
+    suspend fun verifyBackendHealth(rawUrl: String): Result<BackendHealthReport> =
+        withContext(Dispatchers.IO) {
+            val cleanBase = validateBackendBaseUrl(rawUrl).getOrElse { err ->
+                return@withContext Result.failure(err)
+            }
+            var conn: HttpURLConnection? = null
+            try {
+                val url = URL("$cleanBase/health")
+                conn = (url.openConnection() as HttpURLConnection).apply {
+                    requestMethod = "GET"
+                    connectTimeout = 15_000
+                    readTimeout = 20_000
+                    instanceFollowRedirects = false
+                    setRequestProperty("Accept", "application/json")
+                }
+                val code = conn.responseCode
+                val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+                val rawBody = stream?.let {
+                    BufferedReader(InputStreamReader(it, Charsets.UTF_8)).use { br -> br.readText() }
+                }.orEmpty()
+                if (code !in 200..299) {
+                    val hint = if (code == 404) {
+                        "Cloud Backend is not deployed at this URL (HTTP 404). Deploy cloud-backend/ Firebase Functions first."
+                    } else {
+                        "Cloud Backend /health returned HTTP $code."
+                    }
+                    return@withContext Result.failure(IllegalStateException(hint))
+                }
+                parseHealthResponse(cleanBase, rawBody)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Result.failure(e)
+            } finally {
+                conn?.disconnect()
+            }
+        }
+
+    suspend fun verifyAndSaveBackendUrl(rawUrl: String): Result<BackendHealthReport> {
+        val healthRes = verifyBackendHealth(rawUrl)
+        healthRes.onSuccess { report ->
+            appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putString(KEY_VERIFIED_BACKEND_URL, report.baseUrl)
+                .apply()
+        }
+        return healthRes
+    }
+
+    suspend fun runLiveConnectivityDiagnostic(): Result<CloudConnectivityDiagnostic> =
+        withContext(Dispatchers.IO) {
+            val url = backendBaseUrl
+            if (validateBackendBaseUrl(url).isFailure) {
+                return@withContext Result.success(
+                    CloudConnectivityDiagnostic(
+                        urlConfigured = false,
+                        backendUrl = url,
+                        healthReachable = false,
+                        vaultConfigured = false,
+                        authVerified = false,
+                        adminAuthorized = false,
+                        errorMessage = "Cloud Connect Backend URL is not configured yet."
+                    )
+                )
+            }
+            val health = verifyBackendHealth(url).getOrElse { err ->
+                return@withContext Result.success(
+                    CloudConnectivityDiagnostic(
+                        urlConfigured = true,
+                        backendUrl = url,
+                        healthReachable = false,
+                        vaultConfigured = false,
+                        authVerified = false,
+                        adminAuthorized = false,
+                        errorMessage = err.message ?: "Backend /health check failed."
+                    )
+                )
+            }
+
+            val bootstrapRes = postBackend("/v1/cloud/account/bootstrap", JSONObject())
+            if (bootstrapRes.isFailure) {
+                return@withContext Result.success(
+                    CloudConnectivityDiagnostic(
+                        urlConfigured = true,
+                        backendUrl = health.baseUrl,
+                        healthReachable = true,
+                        vaultConfigured = health.vaultConfigured,
+                        authVerified = false,
+                        adminAuthorized = false,
+                        errorMessage = bootstrapRes.exceptionOrNull()?.message
+                            ?: "Firebase Auth bootstrap failed."
+                    )
+                )
+            }
+
+            val statusRes = getBackend("/v1/cloud/status")
+            statusRes.fold(
+                onSuccess = { json ->
+                    Result.success(
+                        CloudConnectivityDiagnostic(
+                            urlConfigured = true,
+                            backendUrl = health.baseUrl,
+                            healthReachable = true,
+                            vaultConfigured = json.optBoolean("vaultConfigured", health.vaultConfigured),
+                            authVerified = json.optBoolean("ok", true),
+                            adminAuthorized = json.optBoolean("adminAuthorized", false),
+                            role = json.optString("role", ""),
+                            activePanelId = json.optString("activePanelId", ""),
+                            syncStatus = json.optString("syncStatus", "DISCONNECTED")
+                        )
+                    )
+                },
+                onFailure = { err ->
+                    val bJson = bootstrapRes.getOrNull()
+                    Result.success(
+                        CloudConnectivityDiagnostic(
+                            urlConfigured = true,
+                            backendUrl = health.baseUrl,
+                            healthReachable = true,
+                            vaultConfigured = health.vaultConfigured,
+                            authVerified = true,
+                            adminAuthorized = bJson?.optString("role") == "ADMIN",
+                            role = bJson?.optString("role").orEmpty(),
+                            activePanelId = bJson?.optString("activePanelId").orEmpty(),
+                            syncStatus = "DISCONNECTED",
+                            errorMessage = err.message.orEmpty()
+                        )
+                    )
+                }
+            )
+        }
 
     @SuppressLint("HardwareIds")
     fun resolveCurrentDeviceId(): String {
@@ -394,12 +542,58 @@ class CloudConnectRepository(
             }
         }
 
+    private suspend fun getBackend(path: String): Result<JSONObject> =
+        withContext(Dispatchers.IO) {
+            val base = backendBaseUrl
+            if (validateBackendBaseUrl(base).isFailure) {
+                return@withContext Result.failure(
+                    IllegalStateException("Cloud Connect Backend URL is not configured yet.")
+                )
+            }
+            val user = auth.currentUser ?: return@withContext Result.failure(
+                IllegalStateException("Google Sign-In required.")
+            )
+            var conn: HttpURLConnection? = null
+            try {
+                val idToken = user.getIdToken(false).await()?.token.orEmpty()
+                if (idToken.isBlank()) {
+                    return@withContext Result.failure(IllegalStateException("Unable to verify Firebase ID token."))
+                }
+                val url = URL("$base$path")
+                conn = (url.openConnection() as HttpURLConnection).apply {
+                    requestMethod = "GET"
+                    connectTimeout = 15_000
+                    readTimeout = 20_000
+                    instanceFollowRedirects = false
+                    setRequestProperty("Authorization", "Bearer $idToken")
+                    setRequestProperty("Accept", "application/json")
+                }
+                val code = conn.responseCode
+                val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+                val rawBody = stream?.let {
+                    BufferedReader(InputStreamReader(it, Charsets.UTF_8)).use { br -> br.readText() }
+                }.orEmpty()
+                val json = runCatching { JSONObject(rawBody) }.getOrElse { JSONObject() }
+                if (code !in 200..299) {
+                    val errMsg = json.optString("error").ifBlank { "Cloud Connect error (HTTP $code)" }
+                    return@withContext Result.failure(IllegalStateException(errMsg))
+                }
+                Result.success(json)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Result.failure(e)
+            } finally {
+                conn?.disconnect()
+            }
+        }
+
     private suspend fun postBackend(path: String, payload: JSONObject): Result<JSONObject> =
         withContext(Dispatchers.IO) {
             if (!isBackendConfigured()) {
                 return@withContext Result.failure(
                     IllegalStateException(
-                        "Cloud Connect Backend URL is not configured yet. Deploy cloud-backend Functions and set CLOUD_CONNECT_BASE_URL in Secrets / .env."
+                        "Cloud Connect Backend URL is not configured yet. Deploy cloud-backend Functions and verify CLOUD_CONNECT_BASE_URL in Cloud Connect settings or .env."
                     )
                 )
             }
@@ -457,8 +651,100 @@ class CloudConnectRepository(
         Log.w(TAG, "CloudConnect observer ($label) failed", fsErr ?: error)
     }
 
-    private companion object {
-        const val TAG = "CloudConnectRepo"
+    companion object {
+        private const val TAG = "CloudConnectRepo"
+        private const val PREFS_NAME = "rocket_cloud_connect_prefs"
+        private const val KEY_VERIFIED_BACKEND_URL = "verified_cloud_connect_base_url"
+
+        const val DEFAULT_FIREBASE_FUNCTIONS_URL =
+            "https://asia-southeast1-gen-lang-client-0311178457.cloudfunctions.net/cloudConnectApi"
+
+        fun resolveConfiguredBackendUrl(context: Context): String {
+            val saved = context.applicationContext
+                .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .getString(KEY_VERIFIED_BACKEND_URL, null)
+                ?.trim()
+                ?.trimEnd('/')
+                .orEmpty()
+            if (saved.isNotBlank() && validateBackendBaseUrl(saved).isSuccess) {
+                return saved
+            }
+            return BuildConfig.CLOUD_CONNECT_BASE_URL.trim().trimEnd('/')
+        }
+
+        fun validateBackendBaseUrl(rawUrl: String): Result<String> {
+            val trimmed = rawUrl.trim().trimEnd('/')
+            if (trimmed.isBlank()) {
+                return Result.failure(IllegalArgumentException("Enter the deployed Cloud Functions HTTPS URL."))
+            }
+            if (!trimmed.startsWith("https://", ignoreCase = true)) {
+                return Result.failure(IllegalArgumentException("Cloud Backend URL must start with https://."))
+            }
+            val parsed = runCatching { URI(trimmed) }.getOrElse {
+                return Result.failure(IllegalArgumentException("Enter a valid HTTPS URL."))
+            }
+            if (!parsed.userInfo.isNullOrBlank()) {
+                return Result.failure(IllegalArgumentException("URL credentials are not allowed."))
+            }
+            val host = parsed.host?.lowercase()?.trim().orEmpty()
+            if (host.isBlank() || host == "localhost" || host.endsWith(".local") || host.endsWith(".internal")) {
+                return Result.failure(IllegalArgumentException("Private or loopback backend hosts are not allowed."))
+            }
+            if (isPrivateOrReservedHostLiteral(host)) {
+                return Result.failure(IllegalArgumentException("Private, loopback, or metadata IP addresses are not allowed."))
+            }
+            val normalizedPath = parsed.rawPath.orEmpty().trimEnd('/').removeSuffix("/health")
+            val portPart = if (parsed.port > 0 && parsed.port != 443) ":${parsed.port}" else ""
+            return Result.success("https://$host$portPart$normalizedPath")
+        }
+
+        private fun isPrivateOrReservedHostLiteral(host: String): Boolean {
+            val cleanHost = host.removePrefix("[").removeSuffix("]")
+            val isIpLiteral = cleanHost.contains(':') || cleanHost.matches(Regex("""^\d+\.\d+\.\d+\.\d+$"""))
+            if (!isIpLiteral) return false
+            val addr = runCatching { InetAddress.getByName(cleanHost) }.getOrNull() ?: return true
+            if (addr.isAnyLocalAddress || addr.isLoopbackAddress || addr.isLinkLocalAddress ||
+                addr.isSiteLocalAddress || addr.isMulticastAddress
+            ) {
+                return true
+            }
+            if (addr is Inet4Address) {
+                val b0 = addr.address[0].toInt() and 0xFF
+                val b1 = addr.address[1].toInt() and 0xFF
+                if (b0 == 0 || (b0 == 100 && b1 in 64..127) || (b0 == 169 && b1 == 254)) {
+                    return true
+                }
+            }
+            if (addr is Inet6Address) {
+                val b0 = addr.address[0].toInt() and 0xFF
+                if (b0 == 0xFC || b0 == 0xFD) return true
+            }
+            return false
+        }
+
+        fun parseHealthResponse(baseUrl: String, rawJson: String): Result<BackendHealthReport> {
+            val json = runCatching { JSONObject(rawJson) }.getOrElse {
+                return Result.failure(IllegalStateException("Invalid response from Cloud Backend /health endpoint."))
+            }
+            val ok = json.optBoolean("ok", false)
+            val service = json.optString("service").trim()
+            if (!ok || service != "rocket-cloud-connect") {
+                return Result.failure(
+                    IllegalStateException("URL does not belong to a healthy Rocket Cloud Connect service.")
+                )
+            }
+            return Result.success(
+                BackendHealthReport(
+                    baseUrl = baseUrl.trimEnd('/'),
+                    ok = true,
+                    service = service,
+                    region = json.optString("region", "asia-southeast1"),
+                    databaseId = json.optString("databaseId", ""),
+                    vaultConfigured = json.optBoolean("vaultConfigured", false),
+                    timestampMs = json.optLong("timestampMs", System.currentTimeMillis())
+                )
+            )
+        }
     }
 }
 
