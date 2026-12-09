@@ -7,6 +7,7 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.test.core.app.ApplicationProvider
 import com.google.firebase.FirebaseApp
+import com.google.firebase.FirebaseOptions
 import com.google.firebase.firestore.FirebaseFirestore
 import com.rocketisp.customer.ui.theme.RocketCareTheme
 import com.rocketisp.customer.updater.AppReleaseInfo
@@ -66,7 +67,17 @@ class CustomerInAppUpdateTest {
     @Test
     fun mandatoryUpdateDialog_hidesLaterButtonAndShowsInstallCta() {
         val context = ApplicationProvider.getApplicationContext<Context>()
-        val app = FirebaseApp.initializeApp(context) ?: FirebaseApp.getInstance()
+        if (FirebaseApp.getApps(context).isEmpty()) {
+            FirebaseApp.initializeApp(context) ?: FirebaseApp.initializeApp(
+                context,
+                FirebaseOptions.Builder()
+                    .setApplicationId("1:577070306230:android:697d9a51cf86cf0ecf2717")
+                    .setApiKey("test-api-key")
+                    .setProjectId("gen-lang-client-0311178457")
+                    .build()
+            )
+        }
+        val app = FirebaseApp.getInstance()
         val db = FirebaseFirestore.getInstance(app)
         val mandatory = AppReleaseInfo(
             appId = AppUpdateConstants.APP_ID_CARE,

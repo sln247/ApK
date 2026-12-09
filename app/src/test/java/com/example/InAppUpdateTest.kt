@@ -19,6 +19,8 @@ import com.example.updater.InAppUpdateManager
 import com.example.updater.VersionCheckScreenContent
 import com.example.updater.VersionCheckSummary
 import com.example.updater.VersionCheckUiState
+import com.google.firebase.FirebaseApp
+import com.google.firebase.FirebaseOptions
 import com.google.firebase.firestore.FirebaseFirestore
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -91,8 +93,17 @@ class InAppUpdateTest {
     @Test
     fun inAppUpdateDialog_hidesLaterButtonWhenMandatoryAndTriggersDismissWhenOptional() {
         val context = ApplicationProvider.getApplicationContext<Context>()
-        val mockDb = com.google.firebase.FirebaseApp.initializeApp(context)
-        val db = FirebaseFirestore.getInstance(mockDb ?: com.google.firebase.FirebaseApp.getInstance())
+        if (FirebaseApp.getApps(context).isEmpty()) {
+            FirebaseApp.initializeApp(context) ?: FirebaseApp.initializeApp(
+                context,
+                FirebaseOptions.Builder()
+                    .setApplicationId("1:577070306230:android:697d9a51cf86cf0ecf2717")
+                    .setApiKey("test-api-key")
+                    .setProjectId("gen-lang-client-0311178457")
+                    .build()
+            )
+        }
+        val db = FirebaseFirestore.getInstance(FirebaseApp.getInstance())
         var dismissed = false
         val optionalRelease = AppReleaseInfo(
             appId = AppUpdateConstants.APP_ID_MANAGER,

@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.google.firebase.FirebaseApp
+import com.google.firebase.FirebaseOptions
 import com.rocketisp.customer.data.CustomerPortalRepository
 import com.rocketisp.customer.data.CustomerSessionPrefs
 import com.rocketisp.customer.model.CloudDeviceInfo
@@ -26,7 +27,14 @@ class CustomerCloudRecoveryTest {
     fun setup() {
         context = ApplicationProvider.getApplicationContext()
         if (FirebaseApp.getApps(context).isEmpty()) {
-            FirebaseApp.initializeApp(context)
+            FirebaseApp.initializeApp(context) ?: FirebaseApp.initializeApp(
+                context,
+                FirebaseOptions.Builder()
+                    .setApplicationId("1:577070306230:android:697d9a51cf86cf0ecf2717")
+                    .setApiKey("test-api-key")
+                    .setProjectId("gen-lang-client-0311178457")
+                    .build()
+            )
         }
         CustomerSessionPrefs.clearSession(context)
     }

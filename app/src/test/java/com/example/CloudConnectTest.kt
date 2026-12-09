@@ -23,6 +23,7 @@ import com.example.cloudconnect.CloudSyncLogEntry
 import com.example.cloudconnect.IspPanelConfig
 import com.example.ui.theme.RocketIspTheme
 import com.google.firebase.FirebaseApp
+import com.google.firebase.FirebaseOptions
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -43,7 +44,14 @@ class CloudConnectTest {
     fun initFirebase() {
         val ctx = ApplicationProvider.getApplicationContext<android.content.Context>()
         if (FirebaseApp.getApps(ctx).isEmpty()) {
-            FirebaseApp.initializeApp(ctx)
+            FirebaseApp.initializeApp(ctx) ?: FirebaseApp.initializeApp(
+                ctx,
+                FirebaseOptions.Builder()
+                    .setApplicationId("1:577070306230:android:697d9a51cf86cf0ecf2717")
+                    .setApiKey("test-api-key")
+                    .setProjectId("gen-lang-client-0311178457")
+                    .build()
+            )
         }
     }
 
