@@ -19,6 +19,8 @@ debug.keystore
 *.jks
 *.keystore
 keystore.properties
+google-services-base64.txt
+keystore_base64.txt
 *-debug.log
 cloud-backend/node_modules/
 cloud-backend/dist/
