@@ -18,7 +18,10 @@ local.properties
 debug.keystore
 *.jks
 *.keystore
+*.p12
 keystore.properties
+release-keystore*
+rocket-release-keystore*
 google-services-base64.txt
 keystore_base64.txt
 *-debug.log
