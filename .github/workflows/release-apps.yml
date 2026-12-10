@@ -1,0 +1,197 @@
+name: Release Rocket ISP Ecosystem (Coordinated)
+
+on:
+  push:
+    branches:
+      - main
+      - master
+  workflow_dispatch:
+    inputs:
+      release_notes:
+        description: "Optional shared release notes"
+        required: false
+        default: ""
+      mandatory:
+        description: "Force mandatory update prompt"
+        type: boolean
+        required: false
+        default: false
+
+concurrency:
+  group: release-apps-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  release_manager:
+    name: Build & Release Rocket ISP Manager (:app)
+    permissions:
+      contents: write
+    uses: ./.github/workflows/release-manager.yml
+    with:
+      release_notes: ${{ inputs.release_notes || '' }}
+      mandatory: ${{ inputs.mandatory || false }}
+    secrets: inherit
+
+  release_care:
+    name: Build & Release Rocket Care (:customerapp)
+    permissions:
+      contents: write
+    uses: ./.github/workflows/release-care.yml
+    with:
+      release_notes: ${{ inputs.release_notes || '' }}
+      mandatory: ${{ inputs.mandatory || false }}
+    secrets: inherit
+
+  publish_latest_build:
+    name: Publish Rolling latest-build Release
+    needs:
+      - release_manager
+      - release_care
+    if: success() && github.ref_type != 'tag'
+    concurrency:
+      group: release-latest-build
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Download Manager release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ needs.release_manager.outputs.artifact_name }}
+          path: latest-assets/manager
+
+      - name: Download Care release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ needs.release_care.outputs.artifact_name }}
+          path: latest-assets/care
+
+      - name: Validate and stage APKs & combined release-manifest.json
+        env:
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          mkdir -p latest-assets/apks latest-assets/manifest
+
+          cp latest-assets/manager/*.apk latest-assets/apks/
+          cp latest-assets/manager/*.apk.sha256 latest-assets/apks/
+          cp latest-assets/care/*.apk latest-assets/apks/
+          cp latest-assets/care/*.apk.sha256 latest-assets/apks/
+
+          python3 - <<'PY'
+          import hashlib, json, os
+
+          def load_app_entry(manifest_path: str, app_id: str) -> dict:
+              if not os.path.isfile(manifest_path):
+                  raise SystemExit(f"ERROR: Missing manifest file: {manifest_path}")
+              with open(manifest_path, "r", encoding="utf-8") as f:
+                  data = json.load(f)
+              entry = (data.get("apps") or {}).get(app_id)
+              if not isinstance(entry, dict):
+                  raise SystemExit(f"ERROR: Missing '{app_id}' entry in {manifest_path}")
+              asset_name = str(entry.get("assetName") or "").strip()
+              if not asset_name:
+                  raise SystemExit(f"ERROR: Missing assetName for '{app_id}' in {manifest_path}")
+              staged_apk = os.path.join("latest-assets", "apks", asset_name)
+              if not os.path.isfile(staged_apk):
+                  raise SystemExit(f"ERROR: Staged APK '{staged_apk}' not found for '{app_id}'")
+              with open(staged_apk, "rb") as af:
+                  actual_sha = hashlib.sha256(af.read()).hexdigest().lower()
+              expected_sha = str(entry.get("sha256") or "").strip().lower()
+              if expected_sha != actual_sha:
+                  raise SystemExit(f"ERROR: SHA-256 mismatch for {staged_apk}: manifest={expected_sha} actual={actual_sha}")
+              return entry
+
+          mgr_entry = load_app_entry(
+              "latest-assets/manager/manager-release-manifest.json",
+              "rocket_isp_manager",
+          )
+          care_entry = load_app_entry(
+              "latest-assets/care/care-release-manifest.json",
+              "rocket_care",
+          )
+
+          combined = {
+              "repo": os.environ["GH_REPO"],
+              "tag": "latest-build",
+              "apps": {
+                  "rocket_isp_manager": mgr_entry,
+                  "rocket_care": care_entry,
+              },
+          }
+          with open("latest-assets/manifest/release-manifest.json", "w", encoding="utf-8") as f:
+              json.dump(combined, f, indent=2)
+          print("Validated both APKs and built combined release-manifest.json.")
+          PY
+
+      - name: Ensure rolling latest-build Release exists and prune legacy per-app manifests
+        env:
+          GH_TOKEN: ${{ secrets.GH_RELEASE_TOKEN || secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          set +e
+          VIEW_OUT=$(gh release view latest-build --repo "${GH_REPO}" --json assets 2>&1)
+          VIEW_CODE=$?
+          set -e
+          if [ "$VIEW_CODE" -ne 0 ]; then
+            if printf '%s' "$VIEW_OUT" | grep -qiE "release not found|not found"; then
+              gh release create latest-build \
+                --repo "${GH_REPO}" \
+                --target "${{ github.sha }}" \
+                --title "Rocket ISP Latest Signed APKs" \
+                --notes "Latest signed release APKs (Rocket-ISP-Manager.apk & Rocket-Care.apk) built from ${{ github.ref_name }}."
+            else
+              printf '%s\n' "$VIEW_OUT" >&2
+              exit "$VIEW_CODE"
+            fi
+          else
+            LEGACY_ASSETS=$(printf '%s' "$VIEW_OUT" | python3 -c '
+          import json, sys
+          data = json.load(sys.stdin)
+          legacy = {"manager-release-manifest.json", "care-release-manifest.json"}
+          for a in data.get("assets", []):
+              name = a.get("name", "")
+              if name in legacy:
+                  print(name)
+          ')
+            for asset in $LEGACY_ASSETS; do
+              gh release delete-asset latest-build "$asset" --repo "${GH_REPO}" --yes
+            done
+          fi
+
+      - name: Upload Manager & Care APKs first to latest-build
+        uses: softprops/action-gh-release@v2
+        with:
+          token: ${{ secrets.GH_RELEASE_TOKEN || secrets.GITHUB_TOKEN }}
+          tag_name: latest-build
+          name: "Rocket ISP Latest Signed APKs"
+          target_commitish: ${{ github.sha }}
+          make_latest: false
+          fail_on_unmatched_files: true
+          files: |
+            latest-assets/apks/RocketISPManager.apk
+            latest-assets/apks/RocketISPManager.apk.sha256
+            latest-assets/apks/Rocket-ISP-Manager.apk
+            latest-assets/apks/Rocket-ISP-Manager.apk.sha256
+            latest-assets/apks/RocketCare.apk
+            latest-assets/apks/RocketCare.apk.sha256
+            latest-assets/apks/Rocket-Care.apk
+            latest-assets/apks/Rocket-Care.apk.sha256
+
+      - name: Publish combined release-manifest.json last to latest-build
+        uses: softprops/action-gh-release@v2
+        with:
+          token: ${{ secrets.GH_RELEASE_TOKEN || secrets.GITHUB_TOKEN }}
+          tag_name: latest-build
+          name: "Rocket ISP Latest Signed APKs"
+          target_commitish: ${{ github.sha }}
+          make_latest: true
+          fail_on_unmatched_files: true
+          files: |
+            latest-assets/manifest/release-manifest.json

@@ -16,6 +16,7 @@ import com.rocketisp.customer.updater.InAppUpdateDialog
 import com.rocketisp.customer.updater.InAppUpdateManager
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -319,5 +320,200 @@ class CustomerInAppUpdateTest {
             .performScrollTo()
             .performClick()
         assertEquals(candidate, promptedRelease)
+    }
+
+    @Test
+    fun githubUpdater_selectsCareManifestAndCombinedManifestWithoutManagerShadowing() {
+        val multiManifestReleaseJson = """
+            {
+              "tag_name": "latest-build",
+              "draft": false,
+              "assets": [
+                {"name": "manager-release-manifest.json", "browser_download_url": "https://github.com/sln247/ApK/releases/download/latest-build/manager-release-manifest.json", "size": 520},
+                {"name": "care-release-manifest.json", "browser_download_url": "https://github.com/sln247/ApK/releases/download/latest-build/care-release-manifest.json", "size": 512},
+                {"name": "release-manifest.json", "browser_download_url": "https://github.com/sln247/ApK/releases/download/latest-build/release-manifest.json", "size": 1024},
+                {"name": "RocketCare.apk", "browser_download_url": "https://github.com/sln247/ApK/releases/download/latest-build/RocketCare.apk", "size": 18000000}
+              ]
+            }
+        """.trimIndent()
+        assertEquals(
+            "https://github.com/sln247/ApK/releases/download/latest-build/care-release-manifest.json",
+            GitHubReleaseUpdater.findManifestAssetUrl(
+                multiManifestReleaseJson,
+                AppUpdateConstants.APP_ID_CARE
+            )
+        )
+
+        val managerThenCombinedReleaseJson = """
+            {
+              "tag_name": "latest-build",
+              "draft": false,
+              "assets": [
+                {"name": "manager-release-manifest.json", "browser_download_url": "https://github.com/sln247/ApK/releases/download/latest-build/manager-release-manifest.json", "size": 520},
+                {"name": "release-manifest.json", "browser_download_url": "https://github.com/sln247/ApK/releases/download/latest-build/release-manifest.json", "size": 1024},
+                {"name": "RocketCare.apk", "browser_download_url": "https://github.com/sln247/ApK/releases/download/latest-build/RocketCare.apk", "size": 18000000},
+                {"name": "RocketISPManager.apk", "browser_download_url": "https://github.com/sln247/ApK/releases/download/latest-build/RocketISPManager.apk", "size": 24000000}
+              ]
+            }
+        """.trimIndent()
+        assertEquals(
+            "https://github.com/sln247/ApK/releases/download/latest-build/release-manifest.json",
+            GitHubReleaseUpdater.findManifestAssetUrl(
+                managerThenCombinedReleaseJson,
+                AppUpdateConstants.APP_ID_CARE
+            )
+        )
+
+        val managerOnlyManifestReleaseJson = """
+            {
+              "tag_name": "manager-v1.5.0",
+              "draft": false,
+              "assets": [
+                {"name": "manager-release-manifest.json", "browser_download_url": "https://github.com/sln247/ApK/releases/download/manager-v1.5.0/manager-release-manifest.json", "size": 520},
+                {"name": "RocketISPManager.apk", "browser_download_url": "https://github.com/sln247/ApK/releases/download/manager-v1.5.0/RocketISPManager.apk", "size": 24000000}
+              ]
+            }
+        """.trimIndent()
+        assertNull(
+            GitHubReleaseUpdater.findManifestAssetUrl(
+                managerOnlyManifestReleaseJson,
+                AppUpdateConstants.APP_ID_CARE
+            )
+        )
+
+        val careSha = "5".repeat(64)
+        val careCert = "6".repeat(64)
+        val combinedManifest = """
+            {
+              "repo": "sln247/ApK",
+              "tag": "latest-build",
+              "apps": {
+                "rocket_isp_manager": {
+                  "appId": "rocket_isp_manager",
+                  "packageName": "com.rocketisp.manager",
+                  "versionCode": 25,
+                  "versionName": "1.2.15",
+                  "assetName": "RocketISPManager.apk"
+                },
+                "rocket_care": {
+                  "appId": "rocket_care",
+                  "appName": "Rocket Care",
+                  "packageName": "com.rocketisp.customer",
+                  "versionCode": 27,
+                  "versionName": "1.2.17",
+                  "assetName": "RocketCare.apk",
+                  "sha256": "$careSha",
+                  "sizeBytes": 18000789,
+                  "signingCertSha256": "$careCert",
+                  "mandatory": false,
+                  "minSupportedVersionCode": 11,
+                  "releaseNotes": "Combined latest-build Care release"
+                }
+              }
+            }
+        """.trimIndent()
+
+        val parsedCare = GitHubReleaseUpdater.parseGitHubReleaseJson(
+            releaseJson = managerThenCombinedReleaseJson,
+            manifestJson = combinedManifest,
+            repo = "sln247/ApK",
+            appId = AppUpdateConstants.APP_ID_CARE,
+            currentVersionCode = 12,
+            currentVersionName = "1.2.0"
+        )!!
+        assertEquals(27, parsedCare.versionCode)
+        assertEquals("1.2.17", parsedCare.versionName)
+        assertEquals("com.rocketisp.customer", parsedCare.packageName)
+        assertEquals("https://github.com/sln247/ApK/releases/download/latest-build/RocketCare.apk", parsedCare.apkDownloadUrl)
+        assertEquals(careSha, parsedCare.apkSha256)
+        assertEquals(careCert, parsedCare.signingCertSha256)
+        assertEquals(11, parsedCare.minSupportedVersionCode)
+    }
+
+    @Test
+    fun githubUpdater_rejectsMissingOrInvalidCareManifestEntries() {
+        val releaseJson = """
+            {
+              "tag_name": "latest-build",
+              "draft": false,
+              "assets": [
+                {"name": "RocketCare.apk", "browser_download_url": "https://github.com/sln247/ApK/releases/download/latest-build/RocketCare.apk", "size": 18000000},
+                {"name": "RocketISPManager.apk", "browser_download_url": "https://github.com/sln247/ApK/releases/download/latest-build/RocketISPManager.apk", "size": 24000000}
+              ]
+            }
+        """.trimIndent()
+
+        val managerOnlyManifest = """
+            {
+              "apps": {
+                "rocket_isp_manager": {
+                  "appId": "rocket_isp_manager",
+                  "packageName": "com.rocketisp.manager",
+                  "versionCode": 25,
+                  "versionName": "1.2.15",
+                  "assetName": "RocketISPManager.apk"
+                }
+              }
+            }
+        """.trimIndent()
+        assertNull(
+            GitHubReleaseUpdater.parseGitHubReleaseJson(
+                releaseJson = releaseJson,
+                manifestJson = managerOnlyManifest,
+                repo = "sln247/ApK",
+                appId = AppUpdateConstants.APP_ID_CARE,
+                currentVersionCode = 3,
+                currentVersionName = "1.2"
+            )
+        )
+
+        val missingApkManifest = """
+            {
+              "apps": {
+                "rocket_care": {
+                  "appId": "rocket_care",
+                  "packageName": "com.rocketisp.customer",
+                  "versionCode": 25,
+                  "versionName": "1.2.15",
+                  "assetName": "MissingCare.apk"
+                }
+              }
+            }
+        """.trimIndent()
+        assertNull(
+            GitHubReleaseUpdater.parseGitHubReleaseJson(
+                releaseJson = releaseJson,
+                manifestJson = missingApkManifest,
+                repo = "sln247/ApK",
+                appId = AppUpdateConstants.APP_ID_CARE,
+                currentVersionCode = 3,
+                currentVersionName = "1.2"
+            )
+        )
+
+        val badShaManifest = """
+            {
+              "apps": {
+                "rocket_care": {
+                  "appId": "rocket_care",
+                  "packageName": "com.rocketisp.customer",
+                  "versionCode": 25,
+                  "versionName": "1.2.15",
+                  "assetName": "RocketCare.apk",
+                  "sha256": "invalid-sha"
+                }
+              }
+            }
+        """.trimIndent()
+        assertNull(
+            GitHubReleaseUpdater.parseGitHubReleaseJson(
+                releaseJson = releaseJson,
+                manifestJson = badShaManifest,
+                repo = "sln247/ApK",
+                appId = AppUpdateConstants.APP_ID_CARE,
+                currentVersionCode = 3,
+                currentVersionName = "1.2"
+            )
+        )
     }
 }

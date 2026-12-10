@@ -2,9 +2,6 @@ name: Release Rocket ISP Manager (:app)
 
 on:
   push:
-    branches:
-      - main
-      - master
     tags:
       - "manager-v*"
   workflow_dispatch:
@@ -35,6 +32,51 @@ on:
         type: boolean
         required: false
         default: false
+  workflow_call:
+    inputs:
+      version_name:
+        description: "Manager release version name"
+        required: false
+        type: string
+        default: ""
+      version_code:
+        description: "Optional explicit Manager versionCode"
+        required: false
+        type: string
+        default: ""
+      min_supported_version_code:
+        description: "Optional minimum supported Manager versionCode"
+        required: false
+        type: string
+        default: "0"
+      release_notes:
+        description: "Release notes for Rocket ISP Manager"
+        required: false
+        type: string
+        default: ""
+      mandatory:
+        description: "Force mandatory update prompt"
+        required: false
+        type: boolean
+        default: false
+      is_rollback:
+        description: "Mark this release as a forward-version rollback build"
+        required: false
+        type: boolean
+        default: false
+    outputs:
+      artifact_name:
+        description: "Uploaded Manager workflow artifact name"
+        value: ${{ jobs.build_and_release_manager.outputs.artifact_name }}
+      version_code:
+        description: "Resolved Manager versionCode"
+        value: ${{ jobs.build_and_release_manager.outputs.version_code }}
+      version_name:
+        description: "Resolved Manager versionName"
+        value: ${{ jobs.build_and_release_manager.outputs.version_name }}
+      tag_name:
+        description: "Published Manager release tag"
+        value: ${{ jobs.build_and_release_manager.outputs.tag_name }}
 
 concurrency:
   group: release-manager-${{ github.ref }}
@@ -47,6 +89,13 @@ jobs:
   build_and_release_manager:
     name: Build, Verify & Release Rocket ISP Manager
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      artifact_name: rocket-isp-manager-release-${{ steps.meta.outputs.version_code }}
+      version_code: ${{ steps.meta.outputs.version_code }}
+      version_name: ${{ steps.meta.outputs.version_name }}
+      tag_name: ${{ steps.meta.outputs.tag_name }}
 
     steps:
       - name: Checkout monorepo
@@ -196,35 +245,26 @@ jobs:
           KEYSTORE_FILE="${RUNNER_TEMP}/rocket-release.jks"
           rm -f "$KEYSTORE_FILE"
 
-          if [ -n "$KEYSTORE_B64" ] && [ -n "$STORE_PASSWORD" ] && [ -n "$KEY_PASSWORD" ]; then
-            printf '%s' "$KEYSTORE_B64" | tr -d '\n\r ' | base64 -d > "$KEYSTORE_FILE"
-            if [ ! -s "$KEYSTORE_FILE" ]; then
-              echo "::error::Decoded keystore file is empty."
-              exit 1
-            fi
-            EFFECTIVE_ALIAS="$KEY_ALIAS"
-            export EFFECTIVE_STORE_PASS="$STORE_PASSWORD"
-          else
-            echo "::warning::RELEASE_KEYSTORE_BASE64 secret is missing; generating an ephemeral keystore. Google Sign-In (CredentialManager) requires the release signing SHA-1/SHA-256 to be registered in Firebase Console—configure RELEASE_KEYSTORE_BASE64 for production Google Sign-In."
-            TEMP_PASS="RocketTemp_$(openssl rand -hex 12)"
-            echo "::add-mask::${TEMP_PASS}"
-            EFFECTIVE_ALIAS="upload"
-            export EFFECTIVE_STORE_PASS="${STORE_PASSWORD:-$TEMP_PASS}"
-            export EFFECTIVE_KEY_PASS="${KEY_PASSWORD:-$EFFECTIVE_STORE_PASS}"
-
-            keytool -genkeypair -v \
-              -keystore "$KEYSTORE_FILE" \
-              -alias "$EFFECTIVE_ALIAS" \
-              -keyalg RSA \
-              -keysize 2048 \
-              -validity 10000 \
-              -storepass:env EFFECTIVE_STORE_PASS \
-              -keypass:env EFFECTIVE_KEY_PASS \
-              -dname "CN=Rocket ISP, OU=Mobile, O=Rocket, L=Dhaka, S=Dhaka, C=BD"
-
-            echo "temp_store_password=${EFFECTIVE_STORE_PASS}" >> "$GITHUB_OUTPUT"
-            echo "temp_key_password=${EFFECTIVE_KEY_PASS}" >> "$GITHUB_OUTPUT"
+          if [ -z "$KEYSTORE_B64" ]; then
+            echo "::error::Missing required GitHub Repository Secret: RELEASE_KEYSTORE_BASE64. Refusing to sign a release without the production keystore."
+            exit 1
           fi
+          if [ -z "$STORE_PASSWORD" ]; then
+            echo "::error::Missing required GitHub Repository Secret: STORE_PASSWORD (or RELEASE_KEYSTORE_PASSWORD)."
+            exit 1
+          fi
+          if [ -z "$KEY_PASSWORD" ]; then
+            echo "::error::Missing required GitHub Repository Secret: KEY_PASSWORD (or RELEASE_KEYSTORE_PASSWORD)."
+            exit 1
+          fi
+
+          printf '%s' "$KEYSTORE_B64" | tr -d '\n\r ' | base64 -d > "$KEYSTORE_FILE"
+          if [ ! -s "$KEYSTORE_FILE" ]; then
+            echo "::error::Decoded keystore file is empty."
+            exit 1
+          fi
+          EFFECTIVE_ALIAS="$KEY_ALIAS"
+          export EFFECTIVE_STORE_PASS="$STORE_PASSWORD"
 
           KEYTOOL_OUT=$(keytool -list -v -keystore "$KEYSTORE_FILE" -storepass:env EFFECTIVE_STORE_PASS -alias "$EFFECTIVE_ALIAS")
           if [ -z "$KEYTOOL_OUT" ]; then
@@ -243,11 +283,12 @@ jobs:
       - name: Compute independent Manager version metadata
         id: meta
         env:
-          INPUT_VERSION_NAME: ${{ github.event.inputs.version_name }}
-          INPUT_VERSION_CODE: ${{ github.event.inputs.version_code }}
-          INPUT_MIN_SUPPORTED: ${{ github.event.inputs.min_supported_version_code }}
-          INPUT_NOTES: ${{ github.event.inputs.release_notes }}
+          INPUT_VERSION_NAME: ${{ inputs.version_name || github.event.inputs.version_name }}
+          INPUT_VERSION_CODE: ${{ inputs.version_code || github.event.inputs.version_code }}
+          INPUT_MIN_SUPPORTED: ${{ inputs.min_supported_version_code || github.event.inputs.min_supported_version_code }}
+          INPUT_NOTES: ${{ inputs.release_notes || github.event.inputs.release_notes }}
         run: |
+          set -euo pipefail
           BASE_CODE=$(awk -F'=' '/^VERSION_CODE=/{gsub(/[^0-9]/,"",$2); print $2}' app/version.properties | tail -n 1)
           BASE_NAME=$(awk -F'=' '/^VERSION_NAME=/{gsub(/[\r\n ]/,"",$2); print $2}' app/version.properties | tail -n 1)
           BASE_CODE=${BASE_CODE:-3}
@@ -293,10 +334,11 @@ jobs:
       - name: Build Signed Release APK (:app)
         env:
           KEYSTORE_PATH: ${{ runner.temp }}/rocket-release.jks
-          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD || secrets.RELEASE_KEYSTORE_PASSWORD || steps.keystore.outputs.temp_store_password }}
-          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD || secrets.RELEASE_KEY_PASSWORD || steps.keystore.outputs.temp_key_password }}
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD || secrets.RELEASE_KEYSTORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD || secrets.RELEASE_KEY_PASSWORD }}
           CLOUD_CONNECT_BASE_URL: ${{ secrets.CLOUD_CONNECT_BASE_URL || vars.CLOUD_CONNECT_BASE_URL }}
         run: |
+          set -euo pipefail
           ./gradlew :app:assembleRelease \
             -PmanagerVersionCode="${{ steps.meta.outputs.version_code }}" \
             -PmanagerVersionName="${{ steps.meta.outputs.version_name }}" \
@@ -314,10 +356,11 @@ jobs:
           DL_URL: "https://github.com/${{ github.repository }}/releases/download/${{ steps.meta.outputs.tag_name }}/RocketISPManager.apk"
           GH_REPO: ${{ github.repository }}
           MIN_SUPPORTED: ${{ steps.meta.outputs.min_supported }}
-          MANDATORY: ${{ github.event.inputs.mandatory || 'false' }}
-          IS_ROLLBACK: ${{ github.event.inputs.is_rollback || 'false' }}
-          RELEASE_NOTES: ${{ github.event.inputs.release_notes || 'Rocket ISP Manager signed release build.' }}
+          MANDATORY: ${{ inputs.mandatory || github.event.inputs.mandatory || 'false' }}
+          IS_ROLLBACK: ${{ inputs.is_rollback || github.event.inputs.is_rollback || 'false' }}
+          RELEASE_NOTES: ${{ inputs.release_notes || github.event.inputs.release_notes || 'Rocket ISP Manager signed release build.' }}
         run: |
+          set -euo pipefail
           mkdir -p release-assets
           cp app/build/outputs/apk/release/app-release.apk release-assets/RocketISPManager.apk
           cp app/build/outputs/apk/release/app-release.apk release-assets/Rocket-ISP-Manager.apk
@@ -364,13 +407,17 @@ jobs:
 
           AAPT2=$(find "${SDK_DIR}/build-tools" -name "aapt2" | sort -V | tail -n 1)
           if [ -n "$AAPT2" ]; then
-            APK_STRINGS=$("$AAPT2" dump strings release-assets/Rocket-ISP-Manager.apk)
+            APK_STRINGS_FILE=$(mktemp "${RUNNER_TEMP:-/tmp}/manager-apk-strings.XXXXXX")
+            trap 'rm -f "$APK_STRINGS_FILE"' EXIT
+            "$AAPT2" dump strings release-assets/Rocket-ISP-Manager.apk > "$APK_STRINGS_FILE"
             for req in "gen-lang-client-0311178457" "1:577070306230:android:47ce4b11745f8c15cf2717" "577070306230-dni98d2t0v28jvtrbfta8jn2r394tj6s.apps.googleusercontent.com" "ai-studio-android-rocketis-72e6d9ff-5bf5-48e3-964a-c148e6508971"; do
-              if ! printf '%s\n' "$APK_STRINGS" | grep -Fq "$req"; then
+              if ! grep -Fq -- "$req" "$APK_STRINGS_FILE"; then
                 echo "::error::Built APK is missing required Firebase resource '$req'. Check google-services.json and strings.xml."
                 exit 1
               fi
             done
+            rm -f "$APK_STRINGS_FILE"
+            trap - EXIT
             echo "Verified all Firebase & OAuth resources are embedded inside Rocket-ISP-Manager.apk."
           fi
 
@@ -445,43 +492,18 @@ jobs:
       - name: Publish GitHub Release (Rocket ISP Manager)
         uses: softprops/action-gh-release@v2
         with:
+          token: ${{ secrets.GH_RELEASE_TOKEN || secrets.GITHUB_TOKEN }}
           tag_name: ${{ steps.meta.outputs.tag_name }}
           name: "Rocket ISP Manager v${{ steps.meta.outputs.version_name }} (Build ${{ steps.meta.outputs.version_code }})"
           make_latest: false
+          fail_on_unmatched_files: true
           body: |
             Signed release build for **Rocket ISP Manager** (`com.rocketisp.manager`).
             - rocket_isp_manager_versionCode: ${{ steps.meta.outputs.version_code }}
             - versionName: ${{ steps.meta.outputs.version_name }}
-            - mandatory: ${{ github.event.inputs.mandatory || 'false' }}
+            - mandatory: ${{ inputs.mandatory || github.event.inputs.mandatory || 'false' }}
             - minSupportedVersionCode: ${{ steps.meta.outputs.min_supported }}
             - signingCertSha256: `${{ steps.keystore.outputs.cert_sha256 }}`
-          files: |
-            release-assets/Rocket-ISP-Manager.apk
-            release-assets/Rocket-ISP-Manager.apk.sha256
-            release-assets/RocketISPManager.apk
-            release-assets/RocketISPManager.apk.sha256
-            release-assets/manager-release-manifest.json
-
-      - name: Ensure rolling latest-build GitHub Release exists
-        if: github.ref_type != 'tag'
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          if ! gh release view latest-build >/dev/null 2>&1; then
-            gh release create latest-build \
-              --target "${{ github.sha }}" \
-              --title "Rocket ISP Latest Signed APKs" \
-              --notes "Latest signed release APKs (Rocket-ISP-Manager.apk & Rocket-Care.apk) built from ${{ github.ref_name }}." || true
-            sleep 2
-            gh release view latest-build >/dev/null
-          fi
-
-      - name: Attach Rocket-ISP-Manager.apk to latest-build GitHub Release
-        if: github.ref_type != 'tag'
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: latest-build
-          make_latest: true
           files: |
             release-assets/Rocket-ISP-Manager.apk
             release-assets/Rocket-ISP-Manager.apk.sha256
@@ -494,6 +516,7 @@ jobs:
           CLOUD_CONNECT_BASE_URL: ${{ secrets.CLOUD_CONNECT_BASE_URL || vars.CLOUD_CONNECT_BASE_URL }}
           CLOUD_CONNECT_CI_TOKEN: ${{ secrets.CLOUD_CONNECT_CI_TOKEN }}
         run: |
+          set -euo pipefail
           if [ -z "$CLOUD_CONNECT_BASE_URL" ] || [ -z "$CLOUD_CONNECT_CI_TOKEN" ]; then
             echo "::notice::Skipping central update server publish because CLOUD_CONNECT_BASE_URL or CLOUD_CONNECT_CI_TOKEN is not configured."
             exit 0
