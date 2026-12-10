@@ -28,9 +28,44 @@ import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.webkit.JavascriptInterface
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.WebAssetOff
+import androidx.compose.material3.Button
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.swiperefreshlayout.widget.SwipeRefreshLayout
 import com.example.R
@@ -63,80 +98,111 @@ fun RocketWebViewContainer(
     onHttpError: ((statusCode: Int, failingUrl: String) -> Unit)? = null,
     onAutoSyncPayload: ((String) -> Unit)? = null
 ) {
-    AndroidView(
-        factory = { context ->
-            val webView = webViewHolder.getOrCreateWebView(context) { createdWebView ->
-                configureWebView(
-                    context = context,
-                    webView = createdWebView,
-                    isPopup = false,
-                    isDesktopModeProvider = { webViewHolder.isDesktopMode },
-                    onPageStarted = onPageStarted,
-                    onProgressChanged = onProgressChanged,
-                    onPageFinished = onPageFinished,
-                    onTitleChanged = onTitleChanged,
-                    onMainFrameError = onMainFrameError,
-                    onHttpError = onHttpError,
-                    onShowJsDialog = onShowJsDialog,
-                    onOpenFileChooser = onOpenFileChooser,
-                    onCreatePopupWindow = { resultMsg ->
-                        val popupWebView = SafeActionModeWebView(context).apply {
+    val context = LocalContext.current
+    var retryTick by remember { mutableIntStateOf(0) }
+    var webViewFailed by remember { mutableStateOf(false) }
+    var webViewErrorMessage by remember { mutableStateOf<String?>(null) }
+
+    val preparedWebView = remember(webViewHolder, retryTick) {
+        val created = webViewHolder.getOrCreateWebViewOrNull(context) { createdWebView ->
+            configureWebView(
+                context = context,
+                webView = createdWebView,
+                isPopup = false,
+                isDesktopModeProvider = { webViewHolder.isDesktopMode },
+                onPageStarted = onPageStarted,
+                onProgressChanged = onProgressChanged,
+                onPageFinished = onPageFinished,
+                onTitleChanged = onTitleChanged,
+                onMainFrameError = onMainFrameError,
+                onHttpError = onHttpError,
+                onShowJsDialog = onShowJsDialog,
+                onOpenFileChooser = onOpenFileChooser,
+                onCreatePopupWindow = { resultMsg ->
+                    val popupWebView = runCatching {
+                        SafeActionModeWebView(context).apply {
                             layoutParams = ViewGroup.LayoutParams(
                                 ViewGroup.LayoutParams.MATCH_PARENT,
                                 ViewGroup.LayoutParams.MATCH_PARENT
                             )
                         }
-                        configureWebView(
-                            context = context,
-                            webView = popupWebView,
-                            isPopup = true,
-                            isDesktopModeProvider = { webViewHolder.isDesktopMode },
-                            onPageStarted = { _, _ -> },
-                            onProgressChanged = {},
-                            onPageFinished = { _, _, _ -> },
-                            onTitleChanged = {},
-                            onMainFrameError = { _, _, _, _ -> },
-                            onHttpError = null,
-                            onShowJsDialog = onShowJsDialog,
-                            onOpenFileChooser = onOpenFileChooser,
-                            onCreatePopupWindow = { _ -> false },
-                            onClosePopupWindow = onClosePopupWindow,
-                            onDownloadStarted = onDownloadStarted,
-                            onBlobSaved = onBlobSaved,
-                            onDownloadFailed = onDownloadFailed,
-                            onExternalIntentError = onExternalIntentError,
-                            onPopupExternalNavigation = onClosePopupWindow
-                        )
-                        onCreatePopupWindow(popupWebView)
-                        val transport = resultMsg?.obj as? WebView.WebViewTransport
-                        if (transport != null) {
-                            transport.webView = popupWebView
-                            resultMsg.sendToTarget()
-                            true
-                        } else {
-                            onClosePopupWindow()
-                            false
-                        }
-                    },
-                    onClosePopupWindow = onClosePopupWindow,
-                    onDownloadStarted = onDownloadStarted,
-                    onBlobSaved = onBlobSaved,
-                    onDownloadFailed = onDownloadFailed,
-                    onExternalIntentError = onExternalIntentError,
-                    onAutoSyncPayload = onAutoSyncPayload,
-                    autoSyncState = webViewHolder,
-                    onPopupExternalNavigation = {}
-                )
-                createdWebView.post {
-                    if (createdWebView.url.isNullOrBlank()) {
-                        createdWebView.loadUrl(webViewHolder.initialUrl)
+                    }.getOrNull()
+                    if (popupWebView == null) {
+                        onExternalIntentError(context.getString(R.string.webview_unavailable_title))
+                        return@configureWebView false
                     }
+                    configureWebView(
+                        context = context,
+                        webView = popupWebView,
+                        isPopup = true,
+                        isDesktopModeProvider = { webViewHolder.isDesktopMode },
+                        onPageStarted = { _, _ -> },
+                        onProgressChanged = {},
+                        onPageFinished = { _, _, _ -> },
+                        onTitleChanged = {},
+                        onMainFrameError = { _, _, _, _ -> },
+                        onHttpError = null,
+                        onShowJsDialog = onShowJsDialog,
+                        onOpenFileChooser = onOpenFileChooser,
+                        onCreatePopupWindow = { _ -> false },
+                        onClosePopupWindow = onClosePopupWindow,
+                        onDownloadStarted = onDownloadStarted,
+                        onBlobSaved = onBlobSaved,
+                        onDownloadFailed = onDownloadFailed,
+                        onExternalIntentError = onExternalIntentError,
+                        onPopupExternalNavigation = onClosePopupWindow
+                    )
+                    onCreatePopupWindow(popupWebView)
+                    val transport = resultMsg?.obj as? WebView.WebViewTransport
+                    if (transport != null) {
+                        transport.webView = popupWebView
+                        resultMsg.sendToTarget()
+                        true
+                    } else {
+                        onClosePopupWindow()
+                        false
+                    }
+                },
+                onClosePopupWindow = onClosePopupWindow,
+                onDownloadStarted = onDownloadStarted,
+                onBlobSaved = onBlobSaved,
+                onDownloadFailed = onDownloadFailed,
+                onExternalIntentError = onExternalIntentError,
+                onAutoSyncPayload = onAutoSyncPayload,
+                autoSyncState = webViewHolder,
+                onPopupExternalNavigation = {}
+            )
+            createdWebView.post {
+                if (createdWebView.url.isNullOrBlank()) {
+                    createdWebView.loadUrl(webViewHolder.initialUrl)
                 }
             }
+        }
+        webViewFailed = (created == null)
+        webViewErrorMessage = webViewHolder.lastCreationError
+        created
+    }
 
+    if (preparedWebView == null || webViewFailed) {
+        if (isVisible) {
+            WebViewUnavailableFallback(
+                detailMessage = webViewErrorMessage,
+                onRetry = { retryTick++ },
+                onOpenExternal = {
+                    launchExternalUri(context, Uri.parse(webViewHolder.initialUrl), onExternalIntentError)
+                },
+                modifier = modifier.testTag("${containerTestTag}_fallback")
+            )
+        }
+        return
+    }
+
+    AndroidView(
+        factory = { viewContext ->
+            val webView = preparedWebView
             (webView.parent as? ViewGroup)?.removeView(webView)
 
-            SwipeRefreshLayout(context).apply {
+            SwipeRefreshLayout(viewContext).apply {
                 layoutParams = ViewGroup.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.MATCH_PARENT
@@ -180,10 +246,105 @@ fun RocketWebViewContainer(
     )
 }
 
+@Composable
+internal fun WebViewUnavailableFallback(
+    detailMessage: String?,
+    onRetry: () -> Unit,
+    onOpenExternal: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = modifier
+            .fillMaxSize()
+            .padding(24.dp)
+    ) {
+        Surface(
+            color = MaterialTheme.colorScheme.surface,
+            shape = RoundedCornerShape(22.dp),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                modifier = Modifier.padding(24.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.WebAssetOff,
+                    contentDescription = stringResource(R.string.webview_unavailable_title),
+                    tint = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.size(44.dp)
+                )
+                Spacer(modifier = Modifier.height(14.dp))
+                Text(
+                    text = stringResource(R.string.webview_unavailable_title),
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    textAlign = TextAlign.Center
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(
+                    text = stringResource(R.string.webview_unavailable_description),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center
+                )
+                if (!detailMessage.isNullOrBlank()) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Text(
+                        text = detailMessage,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                        textAlign = TextAlign.Center
+                    )
+                }
+                Spacer(modifier = Modifier.height(18.dp))
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    OutlinedButton(
+                        onClick = onRetry,
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Refresh,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(stringResource(R.string.webview_retry_button))
+                    }
+                    Button(
+                        onClick = onOpenExternal,
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(stringResource(R.string.webview_open_external_button))
+                    }
+                }
+            }
+        }
+    }
+}
+
 class WebViewHolder(
     val initialUrl: String = UrlPolicy.BASE_URL
 ) {
     var webView: WebView? = null
+        private set
+
+    var lastCreationError: String? = null
         private set
 
     var isDesktopMode: Boolean = false
@@ -194,21 +355,32 @@ class WebViewHolder(
 
     private var defaultUserAgent: String? = null
 
-    fun getOrCreateWebView(context: Context, onCreated: (WebView) -> Unit): WebView {
+    fun getOrCreateWebViewOrNull(context: Context, onCreated: (WebView) -> Unit): WebView? {
         val existing = webView
         if (existing != null) return existing
 
-        val created = SafeActionModeWebView(context).apply {
-            layoutParams = ViewGroup.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.MATCH_PARENT
-            )
-            setBackgroundColor(0xFF0A1C32.toInt())
+        return try {
+            val created = SafeActionModeWebView(context).apply {
+                layoutParams = ViewGroup.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT
+                )
+                setBackgroundColor(0xFF0A1C32.toInt())
+            }
+            defaultUserAgent = runCatching { created.settings.userAgentString }.getOrNull()
+            webView = created
+            lastCreationError = null
+            onCreated(created)
+            created
+        } catch (err: Throwable) {
+            lastCreationError = err.localizedMessage ?: err::class.java.simpleName
+            null
         }
-        defaultUserAgent = created.settings.userAgentString
-        webView = created
-        onCreated(created)
-        return created
+    }
+
+    fun getOrCreateWebView(context: Context, onCreated: (WebView) -> Unit): WebView {
+        return getOrCreateWebViewOrNull(context, onCreated)
+            ?: throw IllegalStateException(lastCreationError ?: "WebView unavailable")
     }
 
     fun syncDesktopModeState(enabled: Boolean) {
@@ -264,12 +436,20 @@ class WebViewHolder(
 
     fun resetSessionAndLoad(url: String) {
         if (!UrlPolicy.isAllowedHttpsUrl(url)) return
-        val cookieManager = CookieManager.getInstance()
-        cookieManager.removeAllCookies {
-            cookieManager.flush()
-            webView?.post {
-                webView?.loadUrl(url)
+        val cm = runCatching { CookieManager.getInstance() }.getOrNull()
+        if (cm == null) {
+            webView?.post { webView?.loadUrl(url) }
+            return
+        }
+        runCatching {
+            cm.removeAllCookies {
+                runCatching { cm.flush() }
+                webView?.post {
+                    webView?.loadUrl(url)
+                }
             }
+        }.onFailure {
+            webView?.post { webView?.loadUrl(url) }
         }
     }
 
@@ -280,23 +460,23 @@ class WebViewHolder(
     }
 
     fun onResume() {
-        webView?.onResume()
+        runCatching { webView?.onResume() }
     }
 
     fun onPause() {
         val current = webView ?: return
         (current as? SafeActionModeWebView)?.finishActiveFloatingActionMode()
-        CookieManager.getInstance().flush()
-        current.onPause()
+        runCatching { CookieManager.getInstance()?.flush() }
+        runCatching { current.onPause() }
     }
 
     fun destroy() {
         val wv = webView ?: return
         (wv as? SafeActionModeWebView)?.finishActiveFloatingActionMode()
-        CookieManager.getInstance().flush()
+        runCatching { CookieManager.getInstance()?.flush() }
         (wv.parent as? ViewGroup)?.removeView(wv)
-        wv.stopLoading()
-        wv.destroy()
+        runCatching { wv.stopLoading() }
+        runCatching { wv.destroy() }
         webView = null
     }
 }
@@ -325,9 +505,11 @@ private fun configureWebView(
     autoSyncState: WebViewHolder? = null,
     onPopupExternalNavigation: () -> Unit
 ) {
-    CookieManager.getInstance().apply {
-        setAcceptCookie(true)
-        setAcceptThirdPartyCookies(webView, true)
+    runCatching {
+        CookieManager.getInstance()?.apply {
+            setAcceptCookie(true)
+            setAcceptThirdPartyCookies(webView, true)
+        }
     }
 
     webView.settings.apply {
@@ -431,7 +613,7 @@ private fun configureWebView(
 
         override fun onPageFinished(view: WebView?, url: String?) {
             super.onPageFinished(view, url)
-            CookieManager.getInstance().flush()
+            runCatching { CookieManager.getInstance()?.flush() }
             if (isDesktopModeProvider() && view != null) {
                 applyDesktopViewport(view)
             }

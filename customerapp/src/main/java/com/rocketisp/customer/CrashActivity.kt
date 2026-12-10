@@ -1,5 +1,6 @@
 package com.rocketisp.customer
 
+import android.app.ActivityManager
 import android.app.Application
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -9,6 +10,9 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Process
 import android.util.Log
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.TextView
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
@@ -33,7 +37,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.BugReport
@@ -48,6 +51,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -55,21 +59,38 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import com.rocketisp.customer.ui.components.ProvideSafeTextToolbar
-import com.rocketisp.customer.ui.theme.RocketCareTheme
+import java.io.File
 import java.io.PrintWriter
 import java.io.StringWriter
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.system.exitProcess
+
+data class PersistedCareCrashReport(
+    val title: String,
+    val summary: String,
+    val stackTrace: String,
+    val timestampMs: Long
+)
 
 object RocketCareCrashHandler {
     private const val TAG = "RocketCareCrashHandler"
+    private const val CRASH_PREFS = "rocket_care_crash_prefs"
+    private const val KEY_PENDING = "pending_crash"
+    private const val KEY_TITLE = "crash_title"
+    private const val KEY_SUMMARY = "crash_summary"
+    private const val KEY_TRACE = "crash_trace"
+    private const val KEY_TIMESTAMP = "crash_timestamp_ms"
+    private const val REPORT_FILE_NAME = "last_crash_report.txt"
+    private const val MAX_RECOVERY_AGE_MS = 10 * 60 * 1000L
 
     @Volatile
     private var installed = false
+    private val handlingCrash = AtomicBoolean(false)
 
     fun install(context: Context) {
         if (installed) return
@@ -78,8 +99,13 @@ object RocketCareCrashHandler {
             val appContext = context.applicationContext ?: context
             val previousHandler = Thread.getDefaultUncaughtExceptionHandler()
             Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
+                if (!handlingCrash.compareAndSet(false, true)) {
+                    previousHandler?.uncaughtException(thread, throwable)
+                    return@setDefaultUncaughtExceptionHandler
+                }
                 val handled = launchCrashScreen(appContext, thread, throwable)
                 if (handled) {
+                    runCatching { Thread.sleep(300L) }
                     Process.killProcess(Process.myPid())
                     exitProcess(10)
                 } else {
@@ -98,6 +124,8 @@ object RocketCareCrashHandler {
         return try {
             val sw = StringWriter()
             throwable.printStackTrace(PrintWriter(sw))
+            val title = throwable::class.java.simpleName.ifBlank { "RuntimeException" }
+            val summary = throwable.message ?: "Unexpected application error"
             val fullTrace = buildDiagnosticReport(
                 appName = "Rocket Care",
                 threadName = thread.name,
@@ -105,21 +133,87 @@ object RocketCareCrashHandler {
                 stackTrace = sw.toString()
             )
             Log.e(TAG, "Uncaught exception captured by RocketCareCrashHandler:\n$fullTrace")
-            val intent = Intent(context, CrashActivity::class.java).apply {
-                addFlags(
-                    Intent.FLAG_ACTIVITY_NEW_TASK or
-                        Intent.FLAG_ACTIVITY_CLEAR_TASK or
-                        Intent.FLAG_ACTIVITY_NO_ANIMATION
-                )
-                putExtra(CrashActivity.EXTRA_ERROR_TITLE, throwable::class.java.simpleName.ifBlank { "RuntimeException" })
-                putExtra(CrashActivity.EXTRA_ERROR_SUMMARY, throwable.message ?: "Unexpected application error")
-                putExtra(CrashActivity.EXTRA_STACK_TRACE, fullTrace)
-            }
+            persistCrashReport(context, title, summary, fullTrace)
+
+            val intent = buildCrashIntent(context, title, summary, fullTrace)
             context.startActivity(intent)
             true
         } catch (err: Throwable) {
             Log.e(TAG, "Failed to launch CrashActivity", err)
             false
+        }
+    }
+
+    internal fun buildCrashIntent(
+        context: Context,
+        title: String,
+        summary: String,
+        stackTrace: String
+    ): Intent = Intent(context, CrashActivity::class.java).apply {
+        addFlags(
+            Intent.FLAG_ACTIVITY_NEW_TASK or
+                Intent.FLAG_ACTIVITY_CLEAR_TASK or
+                Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED or
+                Intent.FLAG_ACTIVITY_NO_ANIMATION
+        )
+        putExtra(CrashActivity.EXTRA_ERROR_TITLE, title)
+        putExtra(CrashActivity.EXTRA_ERROR_SUMMARY, summary)
+        putExtra(CrashActivity.EXTRA_STACK_TRACE, stackTrace)
+    }
+
+    internal fun persistCrashReport(
+        context: Context,
+        title: String,
+        summary: String,
+        fullTrace: String
+    ) {
+        val now = System.currentTimeMillis()
+        runCatching {
+            context.getSharedPreferences(CRASH_PREFS, Context.MODE_PRIVATE)
+                .edit()
+                .putBoolean(KEY_PENDING, true)
+                .putString(KEY_TITLE, title)
+                .putString(KEY_SUMMARY, summary)
+                .putString(KEY_TRACE, fullTrace)
+                .putLong(KEY_TIMESTAMP, now)
+                .commit()
+        }
+        runCatching {
+            File(context.filesDir, REPORT_FILE_NAME).writeText(fullTrace)
+        }
+    }
+
+    fun readPersistedCrashReport(context: Context): PersistedCareCrashReport? {
+        return runCatching {
+            val prefs = context.applicationContext.getSharedPreferences(CRASH_PREFS, Context.MODE_PRIVATE)
+            if (!prefs.getBoolean(KEY_PENDING, false)) return null
+            val ts = prefs.getLong(KEY_TIMESTAMP, 0L)
+            if (ts <= 0L || (System.currentTimeMillis() - ts) > MAX_RECOVERY_AGE_MS) {
+                clearPendingCrashReport(context)
+                return null
+            }
+            val title = prefs.getString(KEY_TITLE, "").orEmpty().ifBlank { "Unexpected Error" }
+            val summary = prefs.getString(KEY_SUMMARY, "").orEmpty()
+                .ifBlank { "An unexpected runtime error interrupted the previous session." }
+            val trace = prefs.getString(KEY_TRACE, "").orEmpty().ifBlank {
+                runCatching { File(context.applicationContext.filesDir, REPORT_FILE_NAME).readText() }.getOrDefault("")
+            }.ifBlank { "$title: $summary" }
+            PersistedCareCrashReport(title = title, summary = summary, stackTrace = trace, timestampMs = ts)
+        }.getOrNull()
+    }
+
+    fun consumePendingCrashIntent(context: Context): Intent? {
+        val report = readPersistedCrashReport(context) ?: return null
+        clearPendingCrashReport(context)
+        return buildCrashIntent(context, report.title, report.summary, report.stackTrace)
+    }
+
+    fun clearPendingCrashReport(context: Context) {
+        runCatching {
+            context.applicationContext.getSharedPreferences(CRASH_PREFS, Context.MODE_PRIVATE)
+                .edit()
+                .remove(KEY_PENDING)
+                .apply()
         }
     }
 
@@ -142,13 +236,28 @@ object RocketCareCrashHandler {
     }
 
     fun isCrashProcess(context: Context): Boolean {
-        val processName = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            Application.getProcessName()
-        } else {
-            ""
-        }
+        val processName = resolveCurrentProcessName(context)
         return processName.endsWith(":crash") ||
             processName == "${context.packageName}:crash"
+    }
+
+    private fun resolveCurrentProcessName(context: Context): String {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val apiName = runCatching { Application.getProcessName() }.getOrNull()
+            if (!apiName.isNullOrBlank()) return apiName
+        }
+        val cmdline = runCatching {
+            File("/proc/self/cmdline").readText().trim { it <= ' ' || it == '\u0000' }
+        }.getOrNull()
+        if (!cmdline.isNullOrBlank()) return cmdline
+
+        val pid = Process.myPid()
+        val am = runCatching {
+            context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+        }.getOrNull()
+        return runCatching {
+            am?.runningAppProcesses?.firstOrNull { it.pid == pid }?.processName
+        }.getOrNull().orEmpty()
     }
 }
 
@@ -157,24 +266,32 @@ class CrashActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        enableEdgeToEdge(
-            statusBarStyle = SystemBarStyle.dark(0xFF071B55.toInt()),
-            navigationBarStyle = SystemBarStyle.light(
-                0xFFFFFFFF.toInt(),
-                0xFF071B55.toInt()
+        runCatching {
+            enableEdgeToEdge(
+                statusBarStyle = SystemBarStyle.dark(0xFF071B55.toInt()),
+                navigationBarStyle = SystemBarStyle.light(
+                    0xFFFFFFFF.toInt(),
+                    0xFF071B55.toInt()
+                )
             )
-        )
+        }
+
+        val persisted = RocketCareCrashHandler.readPersistedCrashReport(this)
+        RocketCareCrashHandler.clearPendingCrashReport(this)
 
         val errorTitle = intent.getStringExtra(EXTRA_ERROR_TITLE).orEmpty()
+            .ifBlank { persisted?.title.orEmpty() }
             .ifBlank { "Unexpected Error" }
         val errorSummary = intent.getStringExtra(EXTRA_ERROR_SUMMARY).orEmpty()
+            .ifBlank { persisted?.summary.orEmpty() }
             .ifBlank { "An unexpected runtime error prevented the screen from continuing." }
         val stackTrace = intent.getStringExtra(EXTRA_STACK_TRACE).orEmpty()
+            .ifBlank { persisted?.stackTrace.orEmpty() }
             .ifBlank { "$errorTitle: $errorSummary" }
 
-        setContent {
-            RocketCareTheme(darkTheme = false) {
-                ProvideSafeTextToolbar {
+        val composeOk = runCatching {
+            setContent {
+                MaterialTheme(colorScheme = SafeCareCrashLightColors) {
                     CrashDiagnosticsScreen(
                         errorTitle = errorTitle,
                         errorSummary = errorSummary,
@@ -183,17 +300,56 @@ class CrashActivity : ComponentActivity() {
                             copyReportToClipboard(stackTrace)
                         },
                         onRestartApp = {
-                            val restartIntent = Intent(this, CustomerMainActivity::class.java).apply {
-                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
-                            }
-                            startActivity(restartIntent)
-                            finish()
-                            exitProcess(0)
+                            restartMainActivity()
                         }
                     )
                 }
             }
+        }.isSuccess
+
+        if (!composeOk) {
+            renderEmergencyFallbackView(errorTitle, errorSummary, stackTrace)
         }
+    }
+
+    private fun restartMainActivity() {
+        RocketCareCrashHandler.clearPendingCrashReport(this)
+        val restartIntent = Intent(this, CustomerMainActivity::class.java).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
+            putExtra(EXTRA_SKIP_CRASH_CHECK, true)
+        }
+        startActivity(restartIntent)
+        finish()
+        exitProcess(0)
+    }
+
+    private fun renderEmergencyFallbackView(
+        errorTitle: String,
+        errorSummary: String,
+        stackTrace: String
+    ) {
+        val scroll = ScrollView(this).apply {
+            setBackgroundColor(0xFFF5F8FF.toInt())
+            setPadding(36, 72, 36, 48)
+        }
+        val column = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        val header = TextView(this).apply {
+            text = "Rocket Care Diagnostics\n$errorTitle"
+            textSize = 18f
+            setTextColor(0xFF071B55.toInt())
+        }
+        val body = TextView(this).apply {
+            text = "\n$errorSummary\n\n$stackTrace"
+            textSize = 12f
+            setTextIsSelectable(true)
+            setTextColor(0xFF1E293B.toInt())
+        }
+        column.addView(header)
+        column.addView(body)
+        scroll.addView(column)
+        setContentView(scroll)
     }
 
     private fun copyReportToClipboard(report: String): Boolean {
@@ -208,8 +364,24 @@ class CrashActivity : ComponentActivity() {
         const val EXTRA_ERROR_TITLE = "extra_error_title"
         const val EXTRA_ERROR_SUMMARY = "extra_error_summary"
         const val EXTRA_STACK_TRACE = "extra_stack_trace"
+        const val EXTRA_SKIP_CRASH_CHECK = "extra_skip_crash_check"
     }
 }
+
+private val SafeCareCrashLightColors = lightColorScheme(
+    primary = Color(0xFF155EEF),
+    onPrimary = Color.White,
+    background = Color(0xFFF5F8FF),
+    onBackground = Color(0xFF0F172A),
+    surface = Color.White,
+    onSurface = Color(0xFF0F172A),
+    surfaceVariant = Color(0xFFEEF4FF),
+    onSurfaceVariant = Color(0xFF334155),
+    error = Color(0xFFDC2626),
+    errorContainer = Color(0xFFFEF2F2),
+    onErrorContainer = Color(0xFF7F1D1D),
+    outlineVariant = Color(0xFFD6E4FF)
+)
 
 @Composable
 private fun CrashDiagnosticsScreen(
@@ -262,14 +434,14 @@ private fun CrashDiagnosticsScreen(
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = "Rocket Care Diagnostics",
-                            style = MaterialTheme.typography.titleMedium,
+                            style = MaterialTheme.typography.titleMedium.copy(fontFamily = FontFamily.SansSerif),
                             fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.onErrorContainer
                         )
                         Spacer(modifier = Modifier.height(2.dp))
                         Text(
                             text = errorTitle,
-                            style = MaterialTheme.typography.labelLarge,
+                            style = MaterialTheme.typography.labelLarge.copy(fontFamily = FontFamily.SansSerif),
                             color = MaterialTheme.colorScheme.error,
                             fontWeight = FontWeight.SemiBold
                         )
@@ -285,7 +457,7 @@ private fun CrashDiagnosticsScreen(
             ) {
                 Text(
                     text = errorSummary,
-                    style = MaterialTheme.typography.bodyMedium,
+                    style = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.SansSerif),
                     color = MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier.padding(14.dp)
                 )
@@ -299,20 +471,18 @@ private fun CrashDiagnosticsScreen(
                     .fillMaxWidth()
                     .weight(1f)
             ) {
-                SelectionContainer {
-                    Text(
-                        text = stackTrace,
-                        style = MaterialTheme.typography.bodySmall.copy(
-                            fontFamily = FontFamily.Monospace
-                        ),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .verticalScroll(rememberScrollState())
-                            .horizontalScroll(rememberScrollState())
-                            .padding(12.dp)
-                    )
-                }
+                Text(
+                    text = stackTrace,
+                    style = MaterialTheme.typography.bodySmall.copy(
+                        fontFamily = FontFamily.Monospace
+                    ),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .verticalScroll(rememberScrollState())
+                        .horizontalScroll(rememberScrollState())
+                        .padding(12.dp)
+                )
             }
 
             Row(
@@ -338,7 +508,10 @@ private fun CrashDiagnosticsScreen(
                         modifier = Modifier.size(18.dp)
                     )
                     Spacer(modifier = Modifier.width(8.dp))
-                    Text(if (copied) "Copied Error" else "Copy Error")
+                    Text(
+                        text = if (copied) "Copied Error" else "Copy Error",
+                        fontFamily = FontFamily.SansSerif
+                    )
                 }
 
                 OutlinedButton(
@@ -354,7 +527,7 @@ private fun CrashDiagnosticsScreen(
                         modifier = Modifier.size(18.dp)
                     )
                     Spacer(modifier = Modifier.width(8.dp))
-                    Text("Restart App")
+                    Text("Restart App", fontFamily = FontFamily.SansSerif)
                 }
             }
         }

@@ -18,8 +18,9 @@ interface ConnectivityObserver {
 
 class AndroidConnectivityObserver(context: Context) : ConnectivityObserver {
 
-    private val connectivityManager =
-        context.applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+    private val connectivityManager: ConnectivityManager? = runCatching {
+        context.applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+    }.getOrNull()
 
     private val _isOnline = MutableStateFlow(readCurrentConnectivity())
     override val isOnline: StateFlow<Boolean> = _isOnline.asStateFlow()
@@ -54,7 +55,7 @@ class AndroidConnectivityObserver(context: Context) : ConnectivityObserver {
 
     init {
         runCatching {
-            connectivityManager.registerDefaultNetworkCallback(networkCallback)
+            connectivityManager?.registerDefaultNetworkCallback(networkCallback)
         }
     }
 
@@ -64,7 +65,7 @@ class AndroidConnectivityObserver(context: Context) : ConnectivityObserver {
 
     override fun unregister() {
         runCatching {
-            connectivityManager.unregisterNetworkCallback(networkCallback)
+            connectivityManager?.unregisterNetworkCallback(networkCallback)
         }
     }
 
@@ -75,22 +76,24 @@ class AndroidConnectivityObserver(context: Context) : ConnectivityObserver {
         return online
     }
 
-    private fun readCurrentConnectivity(): Boolean {
-        val activeNetwork = connectivityManager.activeNetwork ?: return false
-        val capabilities = connectivityManager.getNetworkCapabilities(activeNetwork) ?: return false
-        return capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+    private fun readCurrentConnectivity(): Boolean = runCatching {
+        val cm = connectivityManager ?: return false
+        val activeNetwork = cm.activeNetwork ?: return false
+        val capabilities = cm.getNetworkCapabilities(activeNetwork) ?: return false
+        capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
             (capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) ||
                 capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
                 capabilities.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) ||
                 capabilities.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) ||
                 capabilities.hasTransport(NetworkCapabilities.TRANSPORT_VPN))
-    }
+    }.getOrDefault(false)
 
-    private fun readTransportLabel(): String {
-        val activeNetwork = connectivityManager.activeNetwork ?: return "Offline"
-        val capabilities = connectivityManager.getNetworkCapabilities(activeNetwork) ?: return "Offline"
-        return resolveTransportLabel(capabilities)
-    }
+    private fun readTransportLabel(): String = runCatching {
+        val cm = connectivityManager ?: return "Offline"
+        val activeNetwork = cm.activeNetwork ?: return "Offline"
+        val capabilities = cm.getNetworkCapabilities(activeNetwork) ?: return "Offline"
+        resolveTransportLabel(capabilities)
+    }.getOrDefault("Offline")
 
     private fun resolveTransportLabel(capabilities: NetworkCapabilities): String {
         if (!capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) {

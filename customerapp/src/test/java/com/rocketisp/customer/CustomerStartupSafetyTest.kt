@@ -83,4 +83,28 @@ class CustomerStartupSafetyTest {
         assertNotNull(activity)
         assertEquals("IllegalStateException", activity.intent.getStringExtra(CrashActivity.EXTRA_ERROR_TITLE))
     }
+
+    @Test
+    fun crashHandler_persistsAndConsumesPendingCrashReport() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        assertFalse(RocketCareCrashHandler.isCrashProcess(context))
+
+        RocketCareCrashHandler.clearPendingCrashReport(context)
+        assertNull(RocketCareCrashHandler.consumePendingCrashIntent(context))
+
+        RocketCareCrashHandler.persistCrashReport(
+            context = context,
+            title = "IllegalStateException",
+            summary = "Simulated Rocket Care startup failure",
+            fullTrace = "java.lang.IllegalStateException: Simulated Rocket Care startup failure"
+        )
+
+        val recoveredIntent = RocketCareCrashHandler.consumePendingCrashIntent(context)
+        assertNotNull(recoveredIntent)
+        assertEquals("IllegalStateException", recoveredIntent?.getStringExtra(CrashActivity.EXTRA_ERROR_TITLE))
+        assertNull(RocketCareCrashHandler.consumePendingCrashIntent(context))
+
+        val emptyIntentActivity = Robolectric.buildActivity(CrashActivity::class.java, Intent(context, CrashActivity::class.java)).setup().get()
+        assertNotNull(emptyIntentActivity)
+    }
 }

@@ -194,4 +194,8 @@
     <string name="cloud_connect_bootstrapping">Initializing multi-device cloud account…</string>
     <string name="cloud_connect_backend_missing_notice">Cloud Connect Backend URL is not configured yet. Deploy cloud-backend Functions and set CLOUD_CONNECT_BASE_URL in AI Studio Secrets or .env to enable encrypted Panel Vault and autonomous server sync.</string>
     <string name="cloud_connect_delete_data_button">Delete Cloud Account Data</string>
+    <string name="webview_unavailable_title">Android System WebView Unavailable</string>
+    <string name="webview_unavailable_description">Android System WebView is currently updating, disabled, or missing on this device. Native PPPoE tools remain available, or you can open the portal in your browser.</string>
+    <string name="webview_retry_button">Retry WebView</string>
+    <string name="webview_open_external_button">Open in Browser</string>
 </resources>

@@ -48,7 +48,7 @@ object DownloadHelper {
             setMimeType(resolvedMimeType)
             setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
 
-            val cookies = CookieManager.getInstance().getCookie(url)
+            val cookies = runCatching { CookieManager.getInstance()?.getCookie(url) }.getOrNull()
             if (!cookies.isNullOrBlank()) {
                 addRequestHeader("Cookie", cookies)
             }
@@ -63,8 +63,9 @@ object DownloadHelper {
             }
         }
 
-        val downloadManager = context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
-        val downloadId = downloadManager.enqueue(request)
+        val downloadManager = context.getSystemService(Context.DOWNLOAD_SERVICE) as? DownloadManager
+            ?: return null
+        val downloadId = runCatching { downloadManager.enqueue(request) }.getOrNull() ?: return null
         return downloadId to fileName
     }
 
@@ -156,7 +157,8 @@ object DownloadHelper {
     }
 
     fun queryCompletedDownload(context: Context, downloadId: Long): DownloadedFileInfo? {
-        val downloadManager = context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
+        val downloadManager = context.getSystemService(Context.DOWNLOAD_SERVICE) as? DownloadManager
+            ?: return null
         val query = DownloadManager.Query().setFilterById(downloadId)
         downloadManager.query(query)?.use { cursor ->
             if (cursor.moveToFirst()) {

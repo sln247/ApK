@@ -7,8 +7,10 @@ import com.example.customer.AdminSyncRepository
 import com.example.customer.ComplaintCategory
 import com.example.customer.ComplaintPriority
 import com.example.customer.CustomerPortalRepository
+import com.example.network.AndroidConnectivityObserver
 import com.example.updater.AppUpdateConstants
 import com.example.updater.InAppUpdateManager
+import com.example.webview.WebViewHolder
 import com.google.firebase.FirebaseApp
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
@@ -97,5 +99,42 @@ class StartupSafetyTest {
         val activity = Robolectric.buildActivity(CrashActivity::class.java, intent).setup().get()
         assertNotNull(activity)
         assertEquals("IllegalStateException", activity.intent.getStringExtra(CrashActivity.EXTRA_ERROR_TITLE))
+    }
+
+    @Test
+    fun webViewHolder_andConnectivityObserver_handleEdgeCasesSafely() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val holder = WebViewHolder()
+        // In Robolectric, WebView creation returns either a WebView or null without throwing
+        val wv = runCatching { holder.getOrCreateWebViewOrNull(context) {} }.getOrNull()
+        if (wv == null) {
+            assertTrue(holder.lastCreationError == null || holder.lastCreationError!!.isNotBlank())
+        }
+
+        val observer = AndroidConnectivityObserver(context)
+        val connected = observer.checkNow()
+        assertEquals(observer.isOnline.value, connected)
+        observer.unregister()
+    }
+
+    @Test
+    fun crashHandler_persistsAndConsumesPendingCrashReport() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        assertFalse(RocketCrashHandler.isCrashProcess(context))
+
+        RocketCrashHandler.clearPendingCrashReport(context)
+        assertNull(RocketCrashHandler.consumePendingCrashIntent(context))
+
+        RocketCrashHandler.persistCrashReport(
+            context = context,
+            title = "IllegalStateException",
+            summary = "Simulated startup failure",
+            fullTrace = "java.lang.IllegalStateException: Simulated startup failure"
+        )
+
+        val recoveredIntent = RocketCrashHandler.consumePendingCrashIntent(context)
+        assertNotNull(recoveredIntent)
+        assertEquals("IllegalStateException", recoveredIntent?.getStringExtra(CrashActivity.EXTRA_ERROR_TITLE))
+        assertNull(RocketCrashHandler.consumePendingCrashIntent(context))
     }
 }

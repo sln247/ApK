@@ -137,10 +137,23 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        enableEdgeToEdge(
-            statusBarStyle = SystemBarStyle.dark(0xFF0A1C32.toInt()),
-            navigationBarStyle = SystemBarStyle.dark(0xFF0A1C32.toInt())
-        )
+        if (!isChangingConfigurations &&
+            !intent.getBooleanExtra(CrashActivity.EXTRA_SKIP_CRASH_CHECK, false)
+        ) {
+            RocketCrashHandler.consumePendingCrashIntent(this)?.let { crashIntent ->
+                if (runCatching { startActivity(crashIntent) }.isSuccess) {
+                    finish()
+                    return
+                }
+            }
+        }
+
+        runCatching {
+            enableEdgeToEdge(
+                statusBarStyle = SystemBarStyle.dark(0xFF0A1C32.toInt()),
+                navigationBarStyle = SystemBarStyle.dark(0xFF0A1C32.toInt())
+            )
+        }
 
         setContent {
             val viewModel: MainViewModel = viewModel(

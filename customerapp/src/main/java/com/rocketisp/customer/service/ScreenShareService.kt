@@ -465,7 +465,7 @@ class ScreenShareService : Service() {
         )
 
         return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setSmallIcon(R.mipmap.ic_launcher)
+            .setSmallIcon(R.drawable.ic_notification)
             .setContentTitle("Screen Sharing Active")
             .setContentText("Sharing screen for ID/IP $subscriberId with ISP Admin")
             .setOngoing(true)
@@ -522,10 +522,12 @@ class ScreenShareService : Service() {
                 putExtra(EXTRA_SUBSCRIBER_ID, subscriberId)
                 putExtra(EXTRA_CUSTOMER_NAME, customerName)
             }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                context.startForegroundService(intent)
-            } else {
-                context.startService(intent)
+            runCatching {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    context.startForegroundService(intent)
+                } else {
+                    context.startService(intent)
+                }
             }
         }
 
@@ -533,7 +535,7 @@ class ScreenShareService : Service() {
             val intent = Intent(context, ScreenShareService::class.java).apply {
                 action = ACTION_STOP
             }
-            context.startService(intent)
+            runCatching { context.startService(intent) }
         }
     }
 }

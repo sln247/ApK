@@ -242,11 +242,11 @@ class BrowserWebViewHolder(initialUrl: String = BrowserUrlHelper.HOME_URL) {
     }
 
     fun onResume() {
-        webView?.onResume()
+        runCatching { webView?.onResume() }
     }
 
     fun onPause() {
-        webView?.onPause()
+        runCatching { webView?.onPause() }
     }
 
     fun destroy() {
@@ -303,6 +303,8 @@ fun IspBrowserScreen(
     var canGoForward by remember { mutableStateOf(false) }
     var isDesktopMode by remember { mutableStateOf(browserHolder.desktopMode) }
     var errorDescription by remember { mutableStateOf<String?>(null) }
+    var webViewCreationError by remember { mutableStateOf<String?>(null) }
+    var retryNonce by remember { mutableIntStateOf(0) }
 
     fun submitUrl(rawInput: String) {
         focusManager.clearFocus(force = true)
@@ -583,11 +585,11 @@ fun IspBrowserScreen(
         }
 
         Box(modifier = Modifier.weight(1f)) {
-            AndroidView(
-                factory = { ctx ->
+            val preparedWebView = remember(context, retryNonce, browserHolder) {
+                runCatching {
                     browserHolder.webView?.also { existing ->
                         (existing.parent as? ViewGroup)?.removeView(existing)
-                    } ?: WebView(ctx).apply {
+                    } ?: WebView(context).apply {
                         layoutParams = ViewGroup.LayoutParams(
                             ViewGroup.LayoutParams.MATCH_PARENT,
                             ViewGroup.LayoutParams.MATCH_PARENT
@@ -607,8 +609,13 @@ fun IspBrowserScreen(
                             }
                             BrowserWebViewHolder.applyDesktopSettings(this, browserHolder.desktopMode)
                         }
-                        CookieManager.getInstance().setAcceptCookie(true)
-                        CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+                        val targetWebView = this
+                        runCatching {
+                            CookieManager.getInstance()?.let { cm ->
+                                cm.setAcceptCookie(true)
+                                cm.setAcceptThirdPartyCookies(targetWebView, true)
+                            }
+                        }
 
                         webChromeClient = object : WebChromeClient() {
                             override fun onProgressChanged(view: WebView?, newProgress: Int) {
@@ -628,7 +635,7 @@ fun IspBrowserScreen(
                                 }
                                 if (scheme == "tel" || scheme == "mailto" || scheme == "sms" || scheme == "smsto") {
                                     runCatching {
-                                        ctx.startActivity(Intent(Intent.ACTION_VIEW, uri))
+                                        context.startActivity(Intent(Intent.ACTION_VIEW, uri))
                                     }
                                 }
                                 return true
@@ -672,9 +679,33 @@ fun IspBrowserScreen(
                         browserHolder.attach(this)
                         loadUrl(browserHolder.currentUrl)
                     }
-                },
-                modifier = Modifier.fillMaxSize()
-            )
+                }.onFailure { err ->
+                    webViewCreationError = err.message ?: err::class.java.simpleName
+                }.getOrNull()
+            }
+
+            if (preparedWebView != null) {
+                webViewCreationError = null
+                AndroidView(
+                    factory = { preparedWebView },
+                    modifier = Modifier.fillMaxSize()
+                )
+            } else {
+                com.example.webview.WebViewUnavailableFallback(
+                    detailMessage = webViewCreationError,
+                    onRetry = {
+                        webViewCreationError = null
+                        retryNonce++
+                    },
+                    onOpenExternal = {
+                        val target = activeUrl.ifBlank { BrowserUrlHelper.HOME_URL }
+                        if (!BrowserUrlHelper.openInChromeCustomTab(context, target)) {
+                            onShowMessage(context.getString(R.string.browser_chrome_unavailable))
+                        }
+                    },
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
 
             errorDescription?.let { errMsg ->
                 Box(

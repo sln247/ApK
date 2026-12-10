@@ -49,7 +49,7 @@ object HeadlessPanelExtractor {
         return try {
             val resultSnapshot = withTimeoutOrNull(timeoutMillis) {
                 withContext(Dispatchers.Main) {
-                    CookieManager.getInstance().setAcceptCookie(true)
+                    runCatching { CookieManager.getInstance()?.setAcceptCookie(true) }
                     val wv = WebView(appContext).apply {
                         settings.javaScriptEnabled = true
                         settings.domStorageEnabled = true
@@ -151,7 +151,7 @@ object HeadlessPanelExtractor {
                 }
 
                 val rawJson = payloadDeferred.await()
-                CookieManager.getInstance().flush()
+                runCatching { CookieManager.getInstance()?.flush() }
                 MainPanelDomBridge.parseAutoSyncSnapshotJson(rawJson)
             }
             resultSnapshot ?: latestJsonRef.get().takeIf { it.isNotBlank() }?.let { fallbackJson ->

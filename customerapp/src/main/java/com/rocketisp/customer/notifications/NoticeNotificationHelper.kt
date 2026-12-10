@@ -80,7 +80,7 @@ object NoticeNotificationHelper {
         val body = notice.description.trim().ifBlank { "Tap to read notice in Rocket Care." }
 
         val notification = NotificationCompat.Builder(appCtx, CHANNEL_ID)
-            .setSmallIcon(R.mipmap.ic_launcher)
+            .setSmallIcon(R.drawable.ic_notification)
             .setContentTitle("$title$dateSuffix")
             .setContentText(body)
             .setStyle(NotificationCompat.BigTextStyle().bigText(body))

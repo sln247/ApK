@@ -473,8 +473,10 @@ fun AdminSyncDialog(
                                         screenSessions = screenShareSessions,
                                         isBusy = isBusy,
                                         onCopyTrxId = { trxId ->
-                                            val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                            clipboard.setPrimaryClip(ClipData.newPlainText("Customer TxnID", trxId))
+                                            runCatching {
+                                                val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                                clipboard?.setPrimaryClip(ClipData.newPlainText("Customer TxnID", trxId))
+                                            }
                                             onShowMessage("Copied TxnID: $trxId")
                                         },
                                         onVerifyPayment = viewModel::approveCustomerPayment,

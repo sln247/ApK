@@ -49,13 +49,26 @@ class CustomerMainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        enableEdgeToEdge(
-            statusBarStyle = SystemBarStyle.dark(0xFF071B55.toInt()),
-            navigationBarStyle = SystemBarStyle.light(
-                0xFFFFFFFF.toInt(),
-                0xFF071B55.toInt()
+        if (!isChangingConfigurations &&
+            !intent.getBooleanExtra(CrashActivity.EXTRA_SKIP_CRASH_CHECK, false)
+        ) {
+            RocketCareCrashHandler.consumePendingCrashIntent(this)?.let { crashIntent ->
+                if (runCatching { startActivity(crashIntent) }.isSuccess) {
+                    finish()
+                    return
+                }
+            }
+        }
+
+        runCatching {
+            enableEdgeToEdge(
+                statusBarStyle = SystemBarStyle.dark(0xFF071B55.toInt()),
+                navigationBarStyle = SystemBarStyle.light(
+                    0xFFFFFFFF.toInt(),
+                    0xFF071B55.toInt()
+                )
             )
-        )
+        }
 
         AppLanguagePrefs.getLanguage(applicationContext)
 
