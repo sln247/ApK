@@ -407,13 +407,17 @@ jobs:
 
           AAPT2=$(find "${SDK_DIR}/build-tools" -name "aapt2" | sort -V | tail -n 1)
           if [ -n "$AAPT2" ]; then
-            APK_STRINGS=$("$AAPT2" dump strings release-assets/Rocket-ISP-Manager.apk)
+            APK_STRINGS_FILE=$(mktemp "${RUNNER_TEMP:-/tmp}/manager-apk-strings.XXXXXX")
+            trap 'rm -f "$APK_STRINGS_FILE"' EXIT
+            "$AAPT2" dump strings release-assets/Rocket-ISP-Manager.apk > "$APK_STRINGS_FILE"
             for req in "gen-lang-client-0311178457" "1:577070306230:android:47ce4b11745f8c15cf2717" "577070306230-dni98d2t0v28jvtrbfta8jn2r394tj6s.apps.googleusercontent.com" "ai-studio-android-rocketis-72e6d9ff-5bf5-48e3-964a-c148e6508971"; do
-              if ! printf '%s\n' "$APK_STRINGS" | grep -Fq "$req"; then
+              if ! grep -Fq -- "$req" "$APK_STRINGS_FILE"; then
                 echo "::error::Built APK is missing required Firebase resource '$req'. Check google-services.json and strings.xml."
                 exit 1
               fi
             done
+            rm -f "$APK_STRINGS_FILE"
+            trap - EXIT
             echo "Verified all Firebase & OAuth resources are embedded inside Rocket-ISP-Manager.apk."
           fi
 
