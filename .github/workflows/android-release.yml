@@ -44,13 +44,7 @@ jobs:
           APP_GOOGLE_SERVICES_BASE64: ${{ secrets.APP_GOOGLE_SERVICES_BASE64 }}
           CUSTOMER_GOOGLE_SERVICES_JSON_BASE64: ${{ secrets.CUSTOMER_GOOGLE_SERVICES_JSON_BASE64 }}
           CUSTOMER_GOOGLE_SERVICES_BASE64: ${{ secrets.CUSTOMER_GOOGLE_SERVICES_BASE64 }}
-          CARE_GOOGLE_SERVICES_JSON_BASE64: ${{ secrets.CARE_GOOGLE_SERVICES_JSON_BASE64 }}
-          CARE_GOOGLE_SERVICES_BASE64: ${{ secrets.CARE_GOOGLE_SERVICES_BASE64 }}
           GOOGLE_SERVICES_JSON_BASE64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
-          GOOGLE_SERVICES_BASE64: ${{ secrets.GOOGLE_SERVICES_BASE64 }}
-          APP_GOOGLE_SERVICES_JSON: ${{ secrets.APP_GOOGLE_SERVICES_JSON }}
-          CUSTOMER_GOOGLE_SERVICES_JSON: ${{ secrets.CUSTOMER_GOOGLE_SERVICES_JSON }}
-          GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
         run: |
           python3 - <<'PY'
           import base64, json, os, re
@@ -81,30 +75,22 @@ jobs:
                               f.write(decoded)
                               if not decoded.endswith("\n"):
                                   f.write("\n")
-                          print(f"Restored {target} from GitHub Secret '{name}'.")
+                          print(f"Restored {target} from GitHub Repository Secret '{name}'.")
                           return
                       except Exception:
                           print(f"::warning::Secret '{name}' is not valid Base64/JSON for {target}.")
                           return
-              print(f"::warning::{target} not found in workspace or secrets.")
+              print(f"::warning::{target} not found in workspace or Repository Secrets.")
 
           restore("app/google-services.json", [
               "APP_GOOGLE_SERVICES_JSON_BASE64",
               "APP_GOOGLE_SERVICES_BASE64",
               "GOOGLE_SERVICES_JSON_BASE64",
-              "GOOGLE_SERVICES_BASE64",
-              "APP_GOOGLE_SERVICES_JSON",
-              "GOOGLE_SERVICES_JSON",
           ])
           restore("customerapp/google-services.json", [
               "CUSTOMER_GOOGLE_SERVICES_JSON_BASE64",
               "CUSTOMER_GOOGLE_SERVICES_BASE64",
-              "CARE_GOOGLE_SERVICES_JSON_BASE64",
-              "CARE_GOOGLE_SERVICES_BASE64",
               "GOOGLE_SERVICES_JSON_BASE64",
-              "GOOGLE_SERVICES_BASE64",
-              "CUSTOMER_GOOGLE_SERVICES_JSON",
-              "GOOGLE_SERVICES_JSON",
           ])
           PY
 

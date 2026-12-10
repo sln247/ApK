@@ -69,9 +69,7 @@ jobs:
           APP_GOOGLE_SERVICES_JSON_BASE64: ${{ secrets.APP_GOOGLE_SERVICES_JSON_BASE64 }}
           APP_GOOGLE_SERVICES_BASE64: ${{ secrets.APP_GOOGLE_SERVICES_BASE64 }}
           GOOGLE_SERVICES_JSON_BASE64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
-          GOOGLE_SERVICES_BASE64: ${{ secrets.GOOGLE_SERVICES_BASE64 }}
-          APP_GOOGLE_SERVICES_JSON: ${{ secrets.APP_GOOGLE_SERVICES_JSON }}
-          GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
+          MISCONFIGURED_VAR: ${{ vars.GOOGLE_SERVICES_JSON_BASE64 || vars.APP_GOOGLE_SERVICES_JSON_BASE64 || vars.APP_GOOGLE_SERVICES_BASE64 }}
         run: |
           set -euo pipefail
           python3 - <<'PY'
@@ -80,12 +78,9 @@ jobs:
           TARGET = "app/google-services.json"
           PACKAGE_NAME = "com.rocketisp.manager"
           CANDIDATES = [
-              ("APP_GOOGLE_SERVICES_JSON_BASE64", True),
-              ("APP_GOOGLE_SERVICES_BASE64", True),
-              ("GOOGLE_SERVICES_JSON_BASE64", True),
-              ("GOOGLE_SERVICES_BASE64", True),
-              ("APP_GOOGLE_SERVICES_JSON", False),
-              ("GOOGLE_SERVICES_JSON", False),
+              "APP_GOOGLE_SERVICES_JSON_BASE64",
+              "APP_GOOGLE_SERVICES_BASE64",
+              "GOOGLE_SERVICES_JSON_BASE64",
           ]
 
           def is_placeholder(val: str) -> bool:
@@ -97,13 +92,10 @@ jobs:
                   or u in ("TODO", "CHANGE_ME", "REPLACE_ME")
               )
 
-          def decode_secret(raw: str, expect_b64: bool, secret_name: str) -> str:
+          def decode_secret(raw: str, secret_name: str) -> str:
               cleaned = raw.lstrip("\ufeff").strip()
               if cleaned.startswith("{"):
                   return cleaned
-              if not expect_b64:
-                  print(f"::error::Secret '{secret_name}' does not contain a valid JSON object.", file=sys.stderr)
-                  sys.exit(1)
               compact = re.sub(r"\s+", "", cleaned)
               if "-" in compact or "_" in compact:
                   compact = compact.replace("-", "+").replace("_", "/")
@@ -126,25 +118,31 @@ jobs:
               with open(TARGET, "r", encoding="utf-8") as f:
                   raw_json = f.read().lstrip("\ufeff").strip()
           else:
-              for name, expect_b64 in CANDIDATES:
+              for name in CANDIDATES:
                   val = os.environ.get(name, "")
                   if val and val.strip():
-                      raw_json = decode_secret(val, expect_b64, name)
-                      source_label = f"GitHub Secret '{name}'"
+                      raw_json = decode_secret(val, name)
+                      source_label = f"GitHub Repository Secret '{name}'"
                       break
 
           if not raw_json:
-              print(
-                  "::error::app/google-services.json is missing! Add GOOGLE_SERVICES_JSON_BASE64 (or APP_GOOGLE_SERVICES_BASE64) to GitHub Actions Secrets so Firebase Cloud & Google Sign-In work in the Release APK.",
-                  file=sys.stderr,
-              )
+              if os.environ.get("MISCONFIGURED_VAR", "").strip():
+                  print(
+                      "::error::Firebase config was placed in GitHub 'Repository variables' instead of 'Repository secrets'. Move it to Settings -> Secrets and variables -> Actions -> Repository secrets as GOOGLE_SERVICES_JSON_BASE64.",
+                      file=sys.stderr,
+                  )
+              else:
+                  print(
+                      "::error::app/google-services.json is missing! Add GOOGLE_SERVICES_JSON_BASE64 (or APP_GOOGLE_SERVICES_JSON_BASE64) under GitHub Settings -> Secrets and variables -> Actions -> Repository secrets (NOT Environment secrets or Variables).",
+                      file=sys.stderr,
+                  )
               sys.exit(1)
 
           try:
               data = json.loads(raw_json)
           except json.JSONDecodeError:
               print(
-                  f"::error::Invalid JSON in {TARGET} (restored from {source_label}). Ensure the decoded content is valid google-services.json.",
+                  f"::error::Invalid JSON in {TARGET} (from {source_label}). Ensure the decoded content is valid google-services.json.",
                   file=sys.stderr,
               )
               sys.exit(1)
@@ -160,7 +158,7 @@ jobs:
 
           if is_placeholder(proj_id) or is_placeholder(proj_num) or not matched:
               print(
-                  f"::error::{TARGET} from {source_label} is missing a valid Firebase project_info or Android client '{PACKAGE_NAME}'.",
+                  f"::error::{TARGET} from {source_label} is missing valid Firebase project_info or Android client '{PACKAGE_NAME}'.",
                   file=sys.stderr,
               )
               sys.exit(1)
