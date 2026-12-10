@@ -40,26 +40,73 @@ jobs:
 
       - name: Restore google-services.json from Secrets if missing
         env:
-          APP_GS_B64: ${{ secrets.APP_GOOGLE_SERVICES_JSON_BASE64 }}
-          CARE_GS_B64: ${{ secrets.CUSTOMER_GOOGLE_SERVICES_JSON_BASE64 }}
-          SHARED_GS_B64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
+          APP_GOOGLE_SERVICES_JSON_BASE64: ${{ secrets.APP_GOOGLE_SERVICES_JSON_BASE64 }}
+          APP_GOOGLE_SERVICES_BASE64: ${{ secrets.APP_GOOGLE_SERVICES_BASE64 }}
+          CUSTOMER_GOOGLE_SERVICES_JSON_BASE64: ${{ secrets.CUSTOMER_GOOGLE_SERVICES_JSON_BASE64 }}
+          CUSTOMER_GOOGLE_SERVICES_BASE64: ${{ secrets.CUSTOMER_GOOGLE_SERVICES_BASE64 }}
+          CARE_GOOGLE_SERVICES_JSON_BASE64: ${{ secrets.CARE_GOOGLE_SERVICES_JSON_BASE64 }}
+          CARE_GOOGLE_SERVICES_BASE64: ${{ secrets.CARE_GOOGLE_SERVICES_BASE64 }}
+          GOOGLE_SERVICES_JSON_BASE64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
+          GOOGLE_SERVICES_BASE64: ${{ secrets.GOOGLE_SERVICES_BASE64 }}
+          APP_GOOGLE_SERVICES_JSON: ${{ secrets.APP_GOOGLE_SERVICES_JSON }}
+          CUSTOMER_GOOGLE_SERVICES_JSON: ${{ secrets.CUSTOMER_GOOGLE_SERVICES_JSON }}
+          GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
         run: |
-          if [ ! -s "app/google-services.json" ]; then
-            B64="${APP_GS_B64:-$SHARED_GS_B64}"
-            if [ -n "$B64" ]; then
-              printf '%s' "$B64" | tr -d '\n\r ' | base64 -d > app/google-services.json
-            else
-              echo "::warning::app/google-services.json not found in workspace or secrets."
-            fi
-          fi
-          if [ ! -s "customerapp/google-services.json" ]; then
-            B64="${CARE_GS_B64:-$SHARED_GS_B64}"
-            if [ -n "$B64" ]; then
-              printf '%s' "$B64" | tr -d '\n\r ' | base64 -d > customerapp/google-services.json
-            else
-              echo "::warning::customerapp/google-services.json not found in workspace or secrets."
-            fi
-          fi
+          python3 - <<'PY'
+          import base64, json, os, re
+
+          def decode_val(raw: str) -> str:
+              cleaned = raw.lstrip("\ufeff").strip()
+              if cleaned.startswith("{"):
+                  return cleaned
+              compact = re.sub(r"\s+", "", cleaned)
+              if "-" in compact or "_" in compact:
+                  compact = compact.replace("-", "+").replace("_", "/")
+              pad = len(compact) % 4
+              if pad:
+                  compact += "=" * (4 - pad)
+              return base64.b64decode(compact, validate=True).decode("utf-8").lstrip("\ufeff").strip()
+
+          def restore(target: str, secret_names: list[str]) -> None:
+              if os.path.isfile(target) and os.path.getsize(target) > 0:
+                  return
+              for name in secret_names:
+                  val = os.environ.get(name, "")
+                  if val and val.strip():
+                      try:
+                          decoded = decode_val(val)
+                          json.loads(decoded)
+                          os.makedirs(os.path.dirname(target), exist_ok=True)
+                          with open(target, "w", encoding="utf-8") as f:
+                              f.write(decoded)
+                              if not decoded.endswith("\n"):
+                                  f.write("\n")
+                          print(f"Restored {target} from GitHub Secret '{name}'.")
+                          return
+                      except Exception:
+                          print(f"::warning::Secret '{name}' is not valid Base64/JSON for {target}.")
+                          return
+              print(f"::warning::{target} not found in workspace or secrets.")
+
+          restore("app/google-services.json", [
+              "APP_GOOGLE_SERVICES_JSON_BASE64",
+              "APP_GOOGLE_SERVICES_BASE64",
+              "GOOGLE_SERVICES_JSON_BASE64",
+              "GOOGLE_SERVICES_BASE64",
+              "APP_GOOGLE_SERVICES_JSON",
+              "GOOGLE_SERVICES_JSON",
+          ])
+          restore("customerapp/google-services.json", [
+              "CUSTOMER_GOOGLE_SERVICES_JSON_BASE64",
+              "CUSTOMER_GOOGLE_SERVICES_BASE64",
+              "CARE_GOOGLE_SERVICES_JSON_BASE64",
+              "CARE_GOOGLE_SERVICES_BASE64",
+              "GOOGLE_SERVICES_JSON_BASE64",
+              "GOOGLE_SERVICES_BASE64",
+              "CUSTOMER_GOOGLE_SERVICES_JSON",
+              "GOOGLE_SERVICES_JSON",
+          ])
+          PY
 
       - name: Run Android unit tests (:app & :customerapp)
         run: ./gradlew :app:testDebugUnitTest :customerapp:testDebugUnitTest
