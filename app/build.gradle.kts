@@ -54,6 +54,35 @@ android {
     buildConfigField("String", "CUSTOMER_AUTH_URL", "\"\"")
     buildConfigField("String", "GITHUB_RELEASES_REPO", "\"$resolvedGitHubRepo\"")
     buildConfigField("String", "CLOUD_CONNECT_BASE_URL", "\"$resolvedCloudConnectUrl\"")
+
+    val envLines = rootProject.file(".env").takeIf { it.exists() }?.readLines().orEmpty()
+    fun resolveEnvConfigValue(key: String): String {
+      val fromEnvFile = envLines
+        .firstOrNull { line ->
+          val trimmed = line.trim()
+          !trimmed.startsWith("#") && trimmed.startsWith("$key=")
+        }
+        ?.substringAfter("=")
+        ?.trim()
+        ?.removeSurrounding("\"")
+        ?.removeSurrounding("'")
+        ?.takeIf { it.isNotBlank() }
+      val raw = (project.findProperty(key) as? String)?.takeIf { it.isNotBlank() }
+        ?: System.getenv(key)?.takeIf { it.isNotBlank() }
+        ?: fromEnvFile
+        ?: ""
+      return raw.replace("\\", "\\\\").replace("\"", "\\\"")
+    }
+
+    buildConfigField("String", "ADMIN_EMAILS", "\"${resolveEnvConfigValue("ADMIN_EMAILS")}\"")
+    buildConfigField(
+      "String",
+      "DEFAULT_PPPOE_PORTAL_PASSWORD",
+      "\"${resolveEnvConfigValue("DEFAULT_PPPOE_PORTAL_PASSWORD")}\""
+    )
+    buildConfigField("String", "FIRESTORE_DATABASE_ID", "\"${resolveEnvConfigValue("FIRESTORE_DATABASE_ID")}\"")
+    buildConfigField("String", "MAIN_PANEL_PASSWORD", "\"${resolveEnvConfigValue("MAIN_PANEL_PASSWORD")}\"")
+    buildConfigField("String", "MAIN_PANEL_USERNAME", "\"${resolveEnvConfigValue("MAIN_PANEL_USERNAME")}\"")
   }
 
   // Do not remove or modify these signingConfigs. They are necessary for building, installing,
@@ -123,6 +152,11 @@ secrets {
   defaultPropertiesFileName = ".env.example"
   ignoreList.add("FIREBASE_APPCHECK_DEBUG_TOKEN")
   ignoreList.add("CLOUD_CONNECT_MASTER_KEY")
+  ignoreList.add("ADMIN_EMAILS")
+  ignoreList.add("DEFAULT_PPPOE_PORTAL_PASSWORD")
+  ignoreList.add("FIRESTORE_DATABASE_ID")
+  ignoreList.add("MAIN_PANEL_PASSWORD")
+  ignoreList.add("MAIN_PANEL_USERNAME")
 }
 
 googleServices { missingGoogleServicesStrategy = MissingGoogleServicesStrategy.WARN }
