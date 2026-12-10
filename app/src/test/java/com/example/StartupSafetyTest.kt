@@ -6,6 +6,7 @@ import androidx.test.core.app.ApplicationProvider
 import com.example.customer.AdminSyncRepository
 import com.example.customer.ComplaintCategory
 import com.example.customer.ComplaintPriority
+import com.example.customer.CustomerAuthHelper
 import com.example.customer.CustomerPortalRepository
 import com.example.network.AndroidConnectivityObserver
 import com.example.updater.AppUpdateConstants
@@ -76,6 +77,36 @@ class StartupSafetyTest {
                 FirebaseApp.initializeApp(context, previousOptions)
             }
         }
+    }
+
+    @Test
+    fun firebaseConfigurationDiagnostic_detectsAllRealProjectResources() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        assertTrue(FirebaseSafety.ensureInitialized(context))
+
+        val diag = FirebaseSafety.diagnoseConfiguration(context)
+        assertTrue("Expected google_app_id to be configured", diag.googleAppIdConfigured)
+        assertTrue("Expected google_api_key to be configured", diag.googleApiKeyConfigured)
+        assertTrue("Expected project_id to be configured", diag.projectIdConfigured)
+        assertTrue("Expected default_web_client_id to be configured", diag.webClientIdConfigured)
+        assertTrue("Expected firestore_database_id to be configured", diag.firestoreDatabaseIdConfigured)
+        assertTrue("Expected FirebaseApp to be initialized", diag.firebaseAppInitialized)
+        assertTrue("Expected no missing items, got ${diag.missingItems}", diag.missingItems.isEmpty())
+        assertTrue(diag.isFullyConfigured)
+        assertEquals("gen-lang-client-0311178457", diag.projectId)
+        assertNotNull(FirebaseSafety.safeAuthOrNull(context))
+        assertNotNull(FirebaseSafety.safeFirestoreOrNull(context))
+
+        var authError: String? = null
+        CustomerAuthHelper.onGoogleSignInClicked(
+            context = context,
+            credentialManager = null,
+            scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Unconfined),
+            onAuthSuccess = {},
+            onAuthError = { authError = it },
+            onAuthCancelled = {}
+        )
+        assertNotNull(authError)
     }
 
     @Test

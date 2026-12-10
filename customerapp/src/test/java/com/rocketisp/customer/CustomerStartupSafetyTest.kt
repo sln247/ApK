@@ -4,9 +4,10 @@ import android.content.Context
 import android.content.Intent
 import androidx.test.core.app.ApplicationProvider
 import com.google.firebase.FirebaseApp
+import com.rocketisp.customer.data.CustomerAuthHelper
+import com.rocketisp.customer.data.CustomerPortalRepository
 import com.rocketisp.customer.model.ComplaintCategory
 import com.rocketisp.customer.model.ComplaintPriority
-import com.rocketisp.customer.data.CustomerPortalRepository
 import com.rocketisp.customer.updater.AppUpdateConstants
 import com.rocketisp.customer.updater.InAppUpdateManager
 import kotlinx.coroutines.flow.first
@@ -59,6 +60,29 @@ class CustomerStartupSafetyTest {
                 FirebaseApp.initializeApp(context, previousOptions)
             }
         }
+    }
+
+    @Test
+    fun firebaseConfigurationDiagnostic_detectsAllRealProjectResources() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        assertTrue(FirebaseSafety.ensureInitialized(context))
+
+        val diag = FirebaseSafety.diagnoseConfiguration(context)
+        assertTrue("Expected google_app_id to be configured", diag.googleAppIdConfigured)
+        assertTrue("Expected google_api_key to be configured", diag.googleApiKeyConfigured)
+        assertTrue("Expected project_id to be configured", diag.projectIdConfigured)
+        assertTrue("Expected default_web_client_id to be configured", diag.webClientIdConfigured)
+        assertTrue("Expected firestore_database_id to be configured", diag.firestoreDatabaseIdConfigured)
+        assertTrue("Expected FirebaseApp to be initialized", diag.firebaseAppInitialized)
+        assertTrue("Expected no missing items, got ${diag.missingItems}", diag.missingItems.isEmpty())
+        assertTrue(diag.isFullyConfigured)
+        assertEquals("gen-lang-client-0311178457", diag.projectId)
+        assertNotNull(FirebaseSafety.safeAuthOrNull(context))
+        assertNotNull(FirebaseSafety.safeFirestoreOrNull(context))
+
+        val signInResult = CustomerAuthHelper.signInWithGoogle(context, credentialManager = null)
+        assertTrue(signInResult.isFailure)
+        assertNotNull(signInResult.exceptionOrNull()?.message)
     }
 
     @Test

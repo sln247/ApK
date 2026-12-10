@@ -38,6 +38,29 @@ jobs:
           cache: "npm"
           cache-dependency-path: cloud-backend/package-lock.json
 
+      - name: Restore google-services.json from Secrets if missing
+        env:
+          APP_GS_B64: ${{ secrets.APP_GOOGLE_SERVICES_JSON_BASE64 }}
+          CARE_GS_B64: ${{ secrets.CUSTOMER_GOOGLE_SERVICES_JSON_BASE64 }}
+          SHARED_GS_B64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
+        run: |
+          if [ ! -s "app/google-services.json" ]; then
+            B64="${APP_GS_B64:-$SHARED_GS_B64}"
+            if [ -n "$B64" ]; then
+              printf '%s' "$B64" | tr -d '\n\r ' | base64 -d > app/google-services.json
+            else
+              echo "::warning::app/google-services.json not found in workspace or secrets."
+            fi
+          fi
+          if [ ! -s "customerapp/google-services.json" ]; then
+            B64="${CARE_GS_B64:-$SHARED_GS_B64}"
+            if [ -n "$B64" ]; then
+              printf '%s' "$B64" | tr -d '\n\r ' | base64 -d > customerapp/google-services.json
+            else
+              echo "::warning::customerapp/google-services.json not found in workspace or secrets."
+            fi
+          fi
+
       - name: Run Android unit tests (:app & :customerapp)
         run: ./gradlew :app:testDebugUnitTest :customerapp:testDebugUnitTest
 

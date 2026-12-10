@@ -65,7 +65,8 @@ object CustomerAuthHelper {
 
         scope.launch {
             try {
-                val cred = credentialManager.getCredential(context, request).credential
+                val targetContext = context.findActivity() ?: context
+                val cred = credentialManager.getCredential(targetContext, request).credential
                 if (cred is CustomCredential && cred.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
                     val token = GoogleIdTokenCredential.createFrom(cred.data).idToken
                     auth.signInWithCredential(
@@ -86,9 +87,17 @@ object CustomerAuthHelper {
         credentialManager: CredentialManager?
     ): Result<FirebaseUser> {
         val auth = FirebaseSafety.safeAuthOrNull(context)
-            ?: return Result.failure(
-                IllegalStateException("Firebase Cloud services are not configured in this build.")
-            )
+        if (auth == null) {
+            val diag = FirebaseSafety.diagnoseConfiguration(context)
+            val missingSuffix = diag.formatMissingSummary()
+            val detail = if (missingSuffix.isNotBlank()) {
+                "Firebase Cloud services are not configured in this build. $missingSuffix (check google-services.json)."
+            } else {
+                "Firebase Cloud services are not configured in this build. FirebaseApp failed to initialize."
+            }
+            Log.e(TAG, detail)
+            return Result.failure(IllegalStateException(detail))
+        }
         auth.currentUser?.let { return Result.success(it) }
 
         if (credentialManager == null) {
@@ -138,8 +147,17 @@ object CustomerAuthHelper {
             Log.w(TAG, "Credential Manager unsupported: ${e.message}", e)
             Result.failure(IllegalStateException("Google Play Services Credential Manager is unavailable on this device."))
         } catch (e: GetCredentialException) {
-            Log.e(TAG, "Google Credential error", e)
-            Result.failure(IllegalStateException(e.errorMessage?.toString() ?: "Google sign-in failed. Please try again."))
+            val rawMsg = e.errorMessage?.toString()?.ifBlank { null } ?: e.localizedMessage.orEmpty()
+            Log.e(TAG, "Google Credential error: $rawMsg", e)
+            val friendlyMsg = if (rawMsg.contains("10") || rawMsg.contains("DEVELOPER_ERROR", ignoreCase = true)) {
+                val sha1Hint = FirebaseSafety.diagnoseConfiguration(context).signingCertSha1
+                    ?.let { " App SHA-1: $it" }
+                    .orEmpty()
+                "Google OAuth configuration mismatch (DEVELOPER_ERROR / SHA-1 not registered in Firebase Console).$sha1Hint"
+            } else {
+                rawMsg.ifBlank { "Google sign-in failed. Please try again." }
+            }
+            Result.failure(IllegalStateException(friendlyMsg))
         } catch (e: Exception) {
             Log.e(TAG, "Google Sign-In failed", e)
             Result.failure(IllegalStateException(e.localizedMessage ?: "Cloud sign-in failed."))

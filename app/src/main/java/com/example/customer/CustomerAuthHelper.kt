@@ -92,7 +92,15 @@ object CustomerAuthHelper {
     ) {
         val auth = FirebaseSafety.safeAuthOrNull(context)
         if (auth == null) {
-            onAuthError("Cloud Sign-In is not configured in this build.")
+            val diag = FirebaseSafety.diagnoseConfiguration(context)
+            val missingSuffix = diag.formatMissingSummary()
+            val detail = if (missingSuffix.isNotBlank()) {
+                "Cloud Sign-In is not configured in this build. $missingSuffix (check google-services.json)."
+            } else {
+                "Cloud Sign-In is not configured in this build. FirebaseApp failed to initialize."
+            }
+            Log.e(TAG, detail)
+            onAuthError(detail)
             return
         }
         val clientId = FirebaseSafety.safeWebClientIdOrNull(context)
@@ -138,8 +146,17 @@ object CustomerAuthHelper {
                 Log.e(TAG, "Credential Manager unsupported", e)
                 onAuthError("Google Play Services Credential Manager is unavailable or outdated on this phone.")
             } catch (e: GetCredentialException) {
-                Log.e(TAG, "Google Sign-In credential error", e)
-                onAuthError(e.errorMessage?.toString()?.ifBlank { null } ?: e.localizedMessage ?: "Google Sign-In failed. Check internet & Google Play Services.")
+                val rawMsg = e.errorMessage?.toString()?.ifBlank { null } ?: e.localizedMessage.orEmpty()
+                Log.e(TAG, "Google Sign-In credential error: $rawMsg", e)
+                val friendlyMsg = if (rawMsg.contains("10") || rawMsg.contains("DEVELOPER_ERROR", ignoreCase = true)) {
+                    val sha1Hint = FirebaseSafety.diagnoseConfiguration(context).signingCertSha1
+                        ?.let { " App SHA-1: $it" }
+                        .orEmpty()
+                    "Google OAuth configuration mismatch (DEVELOPER_ERROR / SHA-1 not registered in Firebase Console).$sha1Hint"
+                } else {
+                    rawMsg.ifBlank { "Google Sign-In failed. Check internet & Google Play Services." }
+                }
+                onAuthError(friendlyMsg)
             } catch (e: Exception) {
                 Log.e(TAG, "Google Sign-In failed", e)
                 onAuthError(e.localizedMessage ?: "Sign in failed")

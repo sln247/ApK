@@ -64,6 +64,48 @@ jobs:
       - name: Set up Gradle cache
         uses: gradle/actions/setup-gradle@v4
 
+      - name: Prepare & Validate Firebase google-services.json (:app)
+        env:
+          APP_GS_B64: ${{ secrets.APP_GOOGLE_SERVICES_JSON_BASE64 }}
+          SHARED_GS_B64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
+          APP_GS_RAW: ${{ secrets.APP_GOOGLE_SERVICES_JSON }}
+          SHARED_GS_RAW: ${{ secrets.GOOGLE_SERVICES_JSON }}
+        run: |
+          set -euo pipefail
+          TARGET="app/google-services.json"
+          if [ ! -s "$TARGET" ]; then
+            if [ -n "$APP_GS_B64" ]; then
+              printf '%s' "$APP_GS_B64" | tr -d '\n\r ' | base64 -d > "$TARGET"
+            elif [ -n "$SHARED_GS_B64" ]; then
+              printf '%s' "$SHARED_GS_B64" | tr -d '\n\r ' | base64 -d > "$TARGET"
+            elif [ -n "$APP_GS_RAW" ]; then
+              printf '%s' "$APP_GS_RAW" > "$TARGET"
+            elif [ -n "$SHARED_GS_RAW" ]; then
+              printf '%s' "$SHARED_GS_RAW" > "$TARGET"
+            fi
+          fi
+
+          if [ ! -s "$TARGET" ]; then
+            echo "::error::app/google-services.json is missing! Add GOOGLE_SERVICES_JSON_BASE64 (or APP_GOOGLE_SERVICES_JSON_BASE64) to GitHub Actions Secrets or commit app/google-services.json so Firebase Cloud & Google Sign-In work in the Release APK."
+            exit 1
+          fi
+
+          python3 - <<'PY'
+          import json, sys
+          with open("app/google-services.json", "r", encoding="utf-8") as f:
+              data = json.load(f)
+          proj = (data.get("project_info") or {}).get("project_id", "")
+          clients = data.get("client") or []
+          matched = [
+              c for c in clients
+              if ((c.get("client_info") or {}).get("android_client_info") or {}).get("package_name") == "com.rocketisp.manager"
+          ]
+          if not proj or "placeholder" in proj.lower() or not matched:
+              print("::error::app/google-services.json is invalid or missing client com.rocketisp.manager", file=sys.stderr)
+              sys.exit(1)
+          print(f"Verified app/google-services.json for Firebase project '{proj}' (com.rocketisp.manager).")
+          PY
+
       - name: Prepare & Verify Release Keystore
         id: keystore
         env:
@@ -85,7 +127,7 @@ jobs:
             EFFECTIVE_ALIAS="$KEY_ALIAS"
             export EFFECTIVE_STORE_PASS="$STORE_PASSWORD"
           else
-            echo "::notice::RELEASE_KEYSTORE_BASE64 or signing password secret is missing. Generating temporary release keystore with keytool."
+            echo "::warning::RELEASE_KEYSTORE_BASE64 secret is missing; generating an ephemeral keystore. Google Sign-In (CredentialManager) requires the release signing SHA-1/SHA-256 to be registered in Firebase Console—configure RELEASE_KEYSTORE_BASE64 for production Google Sign-In."
             TEMP_PASS="RocketTemp_$(openssl rand -hex 12)"
             echo "::add-mask::${TEMP_PASS}"
             EFFECTIVE_ALIAS="upload"
@@ -240,6 +282,18 @@ jobs:
           if ! printf '%s' "$APK_CERT_SHA256" | grep -Eq '^[a-f0-9]{64}$' || [ "$APK_CERT_SHA256" != "$EXPECTED_CERT_SHA256" ]; then
             echo "::error::APK signing certificate mismatch! Expected=${EXPECTED_CERT_SHA256:-none} Actual=${APK_CERT_SHA256:-none}. Aborting release."
             exit 1
+          fi
+
+          AAPT2=$(find "${SDK_DIR}/build-tools" -name "aapt2" | sort -V | tail -n 1)
+          if [ -n "$AAPT2" ]; then
+            APK_STRINGS=$("$AAPT2" dump strings release-assets/Rocket-ISP-Manager.apk)
+            for req in "gen-lang-client-0311178457" "1:577070306230:android:47ce4b11745f8c15cf2717" "577070306230-dni98d2t0v28jvtrbfta8jn2r394tj6s.apps.googleusercontent.com" "ai-studio-android-rocketis-72e6d9ff-5bf5-48e3-964a-c148e6508971"; do
+              if ! printf '%s\n' "$APK_STRINGS" | grep -Fq "$req"; then
+                echo "::error::Built APK is missing required Firebase resource '$req'. Check google-services.json and strings.xml."
+                exit 1
+              fi
+            done
+            echo "Verified all Firebase & OAuth resources are embedded inside Rocket-ISP-Manager.apk."
           fi
 
           APK_SHA256=$(sha256sum release-assets/Rocket-ISP-Manager.apk | awk '{print tolower($1)}')
