@@ -761,5 +761,87 @@ test("Cloud Connect Express routes block spoofed/unverified admins, customers, u
   }
 });
 
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
+const { initializeApp, deleteApp } = require("firebase-admin/app");
+const { getAuth } = require("firebase-admin/auth");
+const { getFirestore } = require("firebase-admin/firestore");
+const {
+  DEFAULT_FIREBASE_PROJECT_ID,
+  DEFAULT_FIRESTORE_DATABASE_ID,
+  resolveFirebaseAdminConfig,
+  resolveFirebaseProjectId,
+} = require("../dist/serverEntry");
+
+test("Firebase Admin initialization resolves explicit projectId and loads FIREBASE_SERVICE_ACCOUNT (JSON/Base64) and GOOGLE_APPLICATION_CREDENTIALS", async () => {
+  // 1. Default fallback always sets projectId="gen-lang-client-0311178457"
+  assert.equal(resolveFirebaseProjectId({}), DEFAULT_FIREBASE_PROJECT_ID);
+  assert.equal(DEFAULT_FIREBASE_PROJECT_ID, "gen-lang-client-0311178457");
+  const defaultConfig = resolveFirebaseAdminConfig({});
+  assert.equal(defaultConfig.projectId, "gen-lang-client-0311178457");
+  assert.equal(defaultConfig.options.projectId, "gen-lang-client-0311178457");
+  assert.equal(defaultConfig.databaseId, DEFAULT_FIRESTORE_DATABASE_ID);
+  assert.equal(defaultConfig.credentialSource, "ADC_DEFAULT");
+
+  // Generate an ephemeral in-memory RSA private key solely for testing cert() parsing
+  const { privateKey } = crypto.generateKeyPairSync("rsa", {
+    modulusLength: 2048,
+    privateKeyEncoding: { type: "pkcs8", format: "pem" },
+    publicKeyEncoding: { type: "spki", format: "pem" },
+  });
+  const sampleServiceAccount = {
+    type: "service_account",
+    project_id: "gen-lang-client-0311178457",
+    client_email: "firebase-adminsdk-test@gen-lang-client-0311178457.iam.gserviceaccount.com",
+    private_key: privateKey.replace(/\n/g, "\\n"),
+  };
+  const jsonPayload = JSON.stringify(sampleServiceAccount);
+  const b64Payload = Buffer.from(jsonPayload, "utf8").toString("base64");
+
+  // 2. FIREBASE_SERVICE_ACCOUNT as raw JSON + FIREBASE_PROJECT_ID
+  const jsonConfig = resolveFirebaseAdminConfig({
+    FIREBASE_PROJECT_ID: "gen-lang-client-0311178457",
+    FIREBASE_SERVICE_ACCOUNT: jsonPayload,
+  });
+  assert.equal(jsonConfig.credentialSource, "FIREBASE_SERVICE_ACCOUNT");
+  assert.equal(jsonConfig.projectId, "gen-lang-client-0311178457");
+  assert.ok(jsonConfig.options.credential);
+
+  // 3. FIREBASE_SERVICE_ACCOUNT as Base64
+  const b64Config = resolveFirebaseAdminConfig({
+    FIREBASE_SERVICE_ACCOUNT: b64Payload,
+  });
+  assert.equal(b64Config.credentialSource, "FIREBASE_SERVICE_ACCOUNT");
+  assert.equal(b64Config.projectId, "gen-lang-client-0311178457");
+  assert.ok(b64Config.options.credential);
+
+  // Verify real firebase-admin initializeApp + getAuth + getFirestore accept resolved options
+  const testApp = initializeApp(b64Config.options, `test-admin-${Date.now()}`);
+  try {
+    assert.equal(testApp.options.projectId, "gen-lang-client-0311178457");
+    assert.ok(getAuth(testApp));
+    assert.ok(getFirestore(testApp, b64Config.databaseId));
+  } finally {
+    await deleteApp(testApp);
+  }
+
+  // 4. GOOGLE_APPLICATION_CREDENTIALS pointing to JSON file on disk
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "rocket-sa-test-"));
+  const credsFile = path.join(tmpDir, "sa.json");
+  try {
+    fs.writeFileSync(credsFile, jsonPayload, { mode: 0o600 });
+    const fileConfig = resolveFirebaseAdminConfig({
+      GOOGLE_APPLICATION_CREDENTIALS: credsFile,
+    });
+    assert.equal(fileConfig.credentialSource, "GOOGLE_APPLICATION_CREDENTIALS");
+    assert.equal(fileConfig.projectId, "gen-lang-client-0311178457");
+    assert.ok(fileConfig.options.credential);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+
 
 
