@@ -556,6 +556,7 @@ test("CloudSyncEngine encrypts vault credentials, preserves custom claimToken, m
               subscriberKey: "rocket_raihan",
               subscriberId: "Rocket.Raihan",
               activeOnline: true,
+              monitoringStatus: "Connected",
               liveIp: "103.112.4.18",
               uptime: "1d 02:00:00",
               callerIdMac: "AA:BB:CC:11:22:33",
@@ -1463,23 +1464,94 @@ test("Monitoring Active/Offline: Offline is never Total minus Online and comes s
   }
 });
 
-test("Strict Monitoring Classification: 9 cases test in backend parser", async () => {
+test("Strict Monitoring Classification: 13 regression test cases including mixed ONLINE, OFFLINE, UNKNOWN in syncEngine", async () => {
   const html = `
     <table>
       <tr><th>SL</th><th>ID/IP</th><th>Status</th></tr>
-      <tr><td>1</td><td>user.online1</td><td>Connected</td></tr>
-      <tr><td>2</td><td>user.offline1</td><td>Disconnected</td></tr>
-      <tr><td>3</td><td>user.unknown1</td><td>Active</td></tr>
-      <tr><td>4</td><td>user.empty1</td><td></td></tr>
-      <tr><td>5</td><td>user.stale1</td><td>Disconnected</td></tr>
+      <tr><td>1</td><td>user.connected</td><td>Connected</td></tr>
+      <tr><td>2</td><td>user.online</td><td>Online</td></tr>
+      <tr><td>3</td><td>user.disconnected</td><td>Disconnected</td></tr>
+      <tr><td>4</td><td>user.offline</td><td>Offline</td></tr>
+      <tr><td>5</td><td>user.active</td><td>Active</td></tr>
+      <tr><td>6</td><td>user.empty</td><td></td></tr>
+      <tr><td>7</td><td>user.unknown</td><td>UnknownStatus</td></tr>
+      <tr><td>8</td><td>user.ambiguous</td><td>SomeRandomState</td></tr>
     </table>
   `;
   const mon = extractMonitoringFromHtml(html, 1_700_000_000_000);
-  assert.equal(mon["user_online1"].activeOnline, true);
-  assert.equal(mon["user_offline1"].activeOnline, false);
-  // "Active" without explicit "Connected" or "Online" is UNKNOWN per strict rules ("Never infer Online merely because a monitoring row exists" / "Empty, Active, Unknown, unrecognized status = UNKNOWN")
-  assert.equal(mon["user_unknown1"].activeOnline, false);
-  assert.equal(mon["user_empty1"].activeOnline, false);
+  assert.equal(mon["user_connected"].activeOnline, true);
+  assert.equal(mon["user_online"].activeOnline, true);
+  assert.equal(mon["user_disconnected"].activeOnline, false);
+  assert.equal(mon["user_offline"].activeOnline, false);
+  assert.equal(mon["user_active"].activeOnline, false); // Active = UNKNOWN
+  assert.equal(mon["user_empty"].activeOnline, false); // Empty = UNKNOWN
+  assert.equal(mon["user_unknown"].activeOnline, false); // Unknown = UNKNOWN
+  assert.equal(mon["user_ambiguous"].activeOnline, false); // Ambiguous = UNKNOWN
+
+  // SyncEngine integration test: mixed ONLINE, OFFLINE and UNKNOWN records together
+  const prevKey = process.env.CLOUD_CONNECT_MASTER_KEY;
+  process.env.CLOUD_CONNECT_MASTER_KEY = TEST_MASTER_KEY;
+  try {
+    const db = createMemoryFirestore({
+      "cloud_accounts/admin_13": {
+        userId: "admin_13",
+        email: "admin@rocket.net",
+        role: "ADMIN",
+        activePanelId: "",
+        syncStatus: "DISCONNECTED",
+      },
+    });
+
+    const mockPanel = {
+      async verifyAndProbe(creds) {
+        return {
+          authenticated: true,
+          normalizedBaseUrl: creds.panelUrl,
+          clientCount: 4,
+          onlineCount: 1,
+          offlineCount: 1,
+          message: "Probe ok",
+        };
+      },
+      async fetchFullSnapshot(creds) {
+        return {
+          normalizedBaseUrl: creds.panelUrl,
+          fetchedAtMs: 1_700_000_500_000,
+          subscribers: [
+            { subscriberKey: "user_connected", subscriberId: "user.connected", customerName: "C1", phoneNumber: "017", packageName: "P", monthlyFeeBdt: 500, dueAmountBdt: 0, billingCycle: "M", connectionStatus: "ACTIVE", rawPanelStatus: "Active", zoneArea: "", subZoneBox: "", connectionType: "PPPoE", ipAddress: "", macAddress: "" },
+            { subscriberKey: "user_disconnected", subscriberId: "user.disconnected", customerName: "C2", phoneNumber: "017", packageName: "P", monthlyFeeBdt: 500, dueAmountBdt: 0, billingCycle: "M", connectionStatus: "ACTIVE", rawPanelStatus: "Active", zoneArea: "", subZoneBox: "", connectionType: "PPPoE", ipAddress: "", macAddress: "" },
+            { subscriberKey: "user_active", subscriberId: "user.active", customerName: "C3", phoneNumber: "017", packageName: "P", monthlyFeeBdt: 500, dueAmountBdt: 0, billingCycle: "M", connectionStatus: "SUSPENDED", rawPanelStatus: "Suspended", zoneArea: "", subZoneBox: "", connectionType: "PPPoE", ipAddress: "", macAddress: "" },
+            { subscriberKey: "user_missing_client", subscriberId: "user.absent", customerName: "C4", phoneNumber: "017", packageName: "P", monthlyFeeBdt: 500, dueAmountBdt: 0, billingCycle: "M", connectionStatus: "ACTIVE", rawPanelStatus: "Active", zoneArea: "", subZoneBox: "", connectionType: "PPPoE", ipAddress: "", macAddress: "" },
+          ],
+          monitoringByKey: {
+            user_connected: { subscriberKey: "user_connected", subscriberId: "user.connected", activeOnline: true, monitoringStatus: "Connected", liveIp: "10.0.0.1", uptime: "1h", callerIdMac: "", rxRate: "", txRate: "", rxTotal: "", txTotal: "", nasInterface: "", pingDetails: "", observedAtMs: 1_700_000_500_000 },
+            user_disconnected: { subscriberKey: "user_disconnected", subscriberId: "user.disconnected", activeOnline: false, monitoringStatus: "Disconnected", liveIp: "", uptime: "0s", callerIdMac: "", rxRate: "", txRate: "", rxTotal: "", txTotal: "", nasInterface: "", pingDetails: "", observedAtMs: 1_700_000_500_000 },
+            user_active: { subscriberKey: "user_active", subscriberId: "user.active", activeOnline: false, monitoringStatus: "Active", liveIp: "", uptime: "", callerIdMac: "", rxRate: "", txRate: "", rxTotal: "", txTotal: "", nasInterface: "", pingDetails: "", observedAtMs: 1_700_000_500_000 },
+            user_absent: { subscriberKey: "user_absent", subscriberId: "user.absent", activeOnline: true, monitoringStatus: "Connected", liveIp: "10.0.0.4", uptime: "2h", callerIdMac: "", rxRate: "", txRate: "", rxTotal: "", txTotal: "", nasInterface: "", pingDetails: "", observedAtMs: 1_700_000_500_000 },
+          },
+        };
+      },
+    };
+
+    const engine = new CloudSyncEngine(db, null, mockPanel);
+    const syncRes = await engine.connectOrReplacePanel({
+      userId: "admin_13",
+      email: "admin@rocket.net",
+      displayName: "Admin",
+      panelName: "P1",
+      panelUrl: "https://rocketinternet.ispdigital.cloud",
+      username: "u",
+      password: "p",
+    });
+
+    const panelDoc = await db.collection("cloud_accounts").doc("admin_13").collection("panels").doc(syncRes.panelId).get();
+    assert.equal(panelDoc.get("onlineCount"), 2); // user_connected + user_absent
+    assert.equal(panelDoc.get("offlineCount"), 1); // user_disconnected
+    // user_active (Active = UNKNOWN) is never counted as offline or online!
+  } finally {
+    if (prevKey === undefined) delete process.env.CLOUD_CONNECT_MASTER_KEY;
+    else process.env.CLOUD_CONNECT_MASTER_KEY = prevKey;
+  }
 });
 
 

@@ -635,7 +635,6 @@ export function extractMonitoringFromHtml(
           lower === "connected" ||
           lower === "offline" ||
           lower === "disconnected" ||
-          lower === "active" ||
           lower === "down" ||
           lower === "inactive"
         ) {
@@ -645,11 +644,18 @@ export function extractMonitoringFromHtml(
       }
     }
 
-    const lowerStatus = statusRaw.toLowerCase();
+    const lowerStatus = statusRaw.toLowerCase().trim();
+    // Ensure "Disconnected" is classified as OFFLINE, never simultaneously ONLINE.
+    // Explicit Online/Connected only = ONLINE.
+    // Explicit Offline/Disconnected only = OFFLINE.
+    // Empty, Active, Unknown, unrecognized status = UNKNOWN.
     const isExplicitOnline =
       lowerStatus === "online" ||
       lowerStatus === "connected" ||
       lowerStatus === "up" ||
+      lowerStatus === "running" ||
+      lowerStatus === "true" ||
+      lowerStatus === "yes" ||
       lowerStatus.includes("connected") ||
       lowerStatus.includes("online");
 
@@ -658,27 +664,22 @@ export function extractMonitoringFromHtml(
       lowerStatus === "disconnected" ||
       lowerStatus === "down" ||
       lowerStatus === "inactive" ||
+      lowerStatus === "suspended" ||
+      lowerStatus === "false" ||
+      lowerStatus === "no" ||
       lowerStatus.includes("offline") ||
       lowerStatus.includes("disconnected") ||
+      lowerStatus.includes("not connect") ||
       lowerStatus.includes("down") ||
       lowerStatus.includes("inactive");
 
-    // Explicit Online/Connected only = ONLINE (activeOnline = true).
-    // Explicit Offline/Disconnected only = OFFLINE (activeOnline = false).
-    // Empty, Active, Unknown, unrecognized status = UNKNOWN (or we track classification explicitly).
-    // Never infer Online merely because a monitoring row exists.
-    // Never infer Offline merely because a row is not Connected.
-    // Preserve unknown records for diagnostics but exclude them from both counts.
     let activeOnline = false;
-    let classification: "ONLINE" | "OFFLINE" | "UNKNOWN" = "UNKNOWN";
-    if (isExplicitOnline && !isExplicitOffline) {
-      activeOnline = true;
-      classification = "ONLINE";
-    } else if (isExplicitOffline && !isExplicitOnline) {
+    if (isExplicitOffline) {
       activeOnline = false;
-      classification = "OFFLINE";
+    } else if (isExplicitOnline) {
+      activeOnline = true;
     } else {
-      classification = "UNKNOWN";
+      activeOnline = false;
     }
 
     const monitoringStatus = statusRaw || "Unknown";

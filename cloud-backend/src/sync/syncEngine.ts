@@ -349,13 +349,83 @@ export class CloudSyncEngine {
       }
     };
 
-    for (const row of snapshot.subscribers) {
-      const mon: PanelMonitoringRow | undefined =
-        snapshot.monitoringByKey[row.subscriberKey];
-      const isOnline = Boolean(mon?.activeOnline);
-      const isExplicitOffline = Boolean(mon && !mon.activeOnline);
-      if (isOnline) onlineCount += 1;
-      if (isExplicitOffline) offlineCount += 1;
+    // Also account for any monitoring records that might be present in monitoringByKey but absent from snapshot.subscribers
+    const subscriberKeysSet = new Set(snapshot.subscribers.map((s) => s.subscriberKey));
+    const allMonitoringKeys = new Set(Object.keys(snapshot.monitoringByKey));
+    const additionalMonitoringRows = Array.from(allMonitoringKeys)
+      .filter((k) => !subscriberKeysSet.has(k))
+      .map((k) => snapshot.monitoringByKey[k]);
+
+    const combinedRows = [
+      ...snapshot.subscribers.map((row) => ({
+        row,
+        mon: snapshot.monitoringByKey[row.subscriberKey],
+      })),
+      ...additionalMonitoringRows.map((mon) => ({
+        row: {
+          subscriberKey: mon.subscriberKey,
+          subscriberId: mon.subscriberId,
+          customerName: mon.subscriberId,
+          phoneNumber: "",
+          packageName: "Rocket Fiber Broadband",
+          monthlyFeeBdt: 0,
+          dueAmountBdt: 0,
+          billingCycle: "Monthly • Due 10th",
+          connectionStatus: "ACTIVE" as const,
+          rawPanelStatus: mon.monitoringStatus,
+          zoneArea: "",
+          subZoneBox: "",
+          connectionType: "PPPoE",
+          ipAddress: mon.liveIp,
+          macAddress: mon.callerIdMac,
+        },
+        mon,
+      })),
+    ];
+
+    for (const item of combinedRows) {
+      const { row, mon } = item;
+      const rawStatus = (mon?.monitoringStatus || "").toLowerCase().trim();
+      const isExplicitOnline =
+        rawStatus === "online" ||
+        rawStatus === "connected" ||
+        rawStatus === "up" ||
+        rawStatus === "running" ||
+        rawStatus === "true" ||
+        rawStatus === "yes" ||
+        rawStatus.includes("connected") ||
+        rawStatus.includes("online");
+
+      const isExplicitOffline =
+        rawStatus === "offline" ||
+        rawStatus === "disconnected" ||
+        rawStatus === "down" ||
+        rawStatus === "inactive" ||
+        rawStatus === "suspended" ||
+        rawStatus === "false" ||
+        rawStatus === "no" ||
+        rawStatus.includes("offline") ||
+        rawStatus.includes("disconnected") ||
+        rawStatus.includes("not connect") ||
+        rawStatus.includes("down") ||
+        rawStatus.includes("inactive");
+
+      let isOnline = false;
+      let isExplicitOfflineRow = false;
+      if (mon) {
+        if (isExplicitOffline) {
+          isOnline = false;
+          isExplicitOfflineRow = true;
+          offlineCount += 1;
+        } else if (isExplicitOnline) {
+          isOnline = true;
+          onlineCount += 1;
+        } else {
+          // UNKNOWN status: empty, active, unknown, unrecognized, ambiguous
+          isOnline = false;
+          isExplicitOfflineRow = false;
+        }
+      }
 
       const existingSubSnap = await panelSubsCol.doc(row.subscriberKey).get();
       const globalSubRef = this.db.collection("subscribers").doc(row.subscriberKey);

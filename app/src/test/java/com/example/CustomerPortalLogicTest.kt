@@ -2138,7 +2138,7 @@ class CustomerPortalLogicTest {
         val state = viewModel.uiState.first { it.totalCount == 53 && it.hasMonitoringData }
         assertEquals(53, state.totalCount)
         assertEquals(20, state.activeCount)
-        assertEquals(32, state.offlineCount)
+        assertEquals(22, state.offlineCount)
         assertEquals(1, state.suspendedCount)
         assertFalse(store.getLocalSubscribersSnapshot().first { it.subscriberKey == "jt_53" }.activeOnline)
     }
