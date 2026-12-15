@@ -1218,10 +1218,11 @@ class AdminSyncViewModel(
             _apkUploadError.value = null
             _apkUploadSuccess.value = null
             try {
+                val trackedCare = _careReleaseHistory.value?.current
                 val res = GitHubReleaseUpdater.fetchLatestGitHubSnapshot(
                     repo = normalized,
-                    currentCareCode = com.example.BuildConfig.VERSION_CODE,
-                    currentCareName = com.example.BuildConfig.VERSION_NAME,
+                    currentCareCode = trackedCare?.versionCode ?: 0,
+                    currentCareName = trackedCare?.versionName?.ifBlank { "1.0.0" } ?: "1.0.0",
                     currentManagerCode = com.example.BuildConfig.VERSION_CODE,
                     currentManagerName = com.example.BuildConfig.VERSION_NAME
                 )

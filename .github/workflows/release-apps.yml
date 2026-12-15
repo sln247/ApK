@@ -86,7 +86,7 @@ jobs:
           python3 - <<'PY'
           import hashlib, json, os
 
-          def load_app_entry(manifest_path: str, app_id: str) -> dict:
+          def load_app_entry(manifest_path: str, app_id: str, expected_pkg: str) -> dict:
               if not os.path.isfile(manifest_path):
                   raise SystemExit(f"ERROR: Missing manifest file: {manifest_path}")
               with open(manifest_path, "r", encoding="utf-8") as f:
@@ -94,6 +94,12 @@ jobs:
               entry = (data.get("apps") or {}).get(app_id)
               if not isinstance(entry, dict):
                   raise SystemExit(f"ERROR: Missing '{app_id}' entry in {manifest_path}")
+              if str(entry.get("packageName") or "").strip() != expected_pkg:
+                  raise SystemExit(f"ERROR: Package mismatch for '{app_id}': {entry.get('packageName')} != {expected_pkg}")
+              if int(entry.get("versionCode") or 0) <= 0 or not str(entry.get("versionName") or "").strip():
+                  raise SystemExit(f"ERROR: Invalid version metadata for '{app_id}': {entry}")
+              if len(str(entry.get("signingCertSha256") or "")) != 64:
+                  raise SystemExit(f"ERROR: Missing signingCertSha256 for '{app_id}'")
               asset_name = str(entry.get("assetName") or "").strip()
               if not asset_name:
                   raise SystemExit(f"ERROR: Missing assetName for '{app_id}' in {manifest_path}")
@@ -105,15 +111,21 @@ jobs:
               expected_sha = str(entry.get("sha256") or "").strip().lower()
               if expected_sha != actual_sha:
                   raise SystemExit(f"ERROR: SHA-256 mismatch for {staged_apk}: manifest={expected_sha} actual={actual_sha}")
-              return entry
+              return {
+                  **entry,
+                  "releaseTag": "latest-build",
+                  "apkDownloadUrl": f"https://github.com/{os.environ['GH_REPO']}/releases/download/latest-build/{asset_name}",
+              }
 
           mgr_entry = load_app_entry(
               "latest-assets/manager/manager-release-manifest.json",
               "rocket_isp_manager",
+              "com.rocketisp.manager",
           )
           care_entry = load_app_entry(
               "latest-assets/care/care-release-manifest.json",
               "rocket_care",
+              "com.rocketisp.customer",
           )
 
           combined = {

@@ -701,4 +701,49 @@ class InAppUpdateTest {
             )
         )
     }
+
+    @Test
+    fun monotonicBaselineAndReleaseSelection_preventVersionInversion() {
+        assertTrue(BuildConfig.VERSION_CODE >= 35)
+        assertEquals("1.3.0", BuildConfig.VERSION_NAME)
+
+        val staleTagged = AppReleaseInfo(
+            appId = AppUpdateConstants.APP_ID_MANAGER,
+            packageName = "com.rocketisp.manager",
+            versionCode = 34,
+            versionName = "1.2.6",
+            releaseTag = "manager-v1.2.6",
+            apkDownloadUrl = "https://github.com/sln247/ApK/releases/download/manager-v1.2.6/RocketISPManager.apk"
+        )
+        val installedLike = staleTagged.copy(
+            versionCode = 21,
+            versionName = "1.2.8",
+            releaseTag = "manager-v1.2.8"
+        )
+        val sequential = staleTagged.copy(
+            versionCode = 35,
+            versionName = "1.3.0",
+            releaseTag = "manager-v1.3.0"
+        )
+
+        val picked = com.example.updater.GitHubReleaseUpdater.pickBestRelease(
+            staleTagged,
+            com.example.updater.GitHubReleaseUpdater.pickBestRelease(installedLike, sequential)
+        )
+        assertEquals(35, picked?.versionCode)
+        assertEquals("1.3.0", picked?.versionName)
+
+        assertTrue(InAppUpdateManager.hasVersionNameRegression(staleTagged, "1.2.8"))
+        assertFalse(InAppUpdateManager.hasVersionNameRegression(sequential, "1.2.8"))
+
+        val wrongPkg = sequential.copy(packageName = "com.rocketisp.customer")
+        assertFalse(
+            InAppUpdateManager.shouldPromptUpdate(
+                release = wrongPkg,
+                currentVersionCode = 21,
+                dismissedVersionCode = 0,
+                expectedPackageName = "com.rocketisp.manager"
+            )
+        )
+    }
 }

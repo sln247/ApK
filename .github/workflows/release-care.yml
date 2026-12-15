@@ -96,24 +96,181 @@ jobs:
       version_code: ${{ steps.meta.outputs.version_code }}
       version_name: ${{ steps.meta.outputs.version_name }}
       tag_name: ${{ steps.meta.outputs.tag_name }}
+      skip_duplicate: ${{ steps.meta.outputs.skip_duplicate }}
 
     steps:
       - name: Checkout monorepo
         uses: actions/checkout@v4
 
+      - name: Compute independent Rocket Care version metadata & guard duplicates
+        id: meta
+        env:
+          INPUT_VERSION_NAME: ${{ inputs.version_name || github.event.inputs.version_name }}
+          INPUT_VERSION_CODE: ${{ inputs.version_code || github.event.inputs.version_code }}
+          INPUT_MIN_SUPPORTED: ${{ inputs.min_supported_version_code || github.event.inputs.min_supported_version_code }}
+          INPUT_IS_ROLLBACK: ${{ inputs.is_rollback || github.event.inputs.is_rollback || 'false' }}
+          GH_TOKEN: ${{ secrets.GH_RELEASE_TOKEN || secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          CLOUD_CONNECT_BASE_URL: ${{ secrets.CLOUD_CONNECT_BASE_URL || vars.CLOUD_CONNECT_BASE_URL || 'https://rocket-isp-cloud-backend.onrender.com' }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, os, re, sys, urllib.request
+
+          def read_version_props(path: str):
+              code, name = 37, "1.3.0"
+              if os.path.isfile(path):
+                  with open(path, "r", encoding="utf-8") as f:
+                      for line in f:
+                          line = line.strip()
+                          if line.startswith("VERSION_CODE="):
+                              digits = re.sub(r"[^0-9]", "", line.split("=", 1)[1])
+                              if digits:
+                                  code = int(digits)
+                          elif line.startswith("VERSION_NAME="):
+                              val = line.split("=", 1)[1].strip()
+                              if val:
+                                  name = val
+              return code, name
+
+          def fetch_json(url: str, headers: dict):
+              req = urllib.request.Request(url, headers=headers)
+              with urllib.request.urlopen(req, timeout=15) as resp:
+                  return json.loads(resp.read().decode("utf-8"))
+
+          def bump_patch_name(base_name: str, delta: int) -> str:
+              if delta <= 0:
+                  return base_name
+              parts = base_name.split(".")
+              if parts and parts[-1].isdigit():
+                  parts[-1] = str(int(parts[-1]) + delta)
+                  return ".".join(parts)
+              return f"{base_name}.{delta}"
+
+          base_code, base_name = read_version_props("customerapp/version.properties")
+          repo = os.environ["GH_REPO"]
+          gh_token = os.environ.get("GH_TOKEN", "").strip()
+          gh_headers = {"Accept": "application/vnd.github+json", "User-Agent": "RocketISP-CI"}
+          if gh_token:
+              gh_headers["Authorization"] = f"Bearer {gh_token}"
+
+          max_published_code = 0
+          existing_tags = set()
+          ref_type = os.environ.get("REF_TYPE", "")
+          ref_name = os.environ.get("REF_NAME", "")
+          skip_duplicate = False
+
+          try:
+              releases = fetch_json(f"https://api.github.com/repos/{repo}/releases?per_page=30", gh_headers)
+              if isinstance(releases, list):
+                  for rel in releases:
+                      if rel.get("draft"):
+                          continue
+                      tag = str(rel.get("tag_name") or "").strip()
+                      if tag:
+                          existing_tags.add(tag.lower())
+                      if tag.lower().startswith("manager-"):
+                          continue
+                      body = str(rel.get("body") or "")
+                      m = re.search(r"(?:rocket_care|care)?[_\s-]*version\s*code\s*[:=]\s*(\d+)", body, re.I)
+                      if m:
+                          max_published_code = max(max_published_code, int(m.group(1)))
+                      assets = rel.get("assets") or []
+                      has_care_manifest = any(str(a.get("name") or "").lower() == "care-release-manifest.json" for a in assets)
+                      has_care_apk = any(str(a.get("name") or "").lower() in ("rocketcare.apk", "rocket-care.apk") for a in assets)
+                      for a in assets:
+                          if str(a.get("name") or "").lower() in ("care-release-manifest.json", "release-manifest.json"):
+                              try:
+                                  mdata = fetch_json(a["browser_download_url"], {"User-Agent": "RocketISP-CI"})
+                                  entry = (mdata.get("apps") or {}).get("rocket_care") or {}
+                                  vcode = int(entry.get("versionCode") or 0)
+                                  max_published_code = max(max_published_code, vcode)
+                              except Exception:
+                                  pass
+                      if ref_type == "tag" and tag == ref_name and has_care_manifest and has_care_apk:
+                          skip_duplicate = True
+          except Exception as exc:
+              print(f"::warning::Could not query GitHub releases for monotonic guard: {exc}")
+
+          cloud_base = os.environ.get("CLOUD_CONNECT_BASE_URL", "").strip().rstrip("/")
+          if cloud_base:
+              try:
+                  central = fetch_json(f"{cloud_base}/v1/updates/rocket_care", {"User-Agent": "RocketISP-CI"})
+                  rel = central.get("release") if isinstance(central, dict) else None
+                  if isinstance(rel, dict) and rel.get("versionCode"):
+                      max_published_code = max(max_published_code, int(rel["versionCode"]))
+              except Exception as exc:
+                  print(f"::warning::Could not query Central Update Server for monotonic guard: {exc}")
+
+          input_code = os.environ.get("INPUT_VERSION_CODE", "").strip()
+          input_name = os.environ.get("INPUT_VERSION_NAME", "").strip()
+          is_rollback = os.environ.get("INPUT_IS_ROLLBACK", "false").lower() == "true"
+
+          if input_code:
+              if not input_code.isdigit() or int(input_code) < 1:
+                  print(f"::error::Invalid version_code input: {input_code}", file=sys.stderr)
+                  sys.exit(1)
+              version_code = int(input_code)
+              if not is_rollback and version_code <= max_published_code:
+                  print(
+                      f"::error::Refusing non-monotonic Care versionCode {version_code} <= published max {max_published_code}.",
+                      file=sys.stderr,
+                  )
+                  sys.exit(1)
+          else:
+              version_code = max(base_code, max_published_code + 1)
+
+          if ref_type == "tag":
+              raw_tag = ref_name
+              vname = re.sub(r"^(?:care-v|v|V)", "", raw_tag)
+              version_name = re.sub(r"-b\d+$", "", vname)
+              tag_name = raw_tag
+          elif input_name:
+              version_name = input_name
+              candidate_tag = f"care-v{version_name}"
+              tag_name = f"{candidate_tag}-b{version_code}" if candidate_tag.lower() in existing_tags else candidate_tag
+          else:
+              delta = max(0, version_code - base_code)
+              version_name = bump_patch_name(base_name, delta)
+              candidate_tag = f"care-v{version_name}"
+              tag_name = f"{candidate_tag}-b{version_code}" if candidate_tag.lower() in existing_tags else candidate_tag
+
+          min_supported_raw = os.environ.get("INPUT_MIN_SUPPORTED", "0").strip()
+          min_supported = int(min_supported_raw) if min_supported_raw.isdigit() else 0
+
+          out_path = os.environ["GITHUB_OUTPUT"]
+          with open(out_path, "a", encoding="utf-8") as out:
+              out.write(f"version_code={version_code}\n")
+              out.write(f"version_name={version_name}\n")
+              out.write(f"tag_name={tag_name}\n")
+              out.write(f"min_supported={min_supported}\n")
+              out.write(f"skip_duplicate={'true' if skip_duplicate else 'false'}\n")
+
+          if skip_duplicate:
+              print(f"::notice::Release '{tag_name}' already exists with verified Care APK & manifest. Skipping duplicate tag-trigger build.")
+          else:
+              print(f"Rocket Care release target: {tag_name} (versionName={version_name}, versionCode={version_code}, prevMax={max_published_code})")
+          PY
+
       - name: Set up JDK 21
+        if: steps.meta.outputs.skip_duplicate != 'true'
         uses: actions/setup-java@v4
         with:
           distribution: 'temurin'
           java-version: '21'
 
       - name: Set up Android SDK
+        if: steps.meta.outputs.skip_duplicate != 'true'
         uses: android-actions/setup-android@v4
 
       - name: Set up Gradle cache
+        if: steps.meta.outputs.skip_duplicate != 'true'
         uses: gradle/actions/setup-gradle@v4
 
       - name: Prepare & Validate Firebase google-services.json (:customerapp)
+        if: steps.meta.outputs.skip_duplicate != 'true'
         env:
           CUSTOMER_GOOGLE_SERVICES_JSON_BASE64: ${{ secrets.CUSTOMER_GOOGLE_SERVICES_JSON_BASE64 }}
           CUSTOMER_GOOGLE_SERVICES_BASE64: ${{ secrets.CUSTOMER_GOOGLE_SERVICES_BASE64 }}
@@ -234,6 +391,7 @@ jobs:
           PY
 
       - name: Prepare & Verify Release Keystore
+        if: steps.meta.outputs.skip_duplicate != 'true'
         id: keystore
         env:
           KEYSTORE_B64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
@@ -280,57 +438,12 @@ jobs:
           echo "cert_sha256=${CERT_SHA256}" >> "$GITHUB_OUTPUT"
           echo "Verified release keystore alias '${EFFECTIVE_ALIAS}' (cert SHA-256: ${CERT_SHA256})."
 
-      - name: Compute independent Rocket Care version metadata
-        id: meta
-        env:
-          INPUT_VERSION_NAME: ${{ inputs.version_name || github.event.inputs.version_name }}
-          INPUT_VERSION_CODE: ${{ inputs.version_code || github.event.inputs.version_code }}
-          INPUT_MIN_SUPPORTED: ${{ inputs.min_supported_version_code || github.event.inputs.min_supported_version_code }}
-        run: |
-          set -euo pipefail
-          BASE_CODE=$(awk -F'=' '/^VERSION_CODE=/{gsub(/[^0-9]/,"",$2); print $2}' customerapp/version.properties | tail -n 1)
-          BASE_NAME=$(awk -F'=' '/^VERSION_NAME=/{gsub(/[\r\n ]/,"",$2); print $2}' customerapp/version.properties | tail -n 1)
-          BASE_CODE=${BASE_CODE:-3}
-          BASE_NAME=${BASE_NAME:-1.2}
-
-          if [ -n "$INPUT_VERSION_CODE" ]; then
-            if ! printf '%s' "$INPUT_VERSION_CODE" | grep -Eq '^[0-9]+$' || [ "$INPUT_VERSION_CODE" -lt 1 ]; then
-              echo "::error::Invalid workflow_dispatch version_code: $INPUT_VERSION_CODE"
-              exit 1
-            fi
-            VERSION_CODE="$INPUT_VERSION_CODE"
-          else
-            VERSION_CODE=$((BASE_CODE + 10 + ${GITHUB_RUN_NUMBER:-1}))
-          fi
-
-          if [ "${{ github.ref_type }}" = "tag" ]; then
-            RAW_TAG="${{ github.ref_name }}"
-            VERSION_NAME="${RAW_TAG#care-v}"
-            VERSION_NAME="${VERSION_NAME#v}"
-            TAG_NAME="$RAW_TAG"
-          elif [ -n "$INPUT_VERSION_NAME" ]; then
-            VERSION_NAME="$INPUT_VERSION_NAME"
-            TAG_NAME="care-v${VERSION_NAME}-b${VERSION_CODE}"
-          else
-            VERSION_NAME="${BASE_NAME}.${GITHUB_RUN_NUMBER:-1}"
-            TAG_NAME="care-v${VERSION_NAME}"
-          fi
-
-          MIN_SUPPORTED=${INPUT_MIN_SUPPORTED:-0}
-          if ! printf '%s' "$MIN_SUPPORTED" | grep -Eq '^[0-9]+$'; then
-            MIN_SUPPORTED=0
-          fi
-
-          echo "version_code=${VERSION_CODE}" >> "$GITHUB_OUTPUT"
-          echo "version_name=${VERSION_NAME}" >> "$GITHUB_OUTPUT"
-          echo "tag_name=${TAG_NAME}" >> "$GITHUB_OUTPUT"
-          echo "min_supported=${MIN_SUPPORTED}" >> "$GITHUB_OUTPUT"
-          echo "Rocket Care release target: ${TAG_NAME} (versionName=${VERSION_NAME}, versionCode=${VERSION_CODE})"
-
       - name: Run Rocket Care unit & Robolectric tests
+        if: steps.meta.outputs.skip_duplicate != 'true'
         run: ./gradlew :customerapp:testDebugUnitTest
 
       - name: Build Signed Release APK (:customerapp)
+        if: steps.meta.outputs.skip_duplicate != 'true'
         env:
           KEYSTORE_PATH: ${{ runner.temp }}/rocket-release.jks
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD || secrets.RELEASE_KEYSTORE_PASSWORD }}
@@ -345,6 +458,7 @@ jobs:
             -PcloudConnectBaseUrl="${CLOUD_CONNECT_BASE_URL:-}"
 
       - name: Verify APK Signing Certificate & Generate Manifest
+        if: steps.meta.outputs.skip_duplicate != 'true'
         id: pkg
         env:
           EXPECTED_CERT_SHA256: ${{ steps.keystore.outputs.cert_sha256 }}
@@ -406,6 +520,15 @@ jobs:
 
           AAPT2=$(find "${SDK_DIR}/build-tools" -name "aapt2" | sort -V | tail -n 1)
           if [ -n "$AAPT2" ]; then
+            BADGING=$("$AAPT2" dump badging release-assets/Rocket-Care.apk | grep "^package:" | head -n 1)
+            printf '%s\n' "$BADGING"
+            ACTUAL_PKG=$(printf '%s\n' "$BADGING" | sed -n "s/.*name='\([^']*\)'.*/\1/p" | head -n 1)
+            ACTUAL_VC=$(printf '%s\n' "$BADGING" | sed -n "s/.*versionCode='\([^']*\)'.*/\1/p" | head -n 1)
+            ACTUAL_VN=$(printf '%s\n' "$BADGING" | sed -n "s/.*versionName='\([^']*\)'.*/\1/p" | head -n 1)
+            if [ "$ACTUAL_PKG" != "com.rocketisp.customer" ] || [ "$ACTUAL_VC" != "$V_CODE" ] || [ "$ACTUAL_VN" != "$V_NAME" ]; then
+              echo "::error::APK badging mismatch! Expected com.rocketisp.customer v${V_NAME} (${V_CODE}), got ${ACTUAL_PKG} v${ACTUAL_VN} (${ACTUAL_VC})."
+              exit 1
+            fi
             APK_STRINGS_FILE=$(mktemp "${RUNNER_TEMP:-/tmp}/care-apk-strings.XXXXXX")
             trap 'rm -f "$APK_STRINGS_FILE"' EXIT
             "$AAPT2" dump strings release-assets/Rocket-Care.apk > "$APK_STRINGS_FILE"
@@ -417,7 +540,7 @@ jobs:
             done
             rm -f "$APK_STRINGS_FILE"
             trap - EXIT
-            echo "Verified all Firebase & OAuth resources are embedded inside Rocket-Care.apk."
+            echo "Verified APK badging (${ACTUAL_PKG} v${ACTUAL_VN} code ${ACTUAL_VC}) and Firebase resources inside Rocket-Care.apk."
           fi
 
           APK_SHA256=$(sha256sum release-assets/Rocket-Care.apk | awk '{print tolower($1)}')
@@ -477,6 +600,7 @@ jobs:
           PY
 
       - name: Upload Rocket Care workflow artifacts
+        if: steps.meta.outputs.skip_duplicate != 'true'
         uses: actions/upload-artifact@v4
         with:
           name: rocket-care-release-${{ steps.meta.outputs.version_code }}
@@ -489,6 +613,7 @@ jobs:
           retention-days: 30
 
       - name: Publish GitHub Release (Rocket Care)
+        if: steps.meta.outputs.skip_duplicate != 'true'
         uses: softprops/action-gh-release@v2
         with:
           token: ${{ secrets.GH_RELEASE_TOKEN || secrets.GITHUB_TOKEN }}
@@ -511,6 +636,7 @@ jobs:
             release-assets/care-release-manifest.json
 
       - name: Publish Release Metadata to Central Update Server
+        if: steps.meta.outputs.skip_duplicate != 'true'
         env:
           CLOUD_CONNECT_BASE_URL: ${{ secrets.CLOUD_CONNECT_BASE_URL || vars.CLOUD_CONNECT_BASE_URL || 'https://rocket-isp-cloud-backend.onrender.com' }}
           CLOUD_CONNECT_CI_TOKEN: ${{ secrets.CLOUD_CONNECT_CI_TOKEN }}

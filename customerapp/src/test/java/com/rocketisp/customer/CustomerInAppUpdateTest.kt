@@ -119,9 +119,9 @@ class CustomerInAppUpdateTest {
             versionName = BuildConfig.VERSION_NAME,
             isMandatory = false
         )
-        assertEquals(3, BuildConfig.VERSION_CODE)
-        assertEquals("1.2", BuildConfig.VERSION_NAME)
-        assertTrue(InAppUpdateManager.shouldPromptUpdate(release, currentVersionCode = 2, dismissedVersionCode = 0))
+        assertEquals(37, BuildConfig.VERSION_CODE)
+        assertEquals("1.3.0", BuildConfig.VERSION_NAME)
+        assertTrue(InAppUpdateManager.shouldPromptUpdate(release, currentVersionCode = 36, dismissedVersionCode = 0))
     }
 
     @Test
@@ -513,6 +513,36 @@ class CustomerInAppUpdateTest {
                 appId = AppUpdateConstants.APP_ID_CARE,
                 currentVersionCode = 3,
                 currentVersionName = "1.2"
+            )
+        )
+    }
+
+    @Test
+    fun monotonicBaselineAndReleaseSelection_preventCareVersionInversion() {
+        val staleCare = AppReleaseInfo(
+            appId = AppUpdateConstants.APP_ID_CARE,
+            packageName = "com.rocketisp.customer",
+            versionCode = 36,
+            versionName = "1.2.7",
+            releaseTag = "care-v1.2.7"
+        )
+        val sequentialCare = staleCare.copy(
+            versionCode = 37,
+            versionName = "1.3.0",
+            releaseTag = "care-v1.3.0"
+        )
+        val picked = GitHubReleaseUpdater.pickBestRelease(staleCare, sequentialCare)
+        assertEquals(37, picked?.versionCode)
+        assertEquals("1.3.0", picked?.versionName)
+
+        assertTrue(InAppUpdateManager.hasVersionNameRegression(staleCare, "1.2.8"))
+        assertFalse(InAppUpdateManager.hasVersionNameRegression(sequentialCare, "1.2.8"))
+        assertFalse(
+            InAppUpdateManager.shouldPromptUpdate(
+                release = sequentialCare.copy(packageName = "com.rocketisp.manager"),
+                currentVersionCode = 36,
+                dismissedVersionCode = 0,
+                expectedPackageName = "com.rocketisp.customer"
             )
         )
     }

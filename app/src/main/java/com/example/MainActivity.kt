@@ -1016,7 +1016,8 @@ private fun RocketIspApp(
                 InAppUpdateManager.shouldPromptUpdate(
                     release = pendingManagerUpdate,
                     currentVersionCode = BuildConfig.VERSION_CODE,
-                    dismissedVersionCode = dismissedUpdateVersion
+                    dismissedVersionCode = dismissedUpdateVersion,
+                    expectedPackageName = appContext.packageName
                 ) || (forceShowUpdateDialog && pendingManagerUpdate.versionCode > BuildConfig.VERSION_CODE)
             )
         ) {

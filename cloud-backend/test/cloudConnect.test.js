@@ -1302,3 +1302,62 @@ test("POST /v1/cloud/panels/test returns structured diagnostic payloads for succ
   }
 });
 
+test("UpdateManager blocks non-rollback versionCode and versionName regressions", async () => {
+  const db = createMemoryFirestore();
+  const manager = new UpdateManager(db);
+
+  await manager.publishRelease({
+    appId: "rocket_isp_manager",
+    versionCode: 35,
+    versionName: "1.3.0",
+    releaseTag: "manager-v1.3.0",
+    apkDownloadUrl: "https://github.com/sln247/ApK/releases/download/manager-v1.3.0/RocketISPManager.apk",
+    apkSha256: sha256Hex("mgr-v35"),
+    signingCertSha256: sha256Hex("cert-mgr"),
+    actorUid: "github_actions_ci",
+  });
+
+  // Lower versionCode must fail
+  await assert.rejects(
+    () =>
+      manager.publishRelease({
+        appId: "rocket_isp_manager",
+        versionCode: 21,
+        versionName: "1.3.1",
+        releaseTag: "manager-v1.3.1",
+        apkDownloadUrl: "https://github.com/sln247/ApK/releases/download/manager-v1.3.1/RocketISPManager.apk",
+        actorUid: "github_actions_ci",
+      }),
+    /Version regression blocked/
+  );
+
+  // Higher versionCode with older versionName (e.g. 1.2.6 over 1.3.0) without rollback must fail
+  await assert.rejects(
+    () =>
+      manager.publishRelease({
+        appId: "rocket_isp_manager",
+        versionCode: 36,
+        versionName: "1.2.6",
+        releaseTag: "manager-v1.2.6",
+        apkDownloadUrl: "https://github.com/sln247/ApK/releases/download/manager-v1.2.6/RocketISPManager.apk",
+        actorUid: "github_actions_ci",
+      }),
+    /Version name regression blocked/
+  );
+
+  // Sequential next build succeeds
+  const next = await manager.publishRelease({
+    appId: "rocket_isp_manager",
+    versionCode: 36,
+    versionName: "1.3.1",
+    releaseTag: "manager-v1.3.1",
+    apkDownloadUrl: "https://github.com/sln247/ApK/releases/download/manager-v1.3.1/RocketISPManager.apk",
+    apkSha256: sha256Hex("mgr-v36"),
+    signingCertSha256: sha256Hex("cert-mgr"),
+    actorUid: "github_actions_ci",
+  });
+  assert.equal(next.versionCode, 36);
+  assert.equal(next.versionName, "1.3.1");
+});
+
+

@@ -107,6 +107,10 @@ object GitHubReleaseUpdater {
         return when {
             primary.versionCode > secondary.versionCode -> primary
             secondary.versionCode > primary.versionCode -> secondary
+            compareSemanticVersions(primary.versionName, secondary.versionName) > 0 -> primary
+            compareSemanticVersions(secondary.versionName, primary.versionName) > 0 -> secondary
+            primary.apkSha256.isNotBlank() && secondary.apkSha256.isBlank() -> primary
+            secondary.apkSha256.isNotBlank() && primary.apkSha256.isBlank() -> secondary
             primary.deliveryMode == AppUpdateConstants.DELIVERY_MODE_DIRECT_HTTPS -> primary
             else -> secondary
         }
@@ -134,21 +138,54 @@ object GitHubReleaseUpdater {
         try {
             val normalizedRepo = normalizeGitHubRepo(repo)
                 ?: throw IllegalArgumentException("GitHub repository is not configured in project settings.")
-            val listUrl = "https://api.github.com/repos/$normalizedRepo/releases?per_page=12"
+            val listUrl = "https://api.github.com/repos/$normalizedRepo/releases?per_page=15"
             val releasesArrayRaw = runCatching {
                 withTimeout(18_000L) {
                     fetchHttpsText(listUrl, acceptHeader = "application/vnd.github+json")
                 }
             }.getOrNull()
+            val rollingLatestRaw = runCatching {
+                withTimeout(12_000L) {
+                    fetchHttpsText(
+                        "https://api.github.com/repos/$normalizedRepo/releases/tags/latest-build",
+                        acceptHeader = "application/vnd.github+json"
+                    )
+                }
+            }.getOrNull()
 
+            val candidateObjects = mutableListOf<JSONObject>()
+            val seenTags = mutableSetOf<String>()
+            rollingLatestRaw?.let { raw ->
+                runCatching { JSONObject(raw) }.getOrNull()?.let { obj ->
+                    val t = obj.optString("tag_name").trim()
+                    if (t.isNotEmpty() && seenTags.add(t.lowercase(Locale.US))) {
+                        candidateObjects += obj
+                    }
+                }
+            }
             val parsedArray = releasesArrayRaw?.let { runCatching { org.json.JSONArray(it) }.getOrNull() }
-            if (parsedArray != null && parsedArray.length() > 0) {
+            if (parsedArray != null) {
+                for (i in 0 until parsedArray.length()) {
+                    val obj = parsedArray.optJSONObject(i) ?: continue
+                    val t = obj.optString("tag_name").trim()
+                    if (t.isNotEmpty() && seenTags.add(t.lowercase(Locale.US))) {
+                        candidateObjects += obj
+                    }
+                }
+            }
+
+            if (candidateObjects.isNotEmpty()) {
                 var fallbackTag = ""
                 var fallbackTitle = ""
                 var fallbackPublishedAt = ""
                 var fallbackNotes = ""
-                for (i in 0 until parsedArray.length()) {
-                    val obj = parsedArray.optJSONObject(i) ?: continue
+                var bestCandidate: AppReleaseInfo? = null
+                var bestTag = ""
+                var bestTitle = ""
+                var bestPublishedAt = ""
+                val manifestCache = mutableMapOf<String, String?>()
+
+                for (obj in candidateObjects) {
                     if (obj.optBoolean("draft", false)) continue
                     val tag = obj.optString("tag_name").trim()
                     if (appId == AppUpdateConstants.APP_ID_CARE && tag.startsWith("manager-", ignoreCase = true)) {
@@ -157,20 +194,24 @@ object GitHubReleaseUpdater {
                     if (appId == AppUpdateConstants.APP_ID_MANAGER && tag.startsWith("care-", ignoreCase = true)) {
                         continue
                     }
+                    val title = obj.optString("name").trim().ifBlank { tag }
+                    val publishedAt = obj.optString("published_at").trim()
                     if (fallbackTag.isBlank()) {
                         fallbackTag = tag
-                        fallbackTitle = obj.optString("name").trim().ifBlank { tag }
-                        fallbackPublishedAt = obj.optString("published_at").trim()
+                        fallbackTitle = title
+                        fallbackPublishedAt = publishedAt
                         fallbackNotes = obj.optString("body").trim()
                     }
                     val releaseJson = obj.toString()
                     val manifestUrl = findManifestAssetUrl(releaseJson, appId)
                     val manifestJson = if (!manifestUrl.isNullOrBlank()) {
-                        runCatching {
-                            withTimeout(12_000L) {
-                                fetchHttpsText(manifestUrl, acceptHeader = "application/json")
-                            }
-                        }.getOrNull().orEmpty()
+                        manifestCache.getOrPut(manifestUrl) {
+                            runCatching {
+                                withTimeout(12_000L) {
+                                    fetchHttpsText(manifestUrl, acceptHeader = "application/json")
+                                }
+                            }.getOrNull()
+                        }.orEmpty()
                     } else null
                     val candidate = parseGitHubReleaseJson(
                         releaseJson = releaseJson,
@@ -181,17 +222,26 @@ object GitHubReleaseUpdater {
                         currentVersionName = currentVersionName
                     )
                     if (candidate != null) {
-                        return@withContext Result.success(
-                            GitHubReleaseCheckResult(
-                                repo = normalizedRepo,
-                                latestTag = tag.ifBlank { candidate.releaseTag },
-                                releaseTitle = obj.optString("name").trim().ifBlank { tag },
-                                publishedAt = obj.optString("published_at").trim(),
-                                releaseNotes = candidate.releaseNotes,
-                                release = candidate
-                            )
-                        )
+                        val chosen = pickBestRelease(bestCandidate, candidate)
+                        if (chosen === candidate) {
+                            bestCandidate = candidate
+                            bestTag = tag.ifBlank { candidate.releaseTag }
+                            bestTitle = title
+                            bestPublishedAt = publishedAt
+                        }
                     }
+                }
+                if (bestCandidate != null) {
+                    return@withContext Result.success(
+                        GitHubReleaseCheckResult(
+                            repo = normalizedRepo,
+                            latestTag = bestTag,
+                            releaseTitle = bestTitle,
+                            publishedAt = bestPublishedAt,
+                            releaseNotes = bestCandidate.releaseNotes,
+                            release = bestCandidate
+                        )
+                    )
                 }
                 return@withContext Result.success(
                     GitHubReleaseCheckResult(
