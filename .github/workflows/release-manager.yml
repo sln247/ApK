@@ -336,7 +336,7 @@ jobs:
           KEYSTORE_PATH: ${{ runner.temp }}/rocket-release.jks
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD || secrets.RELEASE_KEYSTORE_PASSWORD }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD || secrets.RELEASE_KEY_PASSWORD }}
-          CLOUD_CONNECT_BASE_URL: ${{ secrets.CLOUD_CONNECT_BASE_URL || vars.CLOUD_CONNECT_BASE_URL }}
+          CLOUD_CONNECT_BASE_URL: ${{ secrets.CLOUD_CONNECT_BASE_URL || vars.CLOUD_CONNECT_BASE_URL || 'https://rocket-isp-cloud-backend.onrender.com' }}
         run: |
           set -euo pipefail
           ./gradlew :app:assembleRelease \
@@ -513,7 +513,7 @@ jobs:
 
       - name: Publish Release Metadata to Central Update Server
         env:
-          CLOUD_CONNECT_BASE_URL: ${{ secrets.CLOUD_CONNECT_BASE_URL || vars.CLOUD_CONNECT_BASE_URL }}
+          CLOUD_CONNECT_BASE_URL: ${{ secrets.CLOUD_CONNECT_BASE_URL || vars.CLOUD_CONNECT_BASE_URL || 'https://rocket-isp-cloud-backend.onrender.com' }}
           CLOUD_CONNECT_CI_TOKEN: ${{ secrets.CLOUD_CONNECT_CI_TOKEN }}
         run: |
           set -euo pipefail

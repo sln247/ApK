@@ -134,7 +134,7 @@ jobs:
           FIREBASE_SA: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
           FIREBASE_PROJECT_ID_SECRET: ${{ secrets.FIREBASE_PROJECT_ID }}
           CI_PUBLISH_TOKEN_SECRET: ${{ secrets.CLOUD_CONNECT_CI_TOKEN }}
-          CLOUD_CONNECT_BASE_URL: ${{ secrets.CLOUD_CONNECT_BASE_URL || vars.CLOUD_CONNECT_BASE_URL }}
+          CLOUD_CONNECT_BASE_URL: ${{ secrets.CLOUD_CONNECT_BASE_URL || vars.CLOUD_CONNECT_BASE_URL || 'https://rocket-isp-cloud-backend.onrender.com' }}
           DEPLOY_TARGET_INPUT: ${{ github.event.inputs.deploy_target || 'firestore:rules' }}
         run: |
           set -euo pipefail

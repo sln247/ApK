@@ -37,14 +37,19 @@ android {
         ?: System.getenv("GITHUB_RELEASES_REPO")?.takeIf { it.isNotBlank() }
         ?: envRepo
     ).replace("\"", "")
+    val defaultRenderCloudUrl = "https://rocket-isp-cloud-backend.onrender.com"
     val envCloudUrl = rootProject.file(".env").takeIf { it.exists() }?.readLines()
-      ?.firstOrNull { it.trim().startsWith("CLOUD_CONNECT_BASE_URL=") }
+      ?.firstOrNull { line ->
+        val trimmed = line.trim()
+        !trimmed.startsWith("#") && trimmed.startsWith("CLOUD_CONNECT_BASE_URL=")
+      }
       ?.substringAfter("=")?.trim()?.removeSurrounding("\"")?.orEmpty().orEmpty()
     val resolvedCloudConnectUrl = (
       (project.findProperty("cloudConnectBaseUrl") as? String)?.takeIf { it.isNotBlank() }
         ?: System.getenv("CLOUD_CONNECT_BASE_URL")?.takeIf { it.isNotBlank() }
-        ?: envCloudUrl
-    ).replace("\"", "")
+        ?: envCloudUrl.takeIf { it.isNotBlank() }
+        ?: defaultRenderCloudUrl
+    ).trim().trimEnd('/').replace("\"", "")
     versionCode = resolvedVersionCode
     versionName = resolvedVersionName
 

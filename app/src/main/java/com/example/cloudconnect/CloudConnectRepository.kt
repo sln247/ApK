@@ -68,8 +68,8 @@ class CloudConnectRepository(
                 val url = URL("$cleanBase/health")
                 conn = (url.openConnection() as HttpURLConnection).apply {
                     requestMethod = "GET"
-                    connectTimeout = 15_000
-                    readTimeout = 20_000
+                    connectTimeout = 20_000
+                    readTimeout = 35_000
                     instanceFollowRedirects = false
                     setRequestProperty("Accept", "application/json")
                 }
@@ -80,7 +80,7 @@ class CloudConnectRepository(
                 }.orEmpty()
                 if (code !in 200..299) {
                     val hint = if (code == 404) {
-                        "Cloud Backend is not deployed at this URL (HTTP 404). Deploy cloud-backend/ Firebase Functions first."
+                        "Cloud Backend /health returned HTTP 404. Verify your live Render or Cloud Backend HTTPS URL."
                     } else {
                         "Cloud Backend /health returned HTTP $code."
                     }
@@ -666,6 +666,9 @@ class CloudConnectRepository(
         private const val PREFS_NAME = "rocket_cloud_connect_prefs"
         private const val KEY_VERIFIED_BACKEND_URL = "verified_cloud_connect_base_url"
 
+        const val DEFAULT_RENDER_BACKEND_URL =
+            "https://rocket-isp-cloud-backend.onrender.com"
+
         const val DEFAULT_FIREBASE_FUNCTIONS_URL =
             "https://asia-southeast1-gen-lang-client-0311178457.cloudfunctions.net/cloudConnectApi"
 
@@ -679,7 +682,11 @@ class CloudConnectRepository(
             if (saved.isNotBlank() && validateBackendBaseUrl(saved).isSuccess) {
                 return saved
             }
-            return BuildConfig.CLOUD_CONNECT_BASE_URL.trim().trimEnd('/')
+            val buildUrl = BuildConfig.CLOUD_CONNECT_BASE_URL.trim().trimEnd('/')
+            if (buildUrl.isNotBlank() && validateBackendBaseUrl(buildUrl).isSuccess) {
+                return buildUrl
+            }
+            return DEFAULT_RENDER_BACKEND_URL
         }
 
         fun validateBackendBaseUrl(rawUrl: String): Result<String> {

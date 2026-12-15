@@ -68,7 +68,7 @@ echo "==> Deploying (${DEPLOY_ONLY})..."
 firebase --project "${PROJECT_ID}" --config "${REPO_ROOT}/firebase.json" \
   deploy --only "${DEPLOY_ONLY}" --non-interactive --force
 
-CHECK_BASE_URL="${CLOUD_CONNECT_BASE_URL:-}"
+CHECK_BASE_URL="${CLOUD_CONNECT_BASE_URL:-https://rocket-isp-cloud-backend.onrender.com}"
 if [ -n "${CHECK_BASE_URL}" ]; then
   CHECK_BASE_URL="${CHECK_BASE_URL%/}"
 elif [[ "${DEPLOY_ONLY}" == *"functions"* ]]; then

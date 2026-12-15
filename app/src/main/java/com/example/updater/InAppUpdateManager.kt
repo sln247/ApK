@@ -103,8 +103,8 @@ object InAppUpdateManager {
                 "Central Update Server URL must use HTTPS."
             }
             val conn = (URL("$cleanBase/v1/updates/$appId").openConnection() as HttpURLConnection).apply {
-                connectTimeout = 12_000
-                readTimeout = 15_000
+                connectTimeout = 20_000
+                readTimeout = 30_000
                 requestMethod = "GET"
                 setRequestProperty("Accept", "application/json")
             }

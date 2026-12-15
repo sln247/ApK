@@ -234,13 +234,17 @@ class CloudConnectTest {
     }
 
     @Test
-    fun unconfiguredRepository_neverFakesBackendConfigured() {
+    fun defaultRenderUrl_isConfiguredInBuildConfigAndValid() {
         val ctx = ApplicationProvider.getApplicationContext<android.content.Context>()
         val repo = CloudConnectRepository(ctx)
         repo.clearCustomBackendUrl()
-        if (BuildConfig.CLOUD_CONNECT_BASE_URL.isBlank()) {
-            assertFalse(repo.isBackendConfigured())
-        }
+        assertEquals(CloudConnectRepository.DEFAULT_RENDER_BACKEND_URL, BuildConfig.CLOUD_CONNECT_BASE_URL)
+        assertTrue(repo.isBackendConfigured())
+        assertEquals("https://rocket-isp-cloud-backend.onrender.com", repo.backendBaseUrl)
+        assertEquals(
+            "https://rocket-isp-cloud-backend.onrender.com",
+            CloudConnectRepository.validateBackendBaseUrl("https://rocket-isp-cloud-backend.onrender.com/health").getOrNull()
+        )
     }
 
     @Test
