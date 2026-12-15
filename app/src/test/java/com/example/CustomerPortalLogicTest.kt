@@ -698,20 +698,20 @@ class CustomerPortalLogicTest {
         val initial = awaitState { it.totalCount == 4 }
         assertEquals(4, initial.totalCount)
         assertEquals(0, initial.activeCount)
-        assertEquals(1, initial.offlineCount)
+        assertEquals(0, initial.offlineCount) // Strict: without monitoring data, offline is never derived from client list
         assertEquals(2, initial.suspendedCount)
         assertEquals(2, initial.expiredCount)
         assertEquals(1, initial.dueCount)
         assertEquals(4, initial.filteredSubscribers.size)
 
-        // Without live Monitoring data, non-expired ACTIVE users are shown under OFFLINE
+        // Without live Monitoring data, no client list records are classified as OFFLINE
         viewModel.selectAccountFilter(com.example.admin.PppoeAccountFilter.OFFLINE)
         val offlineState = awaitState {
-            it.selectedFilter == com.example.admin.PppoeAccountFilter.OFFLINE && it.filteredSubscribers.size == 1
+            it.selectedFilter == com.example.admin.PppoeAccountFilter.OFFLINE && it.filteredSubscribers.isEmpty()
         }
-        assertEquals("active_user", offlineState.filteredSubscribers.first().subscriberId)
+        assertEquals(0, offlineState.filteredSubscribers.size)
 
-        // Apply live Monitoring snapshot with active_user = Connected, suspended_user = Disconnected
+        // Apply live Monitoring snapshot with active_user = Connected, expired_date_user = Disconnected
         store.applyAutoSyncSnapshot(
             AutoSyncSnapshot(
                 hasActiveMonitoringSnapshot = true,
@@ -721,13 +721,19 @@ class CustomerPortalLogicTest {
                         liveIp = "10.10.20.5",
                         isConnected = true,
                         monitoringStatus = "Connected"
+                    ),
+                    ActiveMonitoringEntry(
+                        subscriberId = "expired_date_user",
+                        liveIp = "",
+                        isConnected = false,
+                        monitoringStatus = "Disconnected"
                     )
                 )
             )
         )
         val liveMonInitial = awaitState { it.hasMonitoringData && it.activeCount == 1 }
         assertEquals(1, liveMonInitial.activeCount)
-        assertEquals(1, liveMonInitial.offlineCount) // expired_date_user is non-suspended & offline
+        assertEquals(1, liveMonInitial.offlineCount) // Only expired_date_user (explicitly Disconnected in Monitoring) is counted as offline
 
         // Toggle Active (Connected)
         viewModel.selectAccountFilter(com.example.admin.PppoeAccountFilter.ACTIVE)
@@ -736,6 +742,13 @@ class CustomerPortalLogicTest {
         }
         assertEquals(com.example.admin.PppoeAccountFilter.ACTIVE, activeState.selectedFilter)
         assertEquals("active_user", activeState.filteredSubscribers.first().subscriberId)
+
+        // Toggle Offline (Explicitly Disconnected in Monitoring)
+        viewModel.selectAccountFilter(com.example.admin.PppoeAccountFilter.OFFLINE)
+        val offlineMonState = awaitState {
+            it.selectedFilter == com.example.admin.PppoeAccountFilter.OFFLINE && it.filteredSubscribers.size == 1
+        }
+        assertEquals("expired_date_user", offlineMonState.filteredSubscribers.first().subscriberId)
 
         // Toggle Suspended
         viewModel.selectAccountFilter(com.example.admin.PppoeAccountFilter.SUSPENDED)

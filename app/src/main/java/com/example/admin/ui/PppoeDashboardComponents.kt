@@ -374,14 +374,19 @@ internal fun PppoeUserAccountCard(
                                     fontWeight = FontWeight.Bold
                                 )
                             }
+                            val (badgeText, badgeColor) = when {
+                                subscriber.activeOnline -> "ONLINE" to StatusSuccess
+                                subscriber.hasMonitoringSnapshot -> "OFFLINE" to StatusWarning
+                                else -> "UNMONITORED" to MaterialTheme.colorScheme.onSurfaceVariant
+                            }
                             Surface(
-                                color = if (subscriber.activeOnline) StatusSuccess.copy(alpha = 0.18f) else StatusWarning.copy(alpha = 0.18f),
+                                color = badgeColor.copy(alpha = 0.18f),
                                 shape = CircleShape
                             ) {
                                 Text(
-                                    text = if (subscriber.activeOnline) "ONLINE" else "OFFLINE",
+                                    text = badgeText,
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = if (subscriber.activeOnline) StatusSuccess else StatusWarning,
+                                    color = badgeColor,
                                     fontWeight = FontWeight.Bold,
                                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
                                 )
@@ -473,10 +478,10 @@ internal fun PppoeUserAccountCard(
                                 subscriber.txRate.isBlank()
                             ) {
                                 Text(
-                                    text = if (subscriber.activeOnline) {
-                                        "Connected session synced from Active Client Monitoring"
-                                    } else {
-                                        "Offline / Disconnected in Active Client Monitoring"
+                                    text = when {
+                                        subscriber.activeOnline -> "Connected session synced from Active Client Monitoring"
+                                        subscriber.hasMonitoringSnapshot -> "Offline / Disconnected in Active Client Monitoring"
+                                        else -> "Awaiting observation in Active Client Monitoring"
                                     },
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant

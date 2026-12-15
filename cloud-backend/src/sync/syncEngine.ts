@@ -83,6 +83,7 @@ export class CloudSyncEngine {
     initialSyncError: string;
     syncedCount: number;
     onlineCount: number;
+    offlineCount: number;
   }> {
     const parsedUrl = assertSafePanelUrl(params.panelUrl);
     const cleanUrl = `${parsedUrl.protocol}//${parsedUrl.host}`;
@@ -155,7 +156,7 @@ export class CloudSyncEngine {
       lastSyncError: "",
       subscriberCount: probe.clientCount,
       onlineCount: probe.onlineCount,
-      offlineCount: Math.max(0, probe.clientCount - probe.onlineCount),
+      offlineCount: probe.offlineCount,
       archivedAtMs: 0,
       createdAt: FieldValue.serverTimestamp(),
       updatedAt: FieldValue.serverTimestamp(),
@@ -198,7 +199,7 @@ export class CloudSyncEngine {
       status: "SUCCESS",
       syncedCount: probe.clientCount,
       onlineCount: probe.onlineCount,
-      offlineCount: Math.max(0, probe.clientCount - probe.onlineCount),
+      offlineCount: probe.offlineCount,
       message: probe.message,
       source: "CLOUD_BACKEND",
       timestampMs: nowMs,
@@ -213,6 +214,7 @@ export class CloudSyncEngine {
     let initialSyncError = "";
     let syncedCount = probe.clientCount;
     let onlineCount = probe.onlineCount;
+    let offlineCount = probe.offlineCount;
 
     try {
       const syncOutcome = await this.syncPanelWithRetry(
@@ -223,6 +225,7 @@ export class CloudSyncEngine {
       );
       syncedCount = syncOutcome.syncedCount;
       onlineCount = syncOutcome.onlineCount;
+      offlineCount = syncOutcome.offlineCount;
     } catch (syncErr) {
       initialSyncError = (
         syncErr instanceof Error ? syncErr.message : String(syncErr || "Initial cloud sync failed")
@@ -245,6 +248,7 @@ export class CloudSyncEngine {
       initialSyncError,
       syncedCount,
       onlineCount,
+      offlineCount,
     };
   }
 
@@ -253,7 +257,7 @@ export class CloudSyncEngine {
     panelId: string,
     source: string,
     maxAttempts = 3
-  ): Promise<{ syncedCount: number; onlineCount: number }> {
+  ): Promise<{ syncedCount: number; onlineCount: number; offlineCount: number }> {
     let lastError: unknown;
     for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
       try {
@@ -313,7 +317,7 @@ export class CloudSyncEngine {
     userId: string,
     panelId: string,
     source: string
-  ): Promise<{ syncedCount: number; onlineCount: number }> {
+  ): Promise<{ syncedCount: number; onlineCount: number; offlineCount: number }> {
     const vaultSnap = await this.db
       .collection("server_vault")
       .doc(userId)
@@ -335,6 +339,7 @@ export class CloudSyncEngine {
     let batch = this.db.batch();
     let ops = 0;
     let onlineCount = 0;
+    let offlineCount = 0;
 
     const flushBatch = async () => {
       if (ops > 0) {
@@ -348,7 +353,9 @@ export class CloudSyncEngine {
       const mon: PanelMonitoringRow | undefined =
         snapshot.monitoringByKey[row.subscriberKey];
       const isOnline = Boolean(mon?.activeOnline);
+      const isExplicitOffline = Boolean(mon && !mon.activeOnline);
       if (isOnline) onlineCount += 1;
+      if (isExplicitOffline) offlineCount += 1;
 
       const existingSubSnap = await panelSubsCol.doc(row.subscriberKey).get();
       const globalSubRef = this.db.collection("subscribers").doc(row.subscriberKey);
@@ -390,6 +397,7 @@ export class CloudSyncEngine {
         macAddress: row.macAddress,
         activeOnline: isOnline,
         hasMonitoringSnapshot: Boolean(mon),
+        monitoringStatus: mon?.monitoringStatus || (mon ? (isOnline ? "Online" : "Offline") : ""),
         updatedAt: FieldValue.serverTimestamp(),
       };
 
@@ -449,7 +457,6 @@ export class CloudSyncEngine {
     }
     await flushBatch();
 
-    const offlineCount = Math.max(0, snapshot.subscribers.length - onlineCount);
     await panelRef.update({
       status: "ACTIVE",
       credentialStatus: "VAULT_ENCRYPTED",
@@ -480,13 +487,13 @@ export class CloudSyncEngine {
       syncedCount: snapshot.subscribers.length,
       onlineCount,
       offlineCount,
-      message: `Server worker synced ${snapshot.subscribers.length} subscribers (${onlineCount} online).`,
+      message: `Server worker synced ${snapshot.subscribers.length} subscribers (${onlineCount} online, ${offlineCount} offline in monitoring).`,
       source,
       timestampMs: snapshot.fetchedAtMs,
       createdAt: FieldValue.serverTimestamp(),
     });
 
-    return { syncedCount: snapshot.subscribers.length, onlineCount };
+    return { syncedCount: snapshot.subscribers.length, onlineCount, offlineCount };
   }
 
   async runScheduledSyncAll(): Promise<number> {

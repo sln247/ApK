@@ -669,6 +669,7 @@ class CustomerLocalBridgeStore(private val storageFile: File) {
                             macAddress = sub.macAddress.ifBlank { entry.callerIdMac },
                             activeOnline = isOnlineNow,
                             hasMonitoringSnapshot = true,
+                            monitoringStatus = entry.monitoringStatus.ifBlank { if (entry.isConnected) "Connected" else "Disconnected" },
                             liveIp = if (isOnlineNow) entry.liveIp.ifBlank { sub.liveIp } else "",
                             uptime = if (isOnlineNow) entry.uptime.ifBlank { sub.uptime } else "",
                             callerIdMac = entry.callerIdMac.ifBlank { sub.callerIdMac },
@@ -687,7 +688,8 @@ class CustomerLocalBridgeStore(private val storageFile: File) {
                     } else {
                         sub.copy(
                             activeOnline = false,
-                            hasMonitoringSnapshot = true,
+                            hasMonitoringSnapshot = false,
+                            monitoringStatus = "",
                             liveIp = "",
                             uptime = "",
                             callerIdMac = "",
@@ -697,7 +699,7 @@ class CustomerLocalBridgeStore(private val storageFile: File) {
                             txTotal = "",
                             nasInterface = "",
                             pingDetails = "",
-                            monitoringUpdatedAtMs = captureNowMs
+                            monitoringUpdatedAtMs = 0L
                         )
                     }
                     if (hasMeaningfulSubscriberDiff(sub, candidate)) {
@@ -731,6 +733,7 @@ class CustomerLocalBridgeStore(private val storageFile: File) {
                             macAddress = entry.callerIdMac,
                             activeOnline = isOnlineNow,
                             hasMonitoringSnapshot = true,
+                            monitoringStatus = entry.monitoringStatus.ifBlank { if (isOnlineNow) "Connected" else "Disconnected" },
                             liveIp = if (isOnlineNow) entry.liveIp else "",
                             uptime = if (isOnlineNow) entry.uptime else "",
                             callerIdMac = entry.callerIdMac,

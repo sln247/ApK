@@ -29,6 +29,7 @@ export interface PanelMonitoringRow {
   subscriberKey: string;
   subscriberId: string;
   activeOnline: boolean;
+  monitoringStatus?: string;
   liveIp: string;
   uptime: string;
   callerIdMac: string;
@@ -71,6 +72,7 @@ export interface PanelVerificationResult {
   normalizedBaseUrl: string;
   clientCount: number;
   onlineCount: number;
+  offlineCount: number;
   message: string;
   diagnostics?: PanelVerificationDiagnostics;
 }
@@ -607,6 +609,14 @@ export function extractMonitoringFromHtml(
   const rxTotalIdx = idx((h) => h.includes("rx total") || h.includes("down total"), -1);
   const txTotalIdx = idx((h) => h.includes("tx total") || h.includes("up total"), -1);
   const pingIdx = idx((h) => h.includes("ping") || h.includes("latency"), -1);
+  const statusIdx = idx(
+    (h) =>
+      h.includes("status") ||
+      h.includes("state") ||
+      h.includes("session") ||
+      h.includes("connect"),
+    -1
+  );
 
   const out: Record<string, PanelMonitoringRow> = {};
   for (const row of dataRows) {
@@ -614,10 +624,43 @@ export function extractMonitoringFromHtml(
     const key = normalizeSubscriberKey(rawId);
     if (!key || key.length < 2) continue;
 
+    let statusRaw = "";
+    if (statusIdx >= 0 && row[statusIdx]) {
+      statusRaw = row[statusIdx].trim();
+    } else {
+      for (const cell of row) {
+        const lower = cell.toLowerCase().trim();
+        if (
+          lower === "online" ||
+          lower === "connected" ||
+          lower === "offline" ||
+          lower === "disconnected" ||
+          lower === "active" ||
+          lower === "down" ||
+          lower === "inactive"
+        ) {
+          statusRaw = cell.trim();
+          break;
+        }
+      }
+    }
+
+    const lowerStatus = statusRaw.toLowerCase();
+    const isExplicitlyOffline =
+      lowerStatus.includes("offline") ||
+      lowerStatus.includes("disconnected") ||
+      lowerStatus.includes("down") ||
+      lowerStatus.includes("inactive");
+
+    // In monitoring tables, unless explicitly marked offline/disconnected, presence in active monitoring signifies online/connected.
+    const activeOnline = !isExplicitlyOffline;
+    const monitoringStatus = statusRaw || (activeOnline ? "Online" : "Offline");
+
     out[key] = {
       subscriberKey: key,
       subscriberId: rawId.slice(0, 40),
-      activeOnline: true,
+      activeOnline,
+      monitoringStatus,
       liveIp: (row[ipIdx] || "").slice(0, 64),
       uptime: (row[uptimeIdx] || "").slice(0, 40),
       callerIdMac: (row[macIdx] || "").slice(0, 40),
@@ -952,7 +995,9 @@ export class IspPanelClient {
 
     const subscribers = extractSubscribersFromHtml(clientsHtml);
     const monitoring = extractMonitoringFromHtml(monitoringHtml);
-    const onlineCount = Object.keys(monitoring).length;
+    const monRows = Object.values(monitoring);
+    const onlineCount = monRows.filter((r) => r.activeOnline).length;
+    const offlineCount = monRows.filter((r) => !r.activeOnline).length;
 
     return {
       authenticated: true,
@@ -961,7 +1006,8 @@ export class IspPanelClient {
       normalizedBaseUrl: baseUrl,
       clientCount: subscribers.length,
       onlineCount,
-      message: `Authentication Successful for ${baseUrl} (${subscribers.length} subscribers detected, ${onlineCount} online).`,
+      offlineCount,
+      message: `Authentication Successful for ${baseUrl} (${subscribers.length} subscribers detected, ${onlineCount} online, ${offlineCount} offline in monitoring).`,
       diagnostics: fullDiag,
     };
   }

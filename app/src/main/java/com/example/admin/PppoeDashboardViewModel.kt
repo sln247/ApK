@@ -618,13 +618,9 @@ class PppoeDashboardViewModel(
             hasMonitoringData: Boolean,
             nowMillis: Long = System.currentTimeMillis()
         ): Boolean {
-            return if (hasMonitoringData) {
-                subscriber.activeOnline && !isSubscriberSuspended(subscriber)
-            } else {
-                // Without live Monitoring data, Active (Online) cannot be confirmed yet;
-                // non-expired ACTIVE users are counted under Offline instead.
-                false
-            }
+            if (!hasMonitoringData) return false
+            if (!subscriber.hasMonitoringSnapshot) return false
+            return subscriber.activeOnline && !isSubscriberSuspended(subscriber)
         }
 
         fun isSubscriberOfflineForDashboard(
@@ -632,13 +628,20 @@ class PppoeDashboardViewModel(
             hasMonitoringData: Boolean,
             nowMillis: Long = System.currentTimeMillis()
         ): Boolean {
-            if (isSubscriberSuspended(subscriber)) return false
-            return if (hasMonitoringData) {
-                !subscriber.activeOnline
-            } else {
-                ConnectionStatus.fromRaw(subscriber.connectionStatus) == ConnectionStatus.ACTIVE &&
-                    !isSubscriberExpired(subscriber, nowMillis)
+            if (!hasMonitoringData) return false
+            if (!subscriber.hasMonitoringSnapshot) return false
+            if (subscriber.activeOnline) return false
+            if (subscriber.monitoringUpdatedAtMs <= 0L) return false
+
+            // Strict user rule:
+            // 1. Include only users explicitly identified as Offline / Disconnected in the Monitoring source.
+            // 2. Do NOT classify Suspended or Expired users as Offline unless the Monitoring source explicitly reports them as Offline/Disconnected.
+            val rawStatus = subscriber.monitoringStatus.lowercase()
+            if (rawStatus.contains("connect") && !rawStatus.contains("disconnect") && !rawStatus.contains("not connect")) {
+                return false
             }
+
+            return true
         }
 
         fun filterSubscribers(

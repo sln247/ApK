@@ -604,6 +604,7 @@ test("CloudSyncEngine encrypts vault credentials, preserves custom claimToken, m
     assert.equal(panelDoc.get("panelPassword"), undefined);
     assert.equal(panelDoc.get("subscriberCount"), 2);
     assert.equal(panelDoc.get("onlineCount"), 1);
+    assert.equal(panelDoc.get("offlineCount"), 0);
 
     // Custom claimToken and linkedUserId preserved; subscriber_claims mirrored
     const raihanGlobal = await db.collection("subscribers").doc("rocket_raihan").get();
@@ -1359,5 +1360,108 @@ test("UpdateManager blocks non-rollback versionCode and versionName regressions"
   assert.equal(next.versionCode, 36);
   assert.equal(next.versionName, "1.3.1");
 });
+
+test("Monitoring Active/Offline: Offline is never Total minus Online and comes strictly from monitoring status", async () => {
+  const monHtmlWithMixedStatus = `
+    <table>
+      <tr><th>SL</th><th>PPPoE ID</th><th>IP Address</th><th>Caller ID</th><th>Uptime</th><th>RX Rate</th><th>TX Rate</th><th>Status</th></tr>
+      <tr><td>1</td><td>user.connected</td><td>103.112.4.11</td><td>AA:11</td><td>1d</td><td>10 Mbps</td><td>5 Mbps</td><td>Connected</td></tr>
+      <tr><td>2</td><td>user.disconnected</td><td>103.112.4.12</td><td>AA:22</td><td>0s</td><td>0 bps</td><td>0 bps</td><td>Disconnected</td></tr>
+      <tr><td>3</td><td>user.down</td><td>103.112.4.13</td><td>AA:33</td><td>0s</td><td>0 bps</td><td>0 bps</td><td>Offline</td></tr>
+    </table>
+  `;
+
+  const monRecords = extractMonitoringFromHtml(monHtmlWithMixedStatus, 1_700_000_200_000);
+  assert.equal(Object.keys(monRecords).length, 3);
+  assert.equal(monRecords["user_connected"].activeOnline, true);
+  assert.equal(monRecords["user_connected"].monitoringStatus, "Connected");
+  assert.equal(monRecords["user_disconnected"].activeOnline, false);
+  assert.equal(monRecords["user_disconnected"].monitoringStatus, "Disconnected");
+  assert.equal(monRecords["user_down"].activeOnline, false);
+  assert.equal(monRecords["user_down"].monitoringStatus, "Offline");
+
+  // In sync engine, test with 5 subscribers in client list, but only 1 online and 1 offline in monitoring.
+  // 3 unmonitored subscribers MUST NOT be counted as offline!
+  const prevKey = process.env.CLOUD_CONNECT_MASTER_KEY;
+  process.env.CLOUD_CONNECT_MASTER_KEY = TEST_MASTER_KEY;
+  try {
+    const db = createMemoryFirestore({
+      "cloud_accounts/admin_test": {
+        userId: "admin_test",
+        email: "admin@rocket.net",
+        role: "ADMIN",
+        activePanelId: "",
+        syncStatus: "DISCONNECTED",
+      },
+    });
+
+    const mockPanel = {
+      async verifyAndProbe(creds) {
+        return {
+          authenticated: true,
+          normalizedBaseUrl: creds.panelUrl,
+          clientCount: 5,
+          onlineCount: 1,
+          offlineCount: 1,
+          message: "Probe ok",
+        };
+      },
+      async fetchFullSnapshot(creds) {
+        return {
+          normalizedBaseUrl: creds.panelUrl,
+          fetchedAtMs: 1_700_000_300_000,
+          subscribers: [
+            { subscriberKey: "u1", subscriberId: "u1", customerName: "User 1", phoneNumber: "017", packageName: "P", monthlyFeeBdt: 500, dueAmountBdt: 0, billingCycle: "M", connectionStatus: "ACTIVE", rawPanelStatus: "Active", zoneArea: "", subZoneBox: "", connectionType: "PPPoE", ipAddress: "", macAddress: "" },
+            { subscriberKey: "u2", subscriberId: "u2", customerName: "User 2", phoneNumber: "018", packageName: "P", monthlyFeeBdt: 500, dueAmountBdt: 500, billingCycle: "M", connectionStatus: "DUE", rawPanelStatus: "Active", zoneArea: "", subZoneBox: "", connectionType: "PPPoE", ipAddress: "", macAddress: "" },
+            { subscriberKey: "u3", subscriberId: "u3", customerName: "User 3", phoneNumber: "019", packageName: "P", monthlyFeeBdt: 500, dueAmountBdt: 0, billingCycle: "M", connectionStatus: "SUSPENDED", rawPanelStatus: "Suspended", zoneArea: "", subZoneBox: "", connectionType: "PPPoE", ipAddress: "", macAddress: "" },
+            { subscriberKey: "u4", subscriberId: "u4", customerName: "User 4", phoneNumber: "016", packageName: "P", monthlyFeeBdt: 500, dueAmountBdt: 0, billingCycle: "M", connectionStatus: "ACTIVE", rawPanelStatus: "Active", zoneArea: "", subZoneBox: "", connectionType: "PPPoE", ipAddress: "", macAddress: "" },
+            { subscriberKey: "u5", subscriberId: "u5", customerName: "User 5", phoneNumber: "015", packageName: "P", monthlyFeeBdt: 500, dueAmountBdt: 0, billingCycle: "M", connectionStatus: "ACTIVE", rawPanelStatus: "Active", zoneArea: "", subZoneBox: "", connectionType: "PPPoE", ipAddress: "", macAddress: "" },
+          ],
+          monitoringByKey: {
+            u1: { subscriberKey: "u1", subscriberId: "u1", activeOnline: true, monitoringStatus: "Online", liveIp: "10.0.0.1", uptime: "1h", callerIdMac: "", rxRate: "", txRate: "", rxTotal: "", txTotal: "", nasInterface: "", pingDetails: "", observedAtMs: 1_700_000_300_000 },
+            u2: { subscriberKey: "u2", subscriberId: "u2", activeOnline: false, monitoringStatus: "Disconnected", liveIp: "", uptime: "0s", callerIdMac: "", rxRate: "", txRate: "", rxTotal: "", txTotal: "", nasInterface: "", pingDetails: "", observedAtMs: 1_700_000_300_000 },
+          },
+        };
+      },
+    };
+
+    const engine = new CloudSyncEngine(db, null, mockPanel);
+    const conn = await engine.connectOrReplacePanel({
+      userId: "admin_test",
+      email: "admin@rocket.net",
+      displayName: "Admin",
+      panelName: "P1",
+      panelUrl: "https://rocketinternet.ispdigital.cloud",
+      username: "u",
+      password: "p",
+    });
+
+    assert.equal(conn.syncedCount, 5);
+    assert.equal(conn.onlineCount, 1); // Only u1 is online
+    assert.equal(conn.offlineCount, 1); // Only u2 is explicitly disconnected in monitoring. NOT 5 - 1 = 4!
+
+    const panel = await db.collection("cloud_accounts").doc("admin_test").collection("panels").doc(conn.panelId).get();
+    assert.equal(panel.get("subscriberCount"), 5);
+    assert.equal(panel.get("onlineCount"), 1);
+    assert.equal(panel.get("offlineCount"), 1); // Strict: exactly 1, NOT 4!
+
+    const u1Snap = await db.collection("subscribers").doc("u1").get();
+    assert.equal(u1Snap.get("activeOnline"), true);
+    assert.equal(u1Snap.get("hasMonitoringSnapshot"), true);
+
+    const u2Snap = await db.collection("subscribers").doc("u2").get();
+    assert.equal(u2Snap.get("activeOnline"), false);
+    assert.equal(u2Snap.get("hasMonitoringSnapshot"), true);
+    assert.equal(u2Snap.get("monitoringStatus"), "Disconnected");
+
+    const u3Snap = await db.collection("subscribers").doc("u3").get();
+    assert.equal(u3Snap.get("activeOnline"), false);
+    assert.equal(u3Snap.get("hasMonitoringSnapshot"), false); // Not in monitoring! Must NOT be classified as offline
+  } finally {
+    if (prevKey === undefined) delete process.env.CLOUD_CONNECT_MASTER_KEY;
+    else process.env.CLOUD_CONNECT_MASTER_KEY = prevKey;
+  }
+});
+
 
 

@@ -674,9 +674,9 @@ private fun DashboardUserListContent(
                     PppoeAccountFilter.ACTIVE ->
                         "Connected from MACResellerMonitoring • Tap to open Monitoring in Panel"
                     PppoeAccountFilter.OFFLINE -> if (uiState.hasMonitoringData) {
-                        "Disconnected on MACResellerMonitoring • Tap to open Monitoring in Panel"
+                        "Explicitly Disconnected in Active Client Monitoring • Tap to open Monitoring in Panel"
                     } else {
-                        "Active package awaiting live Monitoring check • Tap to open Monitoring"
+                        "Monitoring data unavailable • Tap to sync from Active Client Monitoring"
                     }
                     else ->
                         "Synced from Client List M. Status / State • Tap to open Client List in Panel"
@@ -1382,7 +1382,7 @@ private fun DashboardMetricsStrip(
             )
             DashboardKpiTile(
                 label = stringResource(R.string.dashboard_kpi_active),
-                value = uiState.activeCount.toString(),
+                value = if (uiState.hasMonitoringData) uiState.activeCount.toString() else "—",
                 accentColor = StatusSuccess,
                 selected = uiState.selectedFilter == PppoeAccountFilter.ACTIVE,
                 onClick = { onSelectFilter(PppoeAccountFilter.ACTIVE) },
@@ -1391,7 +1391,7 @@ private fun DashboardMetricsStrip(
             )
             DashboardKpiTile(
                 label = stringResource(R.string.dashboard_kpi_offline),
-                value = uiState.offlineCount.toString(),
+                value = if (uiState.hasMonitoringData) uiState.offlineCount.toString() else "—",
                 accentColor = if (uiState.offlineCount > 0) StatusWarning else StatusSuccess,
                 selected = uiState.selectedFilter == PppoeAccountFilter.OFFLINE,
                 onClick = { onSelectFilter(PppoeAccountFilter.OFFLINE) },
