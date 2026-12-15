@@ -27,19 +27,30 @@ import java.net.URL
 import java.security.MessageDigest
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.retryWhen
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
 import org.json.JSONObject
 
 class CloudConnectRepository(
     private val appContext: Context,
-    private val db: FirebaseFirestore? = FirestoreCacheManager.getFirestoreOrNull(appContext),
-    private val auth: FirebaseAuth? = FirebaseSafety.safeAuthOrNull(appContext)
+    private val db: FirebaseFirestore? = null,
+    private val auth: FirebaseAuth? = null
 ) {
+    private fun activeDb(): FirebaseFirestore? =
+        db ?: FirestoreCacheManager.getFirestoreOrNull(appContext)
+
+    private fun activeAuth(): FirebaseAuth? =
+        auth ?: FirebaseSafety.safeAuthOrNull(appContext)
+
     val backendBaseUrl: String
         get() = resolveConfiguredBackendUrl(appContext)
 
@@ -166,7 +177,10 @@ class CloudConnectRepository(
                             adminAuthorized = json.optBoolean("adminAuthorized", false),
                             role = json.optString("role", ""),
                             activePanelId = json.optString("activePanelId", ""),
-                            syncStatus = json.optString("syncStatus", "DISCONNECTED")
+                            syncStatus = json.optString("syncStatus", "DISCONNECTED"),
+                            connectionStatus = json.optString("connectionStatus", json.optString("syncStatus", "DISCONNECTED")),
+                            lastSyncStatus = json.optString("lastSyncStatus", "IDLE"),
+                            errorMessage = json.optString("syncErrorMessage", "")
                         )
                     )
                 },
@@ -182,12 +196,30 @@ class CloudConnectRepository(
                             adminAuthorized = bJson?.optString("role") == "ADMIN",
                             role = bJson?.optString("role").orEmpty(),
                             activePanelId = bJson?.optString("activePanelId").orEmpty(),
-                            syncStatus = "DISCONNECTED",
+                            syncStatus = "",
+                            connectionStatus = "",
+                            lastSyncStatus = "",
                             errorMessage = err.message.orEmpty()
                         )
                     )
                 }
             )
+        }
+
+    suspend fun fetchLiveBackendCloudState(bootstrapIfNeeded: Boolean = false): Result<CloudBackendStateSnapshot> =
+        withContext(Dispatchers.IO) {
+            val url = backendBaseUrl
+            if (validateBackendBaseUrl(url).isFailure) {
+                return@withContext Result.failure(
+                    IllegalStateException("Cloud Connect Backend URL is not configured yet.")
+                )
+            }
+            if (bootstrapIfNeeded) {
+                postBackend("/v1/cloud/account/bootstrap", JSONObject())
+            }
+            getBackend("/v1/cloud/status").map { json ->
+                parseStatusSnapshot(url, json)
+            }
         }
 
     @SuppressLint("HardwareIds")
@@ -210,7 +242,7 @@ class CloudConnectRepository(
     suspend fun bootstrapAccountAndRegisterDevice(user: FirebaseUser): Result<CloudAccountProfile> =
         withContext(Dispatchers.IO) {
             try {
-                val firestore = db ?: return@withContext Result.failure(
+                val firestore = activeDb() ?: return@withContext Result.failure(
                     IllegalStateException("Cloud database is not configured in this build.")
                 )
                 val uid = user.uid
@@ -307,101 +339,135 @@ class CloudConnectRepository(
             }
         }
 
+    @OptIn(ExperimentalCoroutinesApi::class)
     fun observeCloudAccount(userId: String): Flow<CloudAccountProfile?> {
-        val firestore = db
-        if (userId.isBlank() || firestore == null) return flowOf(null)
-        return firestore.collection("cloud_accounts").document(userId)
-            .snapshots()
-            .map { snap -> if (snap.exists()) snap.toSafeCloudAccount() else null }
-            .catch { err ->
-                unwrapFlow(err, "cloud_account")
-                emit(null)
-            }
+        if (userId.isBlank()) return flowOf(null)
+        return FirestoreCacheManager.cacheEpoch.flatMapLatest {
+            val firestore = activeDb() ?: return@flatMapLatest flowOf(null)
+            firestore.collection("cloud_accounts").document(userId)
+                .snapshots()
+                .map { snap -> if (snap.exists()) snap.toSafeCloudAccount() else null }
+                .retryWhen { err, attempt ->
+                    unwrapFlow(err, "cloud_account")
+                    val isRetryable = isTransientFirestoreError(err) && attempt < 3
+                    if (isRetryable) delay(1_500L * (attempt + 1))
+                    isRetryable
+                }
+                .catch { err ->
+                    unwrapFlow(err, "cloud_account_terminal")
+                }
+        }
     }
 
+    @OptIn(ExperimentalCoroutinesApi::class)
     fun observePanels(userId: String): Flow<List<IspPanelConfig>> {
-        val firestore = db
-        if (userId.isBlank() || firestore == null) return flowOf(emptyList())
-        return firestore.collection("cloud_accounts").document(userId)
-            .collection("panels")
-            .snapshots()
-            .map { snap ->
-                snap.documents.mapNotNull { it.toSafePanelConfig() }
-                    .sortedWith(
-                        compareBy<IspPanelConfig> { it.status != "ACTIVE" }
-                            .thenByDescending { it.lastSuccessfulConnectionMs }
-                    )
-            }
-            .catch { err ->
-                unwrapFlow(err, "panels")
-                emit(emptyList())
-            }
+        if (userId.isBlank()) return flowOf(emptyList())
+        return FirestoreCacheManager.cacheEpoch.flatMapLatest {
+            val firestore = activeDb() ?: return@flatMapLatest flowOf(emptyList())
+            firestore.collection("cloud_accounts").document(userId)
+                .collection("panels")
+                .snapshots()
+                .map { snap ->
+                    snap.documents.mapNotNull { it.toSafePanelConfig() }
+                        .sortedWith(
+                            compareBy<IspPanelConfig> {
+                                when (it.status) {
+                                    "ACTIVE" -> 0
+                                    "AUTH_REQUIRED" -> 1
+                                    else -> 2
+                                }
+                            }.thenByDescending { it.lastSuccessfulConnectionMs }
+                        )
+                }
+                .retryWhen { err, attempt ->
+                    unwrapFlow(err, "panels")
+                    val isRetryable = isTransientFirestoreError(err) && attempt < 3
+                    if (isRetryable) delay(1_500L * (attempt + 1))
+                    isRetryable
+                }
+                .catch { err ->
+                    unwrapFlow(err, "panels_terminal")
+                    emit(emptyList())
+                }
+        }
     }
 
+    @OptIn(ExperimentalCoroutinesApi::class)
     fun observeDevices(userId: String): Flow<List<CloudDeviceInfo>> {
-        val firestore = db
-        if (userId.isBlank() || firestore == null) return flowOf(emptyList())
-        return firestore.collection("cloud_accounts").document(userId)
-            .collection("devices")
-            .snapshots()
-            .map { snap ->
-                snap.documents.mapNotNull { it.toSafeDeviceInfo() }
-                    .sortedByDescending { it.lastActiveAtMs }
-            }
-            .catch { err ->
-                unwrapFlow(err, "devices")
-                emit(emptyList())
-            }
+        if (userId.isBlank()) return flowOf(emptyList())
+        return FirestoreCacheManager.cacheEpoch.flatMapLatest {
+            val firestore = activeDb() ?: return@flatMapLatest flowOf(emptyList())
+            firestore.collection("cloud_accounts").document(userId)
+                .collection("devices")
+                .snapshots()
+                .map { snap ->
+                    snap.documents.mapNotNull { it.toSafeDeviceInfo() }
+                        .sortedByDescending { it.lastActiveAtMs }
+                }
+                .catch { err ->
+                    unwrapFlow(err, "devices")
+                    emit(emptyList())
+                }
+        }
     }
 
+    @OptIn(ExperimentalCoroutinesApi::class)
     fun observeCurrentDeviceRevoked(userId: String): Flow<Boolean> {
-        val firestore = db
-        if (userId.isBlank() || firestore == null) return flowOf(false)
+        if (userId.isBlank()) return flowOf(false)
         val deviceId = resolveCurrentDeviceId()
-        return firestore.collection("cloud_accounts").document(userId)
-            .collection("devices").document(deviceId)
-            .snapshots()
-            .map { snap ->
-                snap.exists() && snap.getBoolean("revoked") == true
-            }
-            .catch { err ->
-                unwrapFlow(err, "device_revoked")
-                emit(false)
-            }
+        return FirestoreCacheManager.cacheEpoch.flatMapLatest {
+            val firestore = activeDb() ?: return@flatMapLatest flowOf(false)
+            firestore.collection("cloud_accounts").document(userId)
+                .collection("devices").document(deviceId)
+                .snapshots()
+                .map { snap ->
+                    snap.exists() && snap.getBoolean("revoked") == true
+                }
+                .catch { err ->
+                    unwrapFlow(err, "device_revoked")
+                    emit(false)
+                }
+        }
     }
 
+    @OptIn(ExperimentalCoroutinesApi::class)
     fun observeBackups(userId: String, panelId: String): Flow<List<CloudBackupRecord>> {
-        val firestore = db
-        if (userId.isBlank() || panelId.isBlank() || firestore == null) return flowOf(emptyList())
-        return firestore.collection("cloud_accounts").document(userId)
-            .collection("panels").document(panelId)
-            .collection("backups")
-            .snapshots()
-            .map { snap ->
-                snap.documents.mapNotNull { it.toSafeBackupRecord() }
-                    .sortedByDescending { it.createdAtMs }
-            }
-            .catch { err ->
-                unwrapFlow(err, "backups")
-                emit(emptyList())
-            }
+        if (userId.isBlank() || panelId.isBlank()) return flowOf(emptyList())
+        return FirestoreCacheManager.cacheEpoch.flatMapLatest {
+            val firestore = activeDb() ?: return@flatMapLatest flowOf(emptyList())
+            firestore.collection("cloud_accounts").document(userId)
+                .collection("panels").document(panelId)
+                .collection("backups")
+                .snapshots()
+                .map { snap ->
+                    snap.documents.mapNotNull { it.toSafeBackupRecord() }
+                        .sortedByDescending { it.createdAtMs }
+                }
+                .catch { err ->
+                    unwrapFlow(err, "backups")
+                    emit(emptyList())
+                }
+        }
     }
 
+    @OptIn(ExperimentalCoroutinesApi::class)
     fun observeSyncLogs(userId: String): Flow<List<CloudSyncLogEntry>> {
-        val firestore = db
-        if (userId.isBlank() || firestore == null) return flowOf(emptyList())
-        return firestore.collection("cloud_accounts").document(userId)
-            .collection("sync_logs")
-            .snapshots()
-            .map { snap ->
-                snap.documents.mapNotNull { it.toSafeSyncLog() }
-                    .sortedByDescending { it.timestampMs }
-                    .take(25)
-            }
-            .catch { err ->
-                unwrapFlow(err, "sync_logs")
-                emit(emptyList())
-            }
+        if (userId.isBlank()) return flowOf(emptyList())
+        return FirestoreCacheManager.cacheEpoch.flatMapLatest {
+            val firestore = activeDb() ?: return@flatMapLatest flowOf(emptyList())
+            firestore.collection("cloud_accounts").document(userId)
+                .collection("sync_logs")
+                .snapshots()
+                .map { snap ->
+                    snap.documents.mapNotNull { it.toSafeSyncLog() }
+                        .sortedByDescending { it.timestampMs }
+                        .take(25)
+                }
+                .catch { err ->
+                    unwrapFlow(err, "sync_logs")
+                    emit(emptyList())
+                }
+        }
     }
 
     suspend fun testPanelConnection(
@@ -427,7 +493,7 @@ class CloudConnectRepository(
         username: String,
         password: String,
         apiKey: String = ""
-    ): Result<String> = postBackend(
+    ): Result<PanelConnectOutcome> = postBackend(
         path = "/v1/cloud/panels/connect",
         payload = JSONObject().apply {
             put("panelName", panelName.trim())
@@ -437,7 +503,16 @@ class CloudConnectRepository(
             if (apiKey.isNotBlank()) put("apiKey", apiKey.trim())
         }
     ).map { json ->
-        json.optString("verificationMessage").ifBlank { "ISP Panel connected & encrypted in Cloud Vault." }
+        PanelConnectOutcome(
+            panelId = json.optString("panelId", ""),
+            verificationMessage = json.optString("verificationMessage")
+                .ifBlank { "ISP Panel connected & encrypted in Cloud Vault." },
+            connectionStatus = json.optString("connectionStatus", "CONNECTED"),
+            initialSyncStatus = json.optString("initialSyncStatus", "SYNCED"),
+            initialSyncError = json.optString("initialSyncError", ""),
+            syncedCount = json.optInt("syncedCount", 0),
+            onlineCount = json.optInt("onlineCount", 0)
+        )
     }
 
     suspend fun switchActivePanel(panelId: String): Result<Unit> =
@@ -498,8 +573,8 @@ class CloudConnectRepository(
                 if (res.isSuccess) return@withContext Result.success(Unit)
             }
             try {
-                val firestore = db ?: throw IllegalStateException("Cloud database is unavailable.")
-                val uid = auth?.currentUser?.uid ?: throw IllegalStateException("Sign in first.")
+                val firestore = activeDb() ?: throw IllegalStateException("Cloud database is unavailable.")
+                val uid = activeAuth()?.currentUser?.uid ?: throw IllegalStateException("Sign in first.")
                 check(uid == userId) { "Owner verification failed." }
                 firestore.collection("cloud_accounts").document(uid)
                     .collection("devices").document(deviceId)
@@ -528,8 +603,8 @@ class CloudConnectRepository(
                 ).map { Unit }
             }
             try {
-                val firestore = db ?: throw IllegalStateException("Cloud database is unavailable.")
-                val uid = auth?.currentUser?.uid ?: throw IllegalStateException("Sign in first.")
+                val firestore = activeDb() ?: throw IllegalStateException("Cloud database is unavailable.")
+                val uid = activeAuth()?.currentUser?.uid ?: throw IllegalStateException("Sign in first.")
                 check(uid == userId) { "Owner verification failed." }
                 val accRef = firestore.collection("cloud_accounts").document(uid)
                 val panels = accRef.collection("panels").get().await()
@@ -560,7 +635,7 @@ class CloudConnectRepository(
                     IllegalStateException("Cloud Connect Backend URL is not configured yet.")
                 )
             }
-            val user = auth?.currentUser ?: return@withContext Result.failure(
+            val user = activeAuth()?.currentUser ?: return@withContext Result.failure(
                 IllegalStateException("Google Sign-In required.")
             )
             var conn: HttpURLConnection? = null
@@ -607,7 +682,7 @@ class CloudConnectRepository(
                     )
                 )
             }
-            val user = auth?.currentUser ?: return@withContext Result.failure(
+            val user = activeAuth()?.currentUser ?: return@withContext Result.failure(
                 IllegalStateException("Google Sign-In required.")
             )
             var conn: HttpURLConnection? = null
@@ -652,6 +727,14 @@ class CloudConnectRepository(
                 conn?.disconnect()
             }
         }
+
+    private fun isTransientFirestoreError(error: Throwable): Boolean {
+        val fsErr = generateSequence(error) { it.cause }
+            .filterIsInstance<FirebaseFirestoreException>()
+            .firstOrNull() ?: return false
+        return fsErr.code != FirebaseFirestoreException.Code.PERMISSION_DENIED &&
+            fsErr.code != FirebaseFirestoreException.Code.UNAUTHENTICATED
+    }
 
     private fun unwrapFlow(error: Throwable, label: String) {
         val fsErr = generateSequence(error) { it.cause }
@@ -762,6 +845,73 @@ class CloudConnectRepository(
                 )
             )
         }
+        fun parseStatusSnapshot(baseUrl: String, json: JSONObject): CloudBackendStateSnapshot {
+            val panelsJson = json.optJSONArray("panels") ?: JSONArray()
+            val panels = buildList {
+                for (i in 0 until panelsJson.length()) {
+                    val obj = panelsJson.optJSONObject(i) ?: continue
+                    add(parsePanelJson(obj))
+                }
+            }.sortedWith(
+                compareBy<IspPanelConfig> {
+                    when (it.status) {
+                        "ACTIVE" -> 0
+                        "AUTH_REQUIRED" -> 1
+                        else -> 2
+                    }
+                }.thenByDescending { it.lastSuccessfulConnectionMs }
+            )
+
+            val account = CloudAccountProfile(
+                userId = json.optString("userId", ""),
+                email = json.optString("email", ""),
+                displayName = json.optString("email", "").substringBefore('@'),
+                role = json.optString("role", "ADMIN"),
+                activePanelId = json.optString("activePanelId", ""),
+                syncStatus = json.optString("syncStatus", "DISCONNECTED"),
+                connectionStatus = json.optString("connectionStatus", json.optString("syncStatus", "DISCONNECTED")),
+                lastSyncStatus = json.optString("lastSyncStatus", "IDLE"),
+                syncErrorMessage = json.optString("syncErrorMessage", ""),
+                lastSyncAtMs = json.optLong("lastSyncAtMs", 0L),
+                lastBackupAtMs = json.optLong("lastBackupAtMs", 0L)
+            )
+            val diagnostic = CloudConnectivityDiagnostic(
+                urlConfigured = true,
+                backendUrl = baseUrl.trimEnd('/'),
+                healthReachable = true,
+                vaultConfigured = json.optBoolean("vaultConfigured", false),
+                authVerified = json.optBoolean("ok", true),
+                adminAuthorized = json.optBoolean("adminAuthorized", false),
+                role = account.role,
+                activePanelId = account.activePanelId,
+                syncStatus = account.syncStatus,
+                connectionStatus = account.connectionStatus,
+                lastSyncStatus = account.lastSyncStatus,
+                errorMessage = account.syncErrorMessage
+            )
+            return CloudBackendStateSnapshot(
+                account = account,
+                panels = panels,
+                diagnostic = diagnostic
+            )
+        }
+
+        private fun parsePanelJson(obj: JSONObject): IspPanelConfig = IspPanelConfig(
+            panelId = obj.optString("panelId", ""),
+            userId = obj.optString("userId", ""),
+            panelName = obj.optString("panelName", ""),
+            panelUrl = obj.optString("panelUrl", ""),
+            panelUsername = obj.optString("panelUsername", ""),
+            status = obj.optString("status", "DISCONNECTED"),
+            credentialStatus = obj.optString("credentialStatus", "UNSET"),
+            lastSuccessfulConnectionMs = obj.optLong("lastSuccessfulConnectionMs", 0L),
+            lastSyncAtMs = obj.optLong("lastSyncAtMs", 0L),
+            lastSyncError = obj.optString("lastSyncError", ""),
+            subscriberCount = obj.optInt("subscriberCount", 0),
+            onlineCount = obj.optInt("onlineCount", 0),
+            offlineCount = obj.optInt("offlineCount", 0),
+            archivedAtMs = obj.optLong("archivedAtMs", 0L)
+        )
     }
 }
 
@@ -773,6 +923,8 @@ private fun DocumentSnapshot.toSafeCloudAccount(): CloudAccountProfile? = runCat
         role = getString("role") ?: "ADMIN",
         activePanelId = getString("activePanelId").orEmpty(),
         syncStatus = getString("syncStatus") ?: "DISCONNECTED",
+        connectionStatus = getString("connectionStatus").orEmpty(),
+        lastSyncStatus = getString("lastSyncStatus").orEmpty(),
         syncErrorMessage = getString("syncErrorMessage").orEmpty(),
         lastSyncAtMs = (get("lastSyncAtMs") as? Number)?.toLong() ?: 0L,
         lastBackupAtMs = (get("lastBackupAtMs") as? Number)?.toLong() ?: 0L,

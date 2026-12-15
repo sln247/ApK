@@ -842,6 +842,136 @@ test("Firebase Admin initialization resolves explicit projectId and loads FIREBA
   }
 });
 
+test("Decoupled panel connect preserves ACTIVE connection and vault on transient initial sync failure, and flags AUTH_REQUIRED on credential failure", async () => {
+  const prevKey = process.env.CLOUD_CONNECT_MASTER_KEY;
+  process.env.CLOUD_CONNECT_MASTER_KEY = TEST_MASTER_KEY;
+  try {
+    const db = createMemoryFirestore({
+      "admins/admin_uid": { uid: "admin_uid", email: "sidratulmuntahahumaysha@gmail.com" },
+    });
+    const fakeAuth = {
+      async verifyIdToken(token) {
+        if (token === "admin-token") {
+          return {
+            uid: "admin_uid",
+            email: "sidratulmuntahahumaysha@gmail.com",
+            email_verified: true,
+            name: "Rocket Admin",
+          };
+        }
+        throw new Error("Invalid token");
+      },
+    };
 
+    let syncBehavior = "TRANSIENT_FAIL";
+    const mockPanelClient = {
+      async verifyAndProbe(creds) {
+        return {
+          authenticated: true,
+          normalizedBaseUrl: creds.panelUrl,
+          clientCount: 42,
+          onlineCount: 30,
+          message: "ISP Panel authenticated cleanly.",
+        };
+      },
+      async fetchFullSnapshot() {
+        if (syncBehavior === "TRANSIENT_FAIL") {
+          throw new Error("Timeout while reading client table");
+        }
+        if (syncBehavior === "AUTH_FAIL") {
+          throw new Error("ISP Panel authentication required");
+        }
+        return {
+          normalizedBaseUrl: "https://rocketinternet.ispdigital.cloud",
+          fetchedAtMs: Date.now(),
+          subscribers: [],
+          monitoringByKey: {},
+        };
+      },
+    };
 
+    const app = createCloudConnectApp({ db, auth: fakeAuth, panelClient: mockPanelClient });
+    const server = await new Promise((resolve) => {
+      const s = app.listen(0, "127.0.0.1", () => resolve(s));
+    });
 
+    try {
+      const port = server.address().port;
+      const base = `http://127.0.0.1:${port}`;
+
+      // 1. Connect when verifyAndProbe succeeds but initial sync fails transiently -> HTTP 200, CONNECTED + FAILED sync
+      const connectRes = await fetch(`${base}/v1/cloud/panels/connect`, {
+        method: "POST",
+        headers: {
+          Authorization: "Bearer admin-token",
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          panelName: "Rocket Main Panel",
+          panelUrl: "https://rocketinternet.ispdigital.cloud",
+          panelUsername: "reseller_admin",
+          panelPassword: "panel-password-123",
+        }),
+      });
+      assert.equal(connectRes.status, 200);
+      const connectJson = await connectRes.json();
+      assert.equal(connectJson.ok, true);
+      assert.equal(connectJson.connectionStatus, "CONNECTED");
+      assert.equal(connectJson.initialSyncStatus, "FAILED");
+      assert.match(connectJson.initialSyncError, /Timeout while reading client table/);
+
+      // Vault must still be stored and panel must remain ACTIVE
+      const vaultDoc = await db
+        .collection("server_vault")
+        .doc("admin_uid")
+        .collection("panels")
+        .doc(connectJson.panelId)
+        .get();
+      assert.ok(vaultDoc.exists);
+      assert.equal(JSON.parse(decryptVaultSecret(vaultDoc.get("encryptedCredentials"))).password, "panel-password-123");
+
+      // /v1/cloud/status must report CONNECTED + lastSyncStatus FAILED + activePanel + panels list
+      const statusRes1 = await fetch(`${base}/v1/cloud/status`, {
+        headers: { Authorization: "Bearer admin-token" },
+      });
+      assert.equal(statusRes1.status, 200);
+      const statusJson1 = await statusRes1.json();
+      assert.equal(statusJson1.activePanelId, connectJson.panelId);
+      assert.equal(statusJson1.connectionStatus, "CONNECTED");
+      assert.equal(statusJson1.syncStatus, "CONNECTED");
+      assert.equal(statusJson1.lastSyncStatus, "FAILED");
+      assert.match(statusJson1.syncErrorMessage, /Timeout while reading client table/);
+      assert.ok(statusJson1.activePanel);
+      assert.equal(statusJson1.activePanel.status, "ACTIVE");
+      assert.equal(statusJson1.panels.length, 1);
+
+      // 2. Manual sync trigger fails with panel auth expiry -> status becomes AUTH_REQUIRED
+      syncBehavior = "AUTH_FAIL";
+      const triggerRes = await fetch(`${base}/v1/cloud/sync/trigger`, {
+        method: "POST",
+        headers: {
+          Authorization: "Bearer admin-token",
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ panelId: connectJson.panelId }),
+      });
+      assert.equal(triggerRes.status, 502);
+
+      const statusRes2 = await fetch(`${base}/v1/cloud/status`, {
+        headers: { Authorization: "Bearer admin-token" },
+      });
+      assert.equal(statusRes2.status, 200);
+      const statusJson2 = await statusRes2.json();
+      assert.equal(statusJson2.connectionStatus, "AUTH_REQUIRED");
+      assert.equal(statusJson2.syncStatus, "PANEL_AUTH_REQUIRED");
+      assert.equal(statusJson2.lastSyncStatus, "AUTH_REQUIRED");
+      assert.equal(statusJson2.activePanel.status, "AUTH_REQUIRED");
+      assert.equal(statusJson2.activePanel.credentialStatus, "AUTH_FAILED");
+    } finally {
+      server.close();
+    }
+  } finally {
+    if (prevKey === undefined) delete process.env.CLOUD_CONNECT_MASTER_KEY;
+    else process.env.CLOUD_CONNECT_MASTER_KEY = prevKey;
+  }
+});

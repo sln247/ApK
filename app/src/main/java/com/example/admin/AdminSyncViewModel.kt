@@ -8,11 +8,13 @@ import com.example.FirebaseSafety
 import com.example.cloudconnect.BackendHealthReport
 import com.example.cloudconnect.CloudAccountProfile
 import com.example.cloudconnect.CloudBackupRecord
+import com.example.cloudconnect.CloudBackendStateSnapshot
 import com.example.cloudconnect.CloudConnectRepository
 import com.example.cloudconnect.CloudConnectivityDiagnostic
 import com.example.cloudconnect.CloudDeviceInfo
 import com.example.cloudconnect.CloudSyncLogEntry
 import com.example.cloudconnect.IspPanelConfig
+import com.example.cloudconnect.PanelConnectOutcome
 import com.example.customer.AdminSyncRepository
 import com.example.customer.ComplaintStatus
 import com.example.customer.ConnectionStatus
@@ -54,6 +56,8 @@ import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.combine
@@ -151,21 +155,65 @@ class AdminSyncViewModel(
         if (user != null && isAdmin) user.uid else ""
     }.distinctUntilChanged()
 
-    @OptIn(ExperimentalCoroutinesApi::class)
-    val cloudAccount: StateFlow<CloudAccountProfile?> = verifiedAdminUidFlow
-        .flatMapLatest { uid ->
-            if (uid.isBlank() || cloudConnectRepository == null) flowOf(null)
-            else cloudConnectRepository.observeCloudAccount(uid)
-        }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), null)
+    private data class TimestampedCloudAccount(
+        val account: CloudAccountProfile?,
+        val observedAtMs: Long = 0L
+    )
+
+    private data class TimestampedCloudPanels(
+        val panels: List<IspPanelConfig>?,
+        val observedAtMs: Long = 0L
+    )
+
+    private val _serverCloudAccount = MutableStateFlow(TimestampedCloudAccount(null, 0L))
+    private val _serverCloudPanels = MutableStateFlow(TimestampedCloudPanels(null, 0L))
+
+    private val _isCloudSyncing = MutableStateFlow(false)
+    val isCloudSyncing: StateFlow<Boolean> = _isCloudSyncing.asStateFlow()
 
     @OptIn(ExperimentalCoroutinesApi::class)
-    val cloudPanels: StateFlow<List<IspPanelConfig>> = verifiedAdminUidFlow
+    private val firestoreCloudAccount = verifiedAdminUidFlow
         .flatMapLatest { uid ->
-            if (uid.isBlank() || cloudConnectRepository == null) flowOf(emptyList())
-            else cloudConnectRepository.observePanels(uid)
+            if (uid.isBlank() || cloudConnectRepository == null) {
+                flowOf(TimestampedCloudAccount(null, 0L))
+            } else {
+                cloudConnectRepository.observeCloudAccount(uid)
+                    .map { acc -> TimestampedCloudAccount(acc, System.currentTimeMillis()) }
+                    .onStart { emit(TimestampedCloudAccount(null, 0L)) }
+            }
         }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val cloudAccount: StateFlow<CloudAccountProfile?> = combine(
+        verifiedAdminUidFlow,
+        firestoreCloudAccount,
+        _serverCloudAccount
+    ) { uid, fsState, srvState ->
+        if (uid.isBlank()) null
+        else mergeCloudAccount(fsState, srvState)
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), null)
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private val firestoreCloudPanels = verifiedAdminUidFlow
+        .flatMapLatest { uid ->
+            if (uid.isBlank() || cloudConnectRepository == null) {
+                flowOf(TimestampedCloudPanels(null, 0L))
+            } else {
+                cloudConnectRepository.observePanels(uid)
+                    .map { list -> TimestampedCloudPanels(list, System.currentTimeMillis()) }
+                    .onStart { emit(TimestampedCloudPanels(null, 0L)) }
+            }
+        }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val cloudPanels: StateFlow<List<IspPanelConfig>> = combine(
+        verifiedAdminUidFlow,
+        firestoreCloudPanels,
+        _serverCloudPanels
+    ) { uid, fsState, srvState ->
+        if (uid.isBlank()) emptyList()
+        else mergeCloudPanels(fsState, srvState)
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
 
     @OptIn(ExperimentalCoroutinesApi::class)
     val cloudDevices: StateFlow<List<CloudDeviceInfo>> = verifiedAdminUidFlow
@@ -337,12 +385,75 @@ class AdminSyncViewModel(
                 _cloudBackendUrl.value = ccRepo.backendBaseUrl
                 ccRepo.bootstrapAccountAndRegisterDevice(user)
                 if (ccRepo.isBackendConfigured()) {
-                    ccRepo.runLiveConnectivityDiagnostic().onSuccess { diag ->
-                        _cloudConnectivityDiagnostic.value = diag
-                    }
+                    refreshCloudStateFromBackendInternal(ccRepo, bootstrapIfNeeded = true)
                 }
+            } else {
+                _serverCloudAccount.value = TimestampedCloudAccount(null, 0L)
+                _serverCloudPanels.value = TimestampedCloudPanels(null, 0L)
             }
         }
+    }
+
+    fun refreshCloudStateFromBackend(bootstrapIfNeeded: Boolean = false) {
+        val ccRepo = cloudConnectRepository ?: return
+        if (!ccRepo.isBackendConfigured()) return
+        viewModelScope.launch {
+            refreshCloudStateFromBackendInternal(ccRepo, bootstrapIfNeeded = bootstrapIfNeeded)
+        }
+    }
+
+    private suspend fun refreshCloudStateFromBackendInternal(
+        ccRepo: CloudConnectRepository,
+        bootstrapIfNeeded: Boolean
+    ) {
+        ccRepo.fetchLiveBackendCloudState(bootstrapIfNeeded = bootstrapIfNeeded).onSuccess { snapshot ->
+            applyBackendStateSnapshot(snapshot)
+        }
+    }
+
+    private fun applyBackendStateSnapshot(snapshot: CloudBackendStateSnapshot) {
+        val nowMs = System.currentTimeMillis()
+        _serverCloudAccount.value = TimestampedCloudAccount(snapshot.account, nowMs)
+        _serverCloudPanels.value = TimestampedCloudPanels(snapshot.panels, nowMs)
+        _cloudConnectivityDiagnostic.value = snapshot.diagnostic
+    }
+
+    private fun mergeCloudAccount(
+        fsState: TimestampedCloudAccount,
+        srvState: TimestampedCloudAccount
+    ): CloudAccountProfile? {
+        val fs = fsState.account
+        val srv = srvState.account
+        if (fs == null) return srv
+        if (srv == null) return fs
+        if (fs.activePanelId == srv.activePanelId) {
+            val preferSrv = srvState.observedAtMs >= fsState.observedAtMs
+            val primary = if (preferSrv) srv else fs
+            val secondary = if (preferSrv) fs else srv
+            return primary.copy(
+                displayName = primary.displayName.ifBlank { secondary.displayName },
+                connectionStatus = primary.connectionStatus.ifBlank { secondary.connectionStatus },
+                lastSyncStatus = primary.lastSyncStatus.ifBlank { secondary.lastSyncStatus },
+                syncErrorMessage = primary.syncErrorMessage.ifBlank { secondary.syncErrorMessage },
+                lastSyncAtMs = maxOf(primary.lastSyncAtMs, secondary.lastSyncAtMs),
+                lastBackupAtMs = maxOf(primary.lastBackupAtMs, secondary.lastBackupAtMs)
+            )
+        }
+        return if (srvState.observedAtMs >= fsState.observedAtMs) srv else fs
+    }
+
+    private fun mergeCloudPanels(
+        fsState: TimestampedCloudPanels,
+        srvState: TimestampedCloudPanels
+    ): List<IspPanelConfig> {
+        val fs = fsState.panels
+        val srv = srvState.panels
+        if (fs == null) return srv.orEmpty()
+        if (srv == null) return fs
+        if (fs.isEmpty() && srv.isNotEmpty() && srvState.observedAtMs >= fsState.observedAtMs) {
+            return srv
+        }
+        return if (srvState.observedAtMs >= fsState.observedAtMs) srv else fs
     }
 
     fun verifyAndSaveCloudBackendUrl(rawUrl: String) {
@@ -356,6 +467,7 @@ class AdminSyncViewModel(
                         _cloudBackendHealth.value = report
                         val diag = ccRepo.runLiveConnectivityDiagnostic().getOrNull()
                         if (diag != null) _cloudConnectivityDiagnostic.value = diag
+                        refreshCloudStateFromBackendInternal(ccRepo, bootstrapIfNeeded = true)
                         val vaultNote = if (report.vaultConfigured) {
                             "AES-256-GCM Vault active."
                         } else {
@@ -391,6 +503,7 @@ class AdminSyncViewModel(
                 ccRepo.runLiveConnectivityDiagnostic().fold(
                     onSuccess = { diag ->
                         _cloudConnectivityDiagnostic.value = diag
+                        refreshCloudStateFromBackendInternal(ccRepo, bootstrapIfNeeded = false)
                         if (diag.healthReachable && diag.authVerified && diag.adminAuthorized && diag.vaultConfigured) {
                             _feedback.tryEmit("Cloud Backend, Admin Auth & AES-256-GCM Vault verified.")
                         } else {
@@ -444,12 +557,23 @@ class AdminSyncViewModel(
             _isBusy.value = true
             try {
                 ccRepo.connectOrReplacePanel(panelName, panelUrl, username, password, apiKey).fold(
-                    onSuccess = { msg ->
-                        _feedback.tryEmit(msg)
+                    onSuccess = { outcome: PanelConnectOutcome ->
+                        // Always refresh backend status so Cloud Connect UI updates immediately even if Firestore cache lags.
+                        refreshCloudStateFromBackendInternal(ccRepo, bootstrapIfNeeded = false)
+                        val message = when {
+                            outcome.connectionStatus == "AUTH_REQUIRED" ->
+                                "Panel connected in vault, but panel authentication is required: ${outcome.initialSyncError}"
+                            outcome.initialSyncStatus == "FAILED" ->
+                                "ISP Panel connected & encrypted in Cloud Vault (${outcome.syncedCount} subscribers probed). Initial sync failed: ${outcome.initialSyncError.ifBlank { "Transient sync error; tap Cloud Sync Now to retry." }}"
+                            else ->
+                                "${outcome.verificationMessage} (${outcome.syncedCount} synced, ${outcome.onlineCount} online)"
+                        }
+                        _feedback.tryEmit(message)
                         onSuccess()
                     },
                     onFailure = { err ->
-                        _feedback.tryEmit(err.message ?: "Failed to connect ISP Panel.")
+                        refreshCloudStateFromBackendInternal(ccRepo, bootstrapIfNeeded = false)
+                        _feedback.tryEmit(err.message ?: "Failed to verify & connect ISP Panel.")
                     }
                 )
             } finally {
@@ -464,7 +588,10 @@ class AdminSyncViewModel(
             _isBusy.value = true
             try {
                 ccRepo.switchActivePanel(panelId).fold(
-                    onSuccess = { _feedback.tryEmit("Switched active Cloud Connect panel.") },
+                    onSuccess = {
+                        refreshCloudStateFromBackendInternal(ccRepo, bootstrapIfNeeded = false)
+                        _feedback.tryEmit("Switched active Cloud Connect panel.")
+                    },
                     onFailure = { err -> _feedback.tryEmit(err.message ?: "Failed to switch panel.") }
                 )
             } finally {
@@ -479,7 +606,10 @@ class AdminSyncViewModel(
             _isBusy.value = true
             try {
                 ccRepo.disconnectPanel(panelId).fold(
-                    onSuccess = { _feedback.tryEmit("ISP Panel disconnected and vault entry wiped.") },
+                    onSuccess = {
+                        refreshCloudStateFromBackendInternal(ccRepo, bootstrapIfNeeded = false)
+                        _feedback.tryEmit("ISP Panel disconnected and vault entry wiped.")
+                    },
                     onFailure = { err -> _feedback.tryEmit(err.message ?: "Failed to disconnect panel.") }
                 )
             } finally {
@@ -492,12 +622,20 @@ class AdminSyncViewModel(
         val ccRepo = cloudConnectRepository ?: return
         viewModelScope.launch {
             _isBusy.value = true
+            _isCloudSyncing.value = true
             try {
                 ccRepo.triggerServerSync(cloudAccount.value?.activePanelId).fold(
-                    onSuccess = { msg -> _feedback.tryEmit(msg) },
-                    onFailure = { err -> _feedback.tryEmit(err.message ?: "Cloud worker sync failed.") }
+                    onSuccess = { msg ->
+                        refreshCloudStateFromBackendInternal(ccRepo, bootstrapIfNeeded = false)
+                        _feedback.tryEmit(msg)
+                    },
+                    onFailure = { err ->
+                        refreshCloudStateFromBackendInternal(ccRepo, bootstrapIfNeeded = false)
+                        _feedback.tryEmit(err.message ?: "Cloud worker sync failed.")
+                    }
                 )
             } finally {
+                _isCloudSyncing.value = false
                 _isBusy.value = false
             }
         }
@@ -509,7 +647,10 @@ class AdminSyncViewModel(
             _isBusy.value = true
             try {
                 ccRepo.createCloudBackup(cloudAccount.value?.activePanelId).fold(
-                    onSuccess = { msg -> _feedback.tryEmit(msg) },
+                    onSuccess = { msg ->
+                        refreshCloudStateFromBackendInternal(ccRepo, bootstrapIfNeeded = false)
+                        _feedback.tryEmit(msg)
+                    },
                     onFailure = { err -> _feedback.tryEmit(err.message ?: "Cloud backup failed.") }
                 )
             } finally {
@@ -524,7 +665,10 @@ class AdminSyncViewModel(
             _isBusy.value = true
             try {
                 ccRepo.restoreCloudBackup(panelId, backupId).fold(
-                    onSuccess = { msg -> _feedback.tryEmit(msg) },
+                    onSuccess = { msg ->
+                        refreshCloudStateFromBackendInternal(ccRepo, bootstrapIfNeeded = false)
+                        _feedback.tryEmit(msg)
+                    },
                     onFailure = { err -> _feedback.tryEmit(err.message ?: "Cloud backup restore failed.") }
                 )
             } finally {
@@ -557,6 +701,8 @@ class AdminSyncViewModel(
             try {
                 ccRepo.deleteAllCloudAccountData(uid).fold(
                     onSuccess = {
+                        _serverCloudAccount.value = TimestampedCloudAccount(null, System.currentTimeMillis())
+                        _serverCloudPanels.value = TimestampedCloudPanels(emptyList(), System.currentTimeMillis())
                         _feedback.tryEmit("All Cloud Connect account data, backups, and vault entries deleted.")
                         onDeleted()
                     },

@@ -27,6 +27,7 @@ import androidx.compose.material.icons.rounded.DeleteForever
 import androidx.compose.material.icons.rounded.Devices
 import androidx.compose.material.icons.rounded.Dns
 import androidx.compose.material.icons.rounded.Key
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Restore
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.SwapHoriz
@@ -47,6 +48,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -69,6 +71,7 @@ import com.example.cloudconnect.CloudConnectivityDiagnostic
 import com.example.cloudconnect.CloudDeviceInfo
 import com.example.cloudconnect.CloudSyncLogEntry
 import com.example.cloudconnect.IspPanelConfig
+import com.example.cloudconnect.resolveCloudStatuses
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.PureWhite
 import com.example.ui.theme.RoyalBlue
@@ -111,17 +114,19 @@ fun CloudConnectTab(
     connectivityDiagnostic: CloudConnectivityDiagnostic? = null,
     onVerifyAndSaveBackendUrl: (String) -> Unit = {},
     onClearBackendUrl: () -> Unit = {},
-    onRunConnectivityDiagnostic: () -> Unit = {}
+    onRunConnectivityDiagnostic: () -> Unit = {},
+    isCloudSyncing: Boolean = false,
+    onRefreshStatus: () -> Unit = {}
 ) {
     val colorScheme = MaterialTheme.colorScheme
-    val activePanel = panels.firstOrNull { it.panelId == account?.activePanelId }
-        ?: panels.firstOrNull { it.status == "ACTIVE" }
+    val activePanel = panels.firstOrNull { account?.activePanelId?.isNotBlank() == true && it.panelId == account.activePanelId }
+        ?: panels.firstOrNull { it.status == "ACTIVE" || it.status == "AUTH_REQUIRED" }
 
     var showBackendConfig by remember(isBackendConfigured) { mutableStateOf(!isBackendConfigured) }
     var backendUrlInput by remember(backendBaseUrl) {
         mutableStateOf(backendBaseUrl)
     }
-    var showPanelForm by remember { mutableStateOf(activePanel == null) }
+    var showPanelForm by remember { mutableStateOf(activePanel == null || activePanel.status == "AUTH_REQUIRED") }
     var panelName by remember { mutableStateOf("Rocket Main Panel") }
     var panelUrl by remember { mutableStateOf("https://rocketinternet.ispdigital.cloud") }
     var panelUser by remember { mutableStateOf("") }
@@ -130,6 +135,24 @@ fun CloudConnectTab(
     var passwordVisible by remember { mutableStateOf(false) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
     var deleteConfirmText by remember { mutableStateOf("") }
+
+    LaunchedEffect(activePanel?.panelId, activePanel?.status) {
+        showPanelForm = activePanel == null || activePanel.status == "AUTH_REQUIRED"
+        if (activePanel != null && activePanel.status == "AUTH_REQUIRED") {
+            if (activePanel.panelName.isNotBlank()) panelName = activePanel.panelName
+            if (activePanel.panelUrl.isNotBlank()) panelUrl = activePanel.panelUrl
+            if (activePanel.panelUsername.isNotBlank()) panelUser = activePanel.panelUsername
+        }
+    }
+
+    val resolvedStatus = resolveCloudStatuses(
+        account = account,
+        activePanel = activePanel,
+        isSyncing = isCloudSyncing
+    )
+    val connectionStatus = resolvedStatus.connectionStatus
+    val syncStatus = resolvedStatus.syncStatus
+    val syncError = resolvedStatus.syncError
 
     val timeFormatter = remember { SimpleDateFormat("dd MMM HH:mm", Locale.getDefault()) }
 
@@ -141,19 +164,25 @@ fun CloudConnectTab(
             .testTag("cloud_connect_tab_list")
     ) {
         item {
-            val status = account?.syncStatus ?: "DISCONNECTED"
-            val statusColor = when (status) {
+            val statusColor = when (connectionStatus) {
                 "CONNECTED" -> StatusSuccess
+                "AUTH_REQUIRED" -> StatusWarning
+                else -> colorScheme.onSurfaceVariant
+            }
+            val syncStatusColor = when (syncStatus) {
+                "SYNCED" -> StatusSuccess
                 "SYNCING" -> RoyalBlue
-                "PANEL_AUTH_REQUIRED" -> StatusWarning
-                "ERROR" -> StatusError
+                "AUTH_REQUIRED" -> StatusWarning
+                "FAILED" -> StatusError
                 else -> colorScheme.onSurfaceVariant
             }
             Surface(
                 color = colorScheme.surface,
                 shape = RoundedCornerShape(16.dp),
                 border = BorderStroke(1.dp, statusColor.copy(alpha = 0.4f)),
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("cloud_connect_status_card")
             ) {
                 Column(modifier = Modifier.padding(14.dp)) {
                     Row(
@@ -163,7 +192,11 @@ fun CloudConnectTab(
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
                             Icon(
-                                imageVector = if (status == "CONNECTED") Icons.Rounded.CloudDone else Icons.Rounded.CloudOff,
+                                imageVector = when (connectionStatus) {
+                                    "CONNECTED" -> Icons.Rounded.CloudDone
+                                    "AUTH_REQUIRED" -> Icons.Rounded.WarningAmber
+                                    else -> Icons.Rounded.CloudOff
+                                },
                                 contentDescription = null,
                                 tint = statusColor,
                                 modifier = Modifier.size(22.dp)
@@ -176,7 +209,8 @@ fun CloudConnectTab(
                                     fontWeight = FontWeight.Bold
                                 )
                                 Text(
-                                    text = account?.email ?: stringResource(R.string.cloud_connect_bootstrapping),
+                                    text = account?.email?.takeIf { it.isNotBlank() }
+                                        ?: stringResource(R.string.cloud_connect_bootstrapping),
                                     style = MaterialTheme.typography.labelSmall,
                                     color = colorScheme.onSurfaceVariant,
                                     maxLines = 1,
@@ -184,22 +218,61 @@ fun CloudConnectTab(
                                 )
                             }
                         }
+                        IconButton(
+                            onClick = onRefreshStatus,
+                            enabled = !isBusy && isBackendConfigured,
+                            modifier = Modifier
+                                .size(48.dp)
+                                .testTag("cloud_connect_refresh_status_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Refresh,
+                                contentDescription = "Refresh Cloud Status",
+                                tint = RoyalBlue
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(6.dp))
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
                         Surface(
                             color = statusColor.copy(alpha = 0.14f),
                             shape = RoundedCornerShape(10.dp)
                         ) {
                             Text(
-                                text = status,
+                                text = connectionStatus,
                                 style = MaterialTheme.typography.labelSmall,
                                 color = statusColor,
                                 fontWeight = FontWeight.Bold,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                modifier = Modifier
+                                    .padding(horizontal = 8.dp, vertical = 4.dp)
+                                    .testTag("cloud_connect_connection_status")
+                            )
+                        }
+                        Surface(
+                            color = syncStatusColor.copy(alpha = 0.14f),
+                            shape = RoundedCornerShape(10.dp)
+                        ) {
+                            Text(
+                                text = "Sync: $syncStatus",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = syncStatusColor,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier
+                                    .padding(horizontal = 8.dp, vertical = 4.dp)
+                                    .testTag("cloud_connect_sync_status")
                             )
                         }
                     }
 
                     Spacer(modifier = Modifier.height(8.dp))
-                    val lastSyncLabel = account?.lastSyncAtMs?.takeIf { it > 0L }?.let {
+                    val lastSyncLabel = maxOf(
+                        account?.lastSyncAtMs ?: 0L,
+                        activePanel?.lastSyncAtMs ?: 0L
+                    ).takeIf { it > 0L }?.let {
                         timeFormatter.format(Date(it))
                     } ?: "Never"
                     val lastBackupLabel = account?.lastBackupAtMs?.takeIf { it > 0L }?.let {
@@ -211,12 +284,17 @@ fun CloudConnectTab(
                         fontFamily = JetBrainsMonoFontFamily,
                         color = colorScheme.onSurfaceVariant
                     )
-                    if (!account?.syncErrorMessage.isNullOrBlank()) {
+                    if (syncError.isNotBlank()) {
                         Spacer(modifier = Modifier.height(6.dp))
                         Text(
-                            text = account.syncErrorMessage,
+                            text = if (connectionStatus == "AUTH_REQUIRED") {
+                                "Panel Authentication Required: $syncError"
+                            } else {
+                                "Last Sync Error: $syncError"
+                            },
                             style = MaterialTheme.typography.bodySmall,
-                            color = StatusError
+                            color = if (connectionStatus == "AUTH_REQUIRED") StatusWarning else StatusError,
+                            modifier = Modifier.testTag("cloud_connect_sync_error")
                         )
                     }
                 }
@@ -397,11 +475,19 @@ fun CloudConnectTab(
                             color = colorScheme.onSurfaceVariant
                         )
                         Text(
-                            text = "Vault: ${activePanel.credentialStatus} • Subscribers: ${activePanel.subscriberCount} (${activePanel.onlineCount} online)",
+                            text = "Panel: ${activePanel.status} • Vault: ${activePanel.credentialStatus} • Subscribers: ${activePanel.subscriberCount} (${activePanel.onlineCount} online)",
                             style = MaterialTheme.typography.labelSmall,
                             fontFamily = JetBrainsMonoFontFamily,
-                            color = colorScheme.primary
+                            color = if (activePanel.status == "AUTH_REQUIRED") StatusWarning else colorScheme.primary
                         )
+                        if (activePanel.status == "AUTH_REQUIRED") {
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Text(
+                                text = "ISP Panel authentication failed or session expired. Re-enter credentials below to update the Cloud Vault.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = StatusWarning
+                            )
+                        }
                         Spacer(modifier = Modifier.height(10.dp))
                         FlowRow(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),

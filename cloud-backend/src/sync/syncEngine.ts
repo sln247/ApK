@@ -27,6 +27,17 @@ export function shouldAcceptMonitoringUpdate(input: ConflictMergeInput): boolean
   return incomingTs >= existingTs;
 }
 
+export function isPanelAuthError(err: unknown): boolean {
+  const msg = (err instanceof Error ? err.message : String(err || "")).toLowerCase();
+  return (
+    msg.includes("rejected credentials") ||
+    msg.includes("authentication required") ||
+    msg.includes("session expired") ||
+    msg.includes("invalid credentials") ||
+    msg.includes("login failed")
+  );
+}
+
 export function buildPanelNamespaceId(panelUrl: string, username: string): string {
   const cleanUrl = panelUrl.trim().toLowerCase().replace(/\/+$/, "");
   const cleanUser = username.trim().toLowerCase();
@@ -58,6 +69,11 @@ export class CloudSyncEngine {
     panelId: string;
     archivedPanelIds: string[];
     verificationMessage: string;
+    connectionStatus: "CONNECTED" | "AUTH_REQUIRED";
+    initialSyncStatus: "SYNCED" | "FAILED" | "AUTH_REQUIRED";
+    initialSyncError: string;
+    syncedCount: number;
+    onlineCount: number;
   }> {
     const parsedUrl = assertSafePanelUrl(params.panelUrl);
     const cleanUrl = `${parsedUrl.protocol}//${parsedUrl.host}`;
@@ -73,16 +89,17 @@ export class CloudSyncEngine {
 
     const accountRef = this.db.collection("cloud_accounts").doc(params.userId);
     const accountSnap = await accountRef.get();
-    const existingPanelsSnap = await accountRef
-      .collection("panels")
-      .where("status", "==", "ACTIVE")
-      .get();
+    const allPanelsSnap = await accountRef.collection("panels").get();
+    const existingPanels = allPanelsSnap.docs.filter((doc) => {
+      const st = String(doc.get("status") || "");
+      return st === "ACTIVE" || st === "AUTH_REQUIRED";
+    });
 
     const nowMs = Date.now();
     const archivedPanelIds: string[] = [];
 
-    // Backup & archive any previously active panels cleanly without deleting history.
-    for (const prevDoc of existingPanelsSnap.docs) {
+    // Backup & archive any previously active/auth-required panels cleanly without deleting history.
+    for (const prevDoc of existingPanels) {
       const prevId = prevDoc.id;
       archivedPanelIds.push(prevId);
       await this.createBackupSnapshot({
@@ -143,6 +160,8 @@ export class CloudSyncEngine {
         role: "ADMIN",
         activePanelId: newPanelId,
         syncStatus: "CONNECTED",
+        connectionStatus: "CONNECTED",
+        lastSyncStatus: "SYNCING",
         syncErrorMessage: "",
         lastSyncAtMs: 0,
         lastBackupAtMs: 0,
@@ -154,6 +173,8 @@ export class CloudSyncEngine {
       batch.update(accountRef, {
         activePanelId: newPanelId,
         syncStatus: "CONNECTED",
+        connectionStatus: "CONNECTED",
+        lastSyncStatus: "SYNCING",
         syncErrorMessage: "",
         updatedAt: FieldValue.serverTimestamp(),
       });
@@ -177,13 +198,44 @@ export class CloudSyncEngine {
 
     await batch.commit();
 
-    // Perform initial server-side sync immediately.
-    await this.syncPanelWithRetry(params.userId, newPanelId, "CLOUD_CONNECT_INIT");
+    // Perform initial server-side sync independently so sync errors never erase a valid panel connection or vault entry.
+    let connectionStatus: "CONNECTED" | "AUTH_REQUIRED" = "CONNECTED";
+    let initialSyncStatus: "SYNCED" | "FAILED" | "AUTH_REQUIRED" = "SYNCED";
+    let initialSyncError = "";
+    let syncedCount = probe.clientCount;
+    let onlineCount = probe.onlineCount;
+
+    try {
+      const syncOutcome = await this.syncPanelWithRetry(
+        params.userId,
+        newPanelId,
+        "CLOUD_CONNECT_INIT",
+        2
+      );
+      syncedCount = syncOutcome.syncedCount;
+      onlineCount = syncOutcome.onlineCount;
+    } catch (syncErr) {
+      initialSyncError = (
+        syncErr instanceof Error ? syncErr.message : String(syncErr || "Initial cloud sync failed")
+      ).slice(0, 300);
+      if (isPanelAuthError(syncErr)) {
+        connectionStatus = "AUTH_REQUIRED";
+        initialSyncStatus = "AUTH_REQUIRED";
+      } else {
+        connectionStatus = "CONNECTED";
+        initialSyncStatus = "FAILED";
+      }
+    }
 
     return {
       panelId: newPanelId,
       archivedPanelIds,
       verificationMessage: probe.message,
+      connectionStatus,
+      initialSyncStatus,
+      initialSyncError,
+      syncedCount,
+      onlineCount,
     };
   }
 
@@ -199,8 +251,7 @@ export class CloudSyncEngine {
         return await this.syncPanelOnce(userId, panelId, source);
       } catch (err) {
         lastError = err;
-        const msg = err instanceof Error ? err.message : String(err);
-        if (msg.toLowerCase().includes("rejected credentials")) {
+        if (isPanelAuthError(err)) {
           break;
         }
         if (attempt < maxAttempts) {
@@ -212,9 +263,7 @@ export class CloudSyncEngine {
     const errMsg =
       lastError instanceof Error ? lastError.message : "Cloud sync failed";
     const nowMs = Date.now();
-    const isAuthFailure =
-      errMsg.toLowerCase().includes("rejected credentials") ||
-      errMsg.toLowerCase().includes("authentication required");
+    const isAuthFailure = isPanelAuthError(lastError);
 
     const accountRef = this.db.collection("cloud_accounts").doc(userId);
     const panelRef = accountRef.collection("panels").doc(panelId);
@@ -226,7 +275,9 @@ export class CloudSyncEngine {
       updatedAt: FieldValue.serverTimestamp(),
     });
     await accountRef.update({
-      syncStatus: isAuthFailure ? "PANEL_AUTH_REQUIRED" : "ERROR",
+      syncStatus: isAuthFailure ? "PANEL_AUTH_REQUIRED" : "CONNECTED",
+      connectionStatus: isAuthFailure ? "AUTH_REQUIRED" : "CONNECTED",
+      lastSyncStatus: isAuthFailure ? "AUTH_REQUIRED" : "FAILED",
       syncErrorMessage: errMsg.slice(0, 300),
       updatedAt: FieldValue.serverTimestamp(),
     });
@@ -235,7 +286,7 @@ export class CloudSyncEngine {
       logId,
       userId,
       panelId,
-      eventType: "PANEL_SYNC_FAILURE",
+      eventType: isAuthFailure ? "PANEL_AUTH_FAILURE" : "PANEL_SYNC_FAILURE",
       status: "ERROR",
       syncedCount: 0,
       onlineCount: 0,
@@ -403,6 +454,8 @@ export class CloudSyncEngine {
     });
     await accountRef.update({
       syncStatus: "CONNECTED",
+      connectionStatus: "CONNECTED",
+      lastSyncStatus: "SYNCED",
       syncErrorMessage: "",
       lastSyncAtMs: snapshot.fetchedAtMs,
       updatedAt: FieldValue.serverTimestamp(),
@@ -578,6 +631,8 @@ export class CloudSyncEngine {
     });
     await accountRef.update({
       activePanelId: params.panelId,
+      syncStatus: "CONNECTED",
+      connectionStatus: "CONNECTED",
       updatedAt: FieldValue.serverTimestamp(),
     });
 

@@ -147,6 +147,7 @@ fun AdminSyncDialog(
     val cloudBackendUrl by viewModel.cloudBackendUrl.collectAsStateWithLifecycle()
     val cloudBackendHealth by viewModel.cloudBackendHealth.collectAsStateWithLifecycle()
     val cloudConnectivityDiagnostic by viewModel.cloudConnectivityDiagnostic.collectAsStateWithLifecycle()
+    val isCloudSyncing by viewModel.isCloudSyncing.collectAsStateWithLifecycle()
 
     val pendingPaymentsCount = remember(payments) {
         payments.count { PaymentStatus.fromRaw(it.status) == PaymentStatus.SUBMITTED }
@@ -172,6 +173,8 @@ fun AdminSyncDialog(
     LaunchedEffect(activeTab, isAdminVerified) {
         if (isAdminVerified && activeTab == AdminSyncTab.UPDATES) {
             viewModel.refreshCentralReleaseHistory(context)
+        } else if (isAdminVerified && activeTab == AdminSyncTab.CLOUD_CONNECT) {
+            viewModel.refreshCloudStateFromBackend(bootstrapIfNeeded = false)
         }
     }
     var authBusy by remember { mutableStateOf(false) }
@@ -453,7 +456,9 @@ fun AdminSyncDialog(
                                         connectivityDiagnostic = cloudConnectivityDiagnostic,
                                         onVerifyAndSaveBackendUrl = viewModel::verifyAndSaveCloudBackendUrl,
                                         onClearBackendUrl = viewModel::clearCloudBackendUrl,
-                                        onRunConnectivityDiagnostic = viewModel::runCloudConnectivityDiagnostic
+                                        onRunConnectivityDiagnostic = viewModel::runCloudConnectivityDiagnostic,
+                                        isCloudSyncing = isCloudSyncing,
+                                        onRefreshStatus = { viewModel.refreshCloudStateFromBackend(bootstrapIfNeeded = false) }
                                     )
                                 }
 
