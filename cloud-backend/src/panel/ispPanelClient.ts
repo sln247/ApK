@@ -646,15 +646,42 @@ export function extractMonitoringFromHtml(
     }
 
     const lowerStatus = statusRaw.toLowerCase();
-    const isExplicitlyOffline =
+    const isExplicitOnline =
+      lowerStatus === "online" ||
+      lowerStatus === "connected" ||
+      lowerStatus === "up" ||
+      lowerStatus.includes("connected") ||
+      lowerStatus.includes("online");
+
+    const isExplicitOffline =
+      lowerStatus === "offline" ||
+      lowerStatus === "disconnected" ||
+      lowerStatus === "down" ||
+      lowerStatus === "inactive" ||
       lowerStatus.includes("offline") ||
       lowerStatus.includes("disconnected") ||
       lowerStatus.includes("down") ||
       lowerStatus.includes("inactive");
 
-    // In monitoring tables, unless explicitly marked offline/disconnected, presence in active monitoring signifies online/connected.
-    const activeOnline = !isExplicitlyOffline;
-    const monitoringStatus = statusRaw || (activeOnline ? "Online" : "Offline");
+    // Explicit Online/Connected only = ONLINE (activeOnline = true).
+    // Explicit Offline/Disconnected only = OFFLINE (activeOnline = false).
+    // Empty, Active, Unknown, unrecognized status = UNKNOWN (or we track classification explicitly).
+    // Never infer Online merely because a monitoring row exists.
+    // Never infer Offline merely because a row is not Connected.
+    // Preserve unknown records for diagnostics but exclude them from both counts.
+    let activeOnline = false;
+    let classification: "ONLINE" | "OFFLINE" | "UNKNOWN" = "UNKNOWN";
+    if (isExplicitOnline && !isExplicitOffline) {
+      activeOnline = true;
+      classification = "ONLINE";
+    } else if (isExplicitOffline && !isExplicitOnline) {
+      activeOnline = false;
+      classification = "OFFLINE";
+    } else {
+      classification = "UNKNOWN";
+    }
+
+    const monitoringStatus = statusRaw || "Unknown";
 
     out[key] = {
       subscriberKey: key,

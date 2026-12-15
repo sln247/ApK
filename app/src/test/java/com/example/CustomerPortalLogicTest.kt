@@ -1040,7 +1040,9 @@ class CustomerPortalLogicTest {
             connectionStatus = ConnectionStatus.DUE.name,
             rawPanelStatus = "Active",
             activeOnline = true,
-            hasMonitoringSnapshot = true
+            hasMonitoringSnapshot = true,
+            monitoringStatus = "Connected",
+            monitoringUpdatedAtMs = System.currentTimeMillis()
         )
         val offlineActiveBill = SyncedSubscriber(
             subscriberKey = "sl_offline",
@@ -1050,7 +1052,9 @@ class CustomerPortalLogicTest {
             connectionStatus = ConnectionStatus.ACTIVE.name,
             rawPanelStatus = "Active",
             activeOnline = false,
-            hasMonitoringSnapshot = true
+            hasMonitoringSnapshot = true,
+            monitoringStatus = "Disconnected",
+            monitoringUpdatedAtMs = System.currentTimeMillis()
         )
         val inactiveSubscriber = SyncedSubscriber(
             subscriberKey = "sl_inactive",
@@ -1062,7 +1066,7 @@ class CustomerPortalLogicTest {
             zoneArea = "North Zone",
             subZoneBox = "TJ-09",
             activeOnline = false,
-            hasMonitoringSnapshot = true
+            hasMonitoringSnapshot = false
         )
 
         val list = listOf(onlineSubscriber, offlineActiveBill, inactiveSubscriber)

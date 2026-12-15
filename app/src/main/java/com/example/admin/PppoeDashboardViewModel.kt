@@ -620,7 +620,20 @@ class PppoeDashboardViewModel(
         ): Boolean {
             if (!hasMonitoringData) return false
             if (!subscriber.hasMonitoringSnapshot) return false
-            return subscriber.activeOnline && !isSubscriberSuspended(subscriber)
+            // Require valid monitoring timestamp (not stale)
+            if (subscriber.monitoringUpdatedAtMs <= 0L || (nowMillis - subscriber.monitoringUpdatedAtMs) > 12 * 3600 * 1000L) {
+                return false
+            }
+            // Online filter must accept only explicit Online/Connected monitoring statuses.
+            val rawStatus = subscriber.monitoringStatus.lowercase().trim()
+            val isExplicitOnline = rawStatus == "online" ||
+                rawStatus == "connected" ||
+                rawStatus == "up" ||
+                rawStatus.contains("connected") ||
+                rawStatus.contains("online")
+            if (!isExplicitOnline) return false
+
+            return subscriber.activeOnline
         }
 
         fun isSubscriberOfflineForDashboard(
@@ -630,18 +643,24 @@ class PppoeDashboardViewModel(
         ): Boolean {
             if (!hasMonitoringData) return false
             if (!subscriber.hasMonitoringSnapshot) return false
-            if (subscriber.activeOnline) return false
-            if (subscriber.monitoringUpdatedAtMs <= 0L) return false
-
-            // Strict user rule:
-            // 1. Include only users explicitly identified as Offline / Disconnected in the Monitoring source.
-            // 2. Do NOT classify Suspended or Expired users as Offline unless the Monitoring source explicitly reports them as Offline/Disconnected.
-            val rawStatus = subscriber.monitoringStatus.lowercase()
-            if (rawStatus.contains("connect") && !rawStatus.contains("disconnect") && !rawStatus.contains("not connect")) {
+            // Require valid monitoring timestamp (not stale)
+            if (subscriber.monitoringUpdatedAtMs <= 0L || (nowMillis - subscriber.monitoringUpdatedAtMs) > 12 * 3600 * 1000L) {
                 return false
             }
+            if (subscriber.activeOnline) return false
 
-            return true
+            // Offline filter must accept only explicit Offline/Disconnected monitoring statuses.
+            val rawStatus = subscriber.monitoringStatus.lowercase().trim()
+            val isExplicitOffline = rawStatus == "offline" ||
+                rawStatus == "disconnected" ||
+                rawStatus == "down" ||
+                rawStatus == "inactive" ||
+                rawStatus.contains("offline") ||
+                rawStatus.contains("disconnected") ||
+                rawStatus.contains("down") ||
+                rawStatus.contains("inactive")
+
+            return isExplicitOffline
         }
 
         fun filterSubscribers(

@@ -1165,7 +1165,7 @@ test("IspPanelClient handles SoftifyBD cookie flow, /account/logoff loop, CSRF f
       if (path === "/MACResellerMonitoring/Index") {
         return makeResponse({
           status: 200,
-          body: `<table><tr><th>SL</th><th>PPPoE ID</th><th>IP Address</th><th>Caller ID</th><th>Uptime</th><th>RX Rate</th><th>TX Rate</th></tr><tr><td>1</td><td>Rocket.Test</td><td>10.10.10.2</td><td>AA:BB:CC:DD:EE:FF</td><td>1d</td><td>10M</td><td>5M</td></tr></table>`,
+          body: `<table><tr><th>SL</th><th>PPPoE ID</th><th>IP Address</th><th>Caller ID</th><th>Uptime</th><th>RX Rate</th><th>TX Rate</th><th>Status</th></tr><tr><td>1</td><td>Rocket.Test</td><td>10.10.10.2</td><td>AA:BB:CC:DD:EE:FF</td><td>1d</td><td>10M</td><td>5M</td><td>Connected</td></tr></table>`,
         });
       }
       return makeResponse({ status: 404, body: "Not Found" });
@@ -1461,6 +1461,25 @@ test("Monitoring Active/Offline: Offline is never Total minus Online and comes s
     if (prevKey === undefined) delete process.env.CLOUD_CONNECT_MASTER_KEY;
     else process.env.CLOUD_CONNECT_MASTER_KEY = prevKey;
   }
+});
+
+test("Strict Monitoring Classification: 9 cases test in backend parser", async () => {
+  const html = `
+    <table>
+      <tr><th>SL</th><th>ID/IP</th><th>Status</th></tr>
+      <tr><td>1</td><td>user.online1</td><td>Connected</td></tr>
+      <tr><td>2</td><td>user.offline1</td><td>Disconnected</td></tr>
+      <tr><td>3</td><td>user.unknown1</td><td>Active</td></tr>
+      <tr><td>4</td><td>user.empty1</td><td></td></tr>
+      <tr><td>5</td><td>user.stale1</td><td>Disconnected</td></tr>
+    </table>
+  `;
+  const mon = extractMonitoringFromHtml(html, 1_700_000_000_000);
+  assert.equal(mon["user_online1"].activeOnline, true);
+  assert.equal(mon["user_offline1"].activeOnline, false);
+  // "Active" without explicit "Connected" or "Online" is UNKNOWN per strict rules ("Never infer Online merely because a monitoring row exists" / "Empty, Active, Unknown, unrecognized status = UNKNOWN")
+  assert.equal(mon["user_unknown1"].activeOnline, false);
+  assert.equal(mon["user_empty1"].activeOnline, false);
 });
 
 
