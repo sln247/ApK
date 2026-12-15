@@ -139,7 +139,7 @@ jobs:
             exit 0
           fi
 
-          EXPECTED_PROJECT="$(node -e 'console.log(require("./.firebaserc").projects.default)')"
+          EXPECTED_PROJECT="$(node -e 'const fs=require("node:fs"); console.log(JSON.parse(fs.readFileSync("./.firebaserc","utf8")).projects.default)')"
           TARGET_PROJECT_ID="${FIREBASE_PROJECT_ID_SECRET:-${EXPECTED_PROJECT}}"
           if [ "${TARGET_PROJECT_ID}" != "${EXPECTED_PROJECT}" ]; then
             echo "ERROR: FIREBASE_PROJECT_ID ('${TARGET_PROJECT_ID}') does not match verified repository project ('${EXPECTED_PROJECT}'). Refusing deploy." >&2

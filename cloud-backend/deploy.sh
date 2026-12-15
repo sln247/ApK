@@ -23,7 +23,7 @@ if [ ! -f "${REPO_ROOT}/firebase.json" ] || [ ! -f "${REPO_ROOT}/firestore.rules
   exit 1
 fi
 
-EXPECTED_PROJECT="$(node -e "console.log(require('${REPO_ROOT}/.firebaserc').projects.default)")"
+EXPECTED_PROJECT="$(node -e 'const fs=require("node:fs"); const p=JSON.parse(fs.readFileSync(process.argv[1],"utf8")); console.log(p.projects.default)' "${REPO_ROOT}/.firebaserc")"
 if [ "${PROJECT_ID}" != "${EXPECTED_PROJECT}" ]; then
   echo "ERROR: FIREBASE_PROJECT_ID (${PROJECT_ID}) mismatches .firebaserc (${EXPECTED_PROJECT})." >&2
   exit 1
