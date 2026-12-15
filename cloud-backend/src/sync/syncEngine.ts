@@ -9,6 +9,7 @@ import {
 import {
   IspPanelClient,
   PanelCredentials,
+  PanelDiagnosticError,
   PanelMonitoringRow,
   PanelSubscriberRow,
 } from "../panel/ispPanelClient";
@@ -28,6 +29,14 @@ export function shouldAcceptMonitoringUpdate(input: ConflictMergeInput): boolean
 }
 
 export function isPanelAuthError(err: unknown): boolean {
+  if (err instanceof PanelDiagnosticError) {
+    return (
+      err.code === "INVALID_CREDENTIALS" ||
+      err.code === "CSRF_VALIDATION_FAILED" ||
+      err.code === "SESSION_COOKIE_FAILED" ||
+      err.code === "LOGIN_FORM_MISMATCH"
+    );
+  }
   const msg = (err instanceof Error ? err.message : String(err || "")).toLowerCase();
   return (
     msg.includes("rejected credentials") ||

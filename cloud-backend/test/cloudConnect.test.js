@@ -975,3 +975,330 @@ test("Decoupled panel connect preserves ACTIVE connection and vault on transient
     else process.env.CLOUD_CONNECT_MASTER_KEY = prevKey;
   }
 });
+
+const {
+  IspPanelClient,
+  PanelDiagnosticError,
+  SimpleCookieJar,
+  parseLoginForm,
+} = require("../dist/panel/ispPanelClient");
+
+test("SimpleCookieJar splits combined Set-Cookie headers with Expires commas and evicts expired cookies", () => {
+  const jar = new SimpleCookieJar();
+  const fakeRes1 = {
+    headers: {
+      get: (name) =>
+        name.toLowerCase() === "set-cookie"
+          ? "__RequestVerificationToken=csrf123; Path=/; HttpOnly, ASP.NET_SessionId=sess456; Expires=Wed, 15 Dec 2027 12:00:00 GMT, OldSession=gone; Expires=Tue, 15 Dec 2020 12:00:00 GMT, Secondary=ok; Path=/"
+          : null,
+    },
+  };
+  jar.absorbFromResponse(fakeRes1);
+  assert.deepEqual(jar.getCookieNames(), [
+    "__RequestVerificationToken",
+    "ASP.NET_SessionId",
+    "Secondary",
+  ]);
+  assert.equal(jar.hasNonCsrfSessionCookie(), true);
+
+  const fakeRes2 = {
+    headers: {
+      getSetCookie: () => [
+        "Secondary=; Path=/",
+        "ASP.NET_SessionId=deleted; Max-Age=0; Path=/",
+      ],
+    },
+  };
+  jar.absorbFromResponse(fakeRes2);
+  assert.deepEqual(jar.getCookieNames(), ["__RequestVerificationToken"]);
+  assert.equal(jar.hasNonCsrfSessionCookie(), false);
+});
+
+test("parseLoginForm extracts SoftifyBD desktop form fields without duplicating username and falls back to mobile CSRF token", () => {
+  const softifyHtml = `
+    <form action="/Account/LoginChecker" id="frmUserLogin" method="post">
+      <input name="VmAuthTracer.IPAddress" type="hidden" value="" />
+      <input type="text" id="Username" name="Username" />
+      <input type="password" id="Password" name="Password" />
+      <input id="RememberMe" name="RememberMe" type="checkbox" value="true" />
+    </form>
+    <form action="/Account/LoginChecker" id="frmUserLoginMobile" method="post">
+      <input name="__RequestVerificationToken" type="hidden" value="anti-forgery-token-xyz" />
+      <input type="text" id="UsernameMobile" name="Username" />
+      <input type="password" id="PasswordMobile" name="Password" />
+    </form>
+  `;
+  const parsed = parseLoginForm(softifyHtml);
+  assert.ok(parsed);
+  assert.equal(parsed.action, "/Account/LoginChecker");
+  assert.equal(parsed.usernameField, "Username");
+  assert.equal(parsed.passwordField, "Password");
+  assert.equal(parsed.csrfField, "__RequestVerificationToken");
+  assert.equal(parsed.csrfToken, "anti-forgery-token-xyz");
+  assert.equal(parsed.hasRememberMe, true);
+  assert.deepEqual(parsed.hiddenFields, [["VmAuthTracer.IPAddress", ""]]);
+
+  assert.equal(parseLoginForm("<div>No login form here</div>"), null);
+});
+
+test("IspPanelClient handles SoftifyBD cookie flow, /account/logoff loop, CSRF failures, and /Client/Index fallback", async () => {
+  const originalFetch = globalThis.fetch;
+  const makeResponse = ({ status = 200, body = "", headers = {} }) => {
+    const map = new Map(
+      Object.entries(headers).map(([k, v]) => [k.toLowerCase(), v])
+    );
+    const setCookies = Array.isArray(headers["Set-Cookie"])
+      ? headers["Set-Cookie"]
+      : headers["Set-Cookie"]
+      ? [headers["Set-Cookie"]]
+      : [];
+    return {
+      status,
+      headers: {
+        get: (k) => {
+          const val = map.get(k.toLowerCase());
+          return Array.isArray(val) ? val.join(", ") : val ?? null;
+        },
+        getSetCookie: () => setCookies,
+      },
+      text: async () => body,
+    };
+  };
+
+  const loginHtml = `
+    <form action="/Account/LoginChecker" id="frmUserLogin" method="post">
+      <input name="VmAuthTracer.IPAddress" type="hidden" value="" />
+      <input type="text" name="Username" />
+      <input type="password" name="Password" />
+      <input type="checkbox" name="RememberMe" value="true" />
+    </form>
+    <form action="/Account/LoginChecker" id="frmUserLoginMobile" method="post">
+      <input name="__RequestVerificationToken" type="hidden" value="form-csrf-1" />
+      <input type="text" name="Username" />
+      <input type="password" name="Password" />
+    </form>
+    <script>$.post("/Account/UserCredentialsCheck", {});</script>
+  `;
+
+  try {
+    // 1. Full success with /MACResellerClient/Index 404 -> /Client/Index fallback
+    let scenario = "SUCCESS_FALLBACK";
+    globalThis.fetch = async (url, init = {}) => {
+      const path = new URL(url).pathname;
+      if (scenario === "TIMEOUT") {
+        const err = new Error("The operation was aborted");
+        err.name = "AbortError";
+        throw err;
+      }
+      if (path === "/Account/Login") {
+        if (scenario === "FORM_MISMATCH") {
+          return makeResponse({ status: 200, body: "<html><body>Maintenance</body></html>" });
+        }
+        if (scenario === "CSRF_MISSING") {
+          return makeResponse({
+            status: 200,
+            headers: { "Set-Cookie": "__RequestVerificationToken=cookie-csrf; Path=/" },
+            body: `<form action="/Account/LoginChecker" method="post"><input type="text" name="Username"/><input type="password" name="Password"/></form>`,
+          });
+        }
+        return makeResponse({
+          status: 200,
+          headers: {
+            "Set-Cookie": [
+              "__RequestVerificationToken=cookie-csrf; Path=/; HttpOnly",
+              "UserIdUserRoleAndUserName=; Path=/",
+            ],
+          },
+          body: loginHtml,
+        });
+      }
+      if (path === "/Account/UserCredentialsCheck") {
+        if (scenario === "BAD_CREDS") {
+          return makeResponse({
+            status: 200,
+            body: JSON.stringify({ CHKStatus: false, MSG: "Your username or password is invalid" }),
+          });
+        }
+        return makeResponse({ status: 200, body: JSON.stringify({ CHKStatus: true }) });
+      }
+      if (path === "/Account/LoginChecker") {
+        const bodyText = String(init.body || "");
+        assert.ok(bodyText.includes("Username=reseller1"), "Must send exact Username field");
+        assert.equal(bodyText.includes("UserName="), false, "Must not duplicate UserName field");
+        assert.ok(bodyText.includes("__RequestVerificationToken=form-csrf-1"));
+        if (scenario === "BACKEND_502") {
+          return makeResponse({ status: 502, body: "Bad Gateway" });
+        }
+        return makeResponse({
+          status: 302,
+          headers: {
+            Location: "/",
+            "Set-Cookie": ".AspNet.ApplicationCookie=session-token-abc; Path=/; HttpOnly",
+          },
+        });
+      }
+      if (path === "/") {
+        return makeResponse({ status: 200, body: "<html><body>Dashboard</body></html>" });
+      }
+      if (path === "/MACResellerClient/Index") {
+        if (scenario === "LOGOFF_LOOP") {
+          return makeResponse({ status: 302, headers: { Location: "/account/logoff" } });
+        }
+        if (scenario === "DASHBOARD_500") {
+          return makeResponse({ status: 500, body: "Server Exception" });
+        }
+        if (scenario === "SUCCESS_FALLBACK") {
+          return makeResponse({ status: 404, body: "Not Found" });
+        }
+      }
+      if (path === "/account/logoff") {
+        return makeResponse({ status: 302, headers: { Location: "/Account/Login" } });
+      }
+      if (path === "/Client/Index") {
+        assert.ok(String(init.headers?.Cookie || "").includes(".AspNet.ApplicationCookie=session-token-abc"));
+        return makeResponse({
+          status: 200,
+          body: `<table><tr><th>SL</th><th>ID/IP</th><th>Customer Name</th><th>Phone</th><th>Package</th><th>Monthly Bill</th><th>Due</th><th>Status</th></tr><tr><td>1</td><td>Rocket.Test</td><td>Test User</td><td>01700000000</td><td>20M</td><td>600</td><td>0</td><td>Active</td></tr></table>`,
+        });
+      }
+      if (path === "/MACResellerMonitoring/Index") {
+        return makeResponse({
+          status: 200,
+          body: `<table><tr><th>SL</th><th>PPPoE ID</th><th>IP Address</th><th>Caller ID</th><th>Uptime</th><th>RX Rate</th><th>TX Rate</th></tr><tr><td>1</td><td>Rocket.Test</td><td>10.10.10.2</td><td>AA:BB:CC:DD:EE:FF</td><td>1d</td><td>10M</td><td>5M</td></tr></table>`,
+        });
+      }
+      return makeResponse({ status: 404, body: "Not Found" });
+    };
+
+    const client = new IspPanelClient();
+    const creds = {
+      panelUrl: "https://rocketinternet.ispdigital.cloud",
+      username: "reseller1",
+      password: "secret",
+    };
+
+    const ok = await client.verifyAndProbe(creds);
+    assert.equal(ok.authenticated, true);
+    assert.equal(ok.code, "AUTH_SUCCESS");
+    assert.equal(ok.statusLabel, "Authentication Successful");
+    assert.equal(ok.clientCount, 1);
+    assert.equal(ok.onlineCount, 1);
+
+    scenario = "BAD_CREDS";
+    await assert.rejects(() => client.verifyAndProbe(creds), (e) => e instanceof PanelDiagnosticError && e.code === "INVALID_CREDENTIALS");
+
+    scenario = "FORM_MISMATCH";
+    await assert.rejects(() => client.verifyAndProbe(creds), (e) => e instanceof PanelDiagnosticError && e.code === "LOGIN_FORM_MISMATCH");
+
+    scenario = "CSRF_MISSING";
+    await assert.rejects(() => client.verifyAndProbe(creds), (e) => e instanceof PanelDiagnosticError && e.code === "CSRF_VALIDATION_FAILED");
+
+    scenario = "LOGOFF_LOOP";
+    await assert.rejects(() => client.verifyAndProbe(creds), (e) => e instanceof PanelDiagnosticError && e.code === "SESSION_COOKIE_FAILED");
+
+    scenario = "DASHBOARD_500";
+    await assert.rejects(() => client.verifyAndProbe(creds), (e) => e instanceof PanelDiagnosticError && e.code === "DASHBOARD_ACCESS_FAILED");
+
+    scenario = "BACKEND_502";
+    await assert.rejects(() => client.verifyAndProbe(creds), (e) => e instanceof PanelDiagnosticError && e.code === "BACKEND_API_ERROR");
+
+    scenario = "TIMEOUT";
+    await assert.rejects(() => client.verifyAndProbe(creds), (e) => e instanceof PanelDiagnosticError && e.code === "CONNECTION_TIMEOUT");
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("POST /v1/cloud/panels/test returns structured diagnostic payloads for success and all failure categories", async () => {
+  const db = createMemoryFirestore({
+    "admins/admin_uid": { uid: "admin_uid", email: "sidratulmuntahahumaysha@gmail.com" },
+  });
+  const fakeAuth = {
+    async verifyIdToken(token) {
+      if (token === "admin-token") {
+        return { uid: "admin_uid", email: "sidratulmuntahahumaysha@gmail.com", email_verified: true, name: "Admin" };
+      }
+      throw new Error("Invalid token");
+    },
+  };
+
+  let mode = "SUCCESS";
+  const mockPanelClient = {
+    async verifyAndProbe() {
+      switch (mode) {
+        case "SUCCESS":
+          return {
+            authenticated: true,
+            code: "AUTH_SUCCESS",
+            statusLabel: "Authentication Successful",
+            normalizedBaseUrl: "https://rocketinternet.ispdigital.cloud",
+            clientCount: 15,
+            onlineCount: 12,
+            message: "Authentication Successful",
+          };
+        case "INVALID_CREDENTIALS":
+          throw new PanelDiagnosticError("INVALID_CREDENTIALS", "Invalid Credentials", "CREDENTIALS_CHECK", "Invalid password");
+        case "CSRF_VALIDATION_FAILED":
+          throw new PanelDiagnosticError("CSRF_VALIDATION_FAILED", "CSRF Validation Failed", "LOGIN_POST", "Missing token");
+        case "SESSION_COOKIE_FAILED":
+          throw new PanelDiagnosticError("SESSION_COOKIE_FAILED", "Session/Cookie Failed", "DASHBOARD_PROBE", "Cookie rejected");
+        case "DASHBOARD_ACCESS_FAILED":
+          throw new PanelDiagnosticError("DASHBOARD_ACCESS_FAILED", "Dashboard Access Failed", "DASHBOARD_PROBE", "HTTP 500");
+        case "CONNECTION_TIMEOUT":
+          throw new PanelDiagnosticError("CONNECTION_TIMEOUT", "Connection Timeout", "LOGIN_PAGE_FETCH", "Timed out");
+        default:
+          throw new PanelDiagnosticError("LOGIN_FORM_MISMATCH", "Login Form Mismatch", "LOGIN_FORM_PARSE", "Form missing");
+      }
+    },
+  };
+
+  const app = createCloudConnectApp({ db, auth: fakeAuth, panelClient: mockPanelClient });
+  const server = await new Promise((resolve) => {
+    const s = app.listen(0, "127.0.0.1", () => resolve(s));
+  });
+  try {
+    const base = `http://127.0.0.1:${server.address().port}`;
+    const callTest = (nextMode) => {
+      mode = nextMode;
+      return fetch(`${base}/v1/cloud/panels/test`, {
+        method: "POST",
+        headers: { Authorization: "Bearer admin-token", "Content-Type": "application/json" },
+        body: JSON.stringify({
+          panelUrl: "https://rocketinternet.ispdigital.cloud",
+          panelUsername: "admin",
+          panelPassword: "secret",
+        }),
+      });
+    };
+
+    const okRes = await callTest("SUCCESS");
+    assert.equal(okRes.status, 200);
+    const okJson = await okRes.json();
+    assert.equal(okJson.ok, true);
+    assert.equal(okJson.code, "AUTH_SUCCESS");
+    assert.equal(okJson.statusLabel, "Authentication Successful");
+    assert.equal(okJson.clientCount, 15);
+    assert.equal(okJson.onlineCount, 12);
+
+    const cases = [
+      ["INVALID_CREDENTIALS", 401, "Invalid Credentials"],
+      ["CSRF_VALIDATION_FAILED", 401, "CSRF Validation Failed"],
+      ["SESSION_COOKIE_FAILED", 401, "Session/Cookie Failed"],
+      ["DASHBOARD_ACCESS_FAILED", 502, "Dashboard Access Failed"],
+      ["CONNECTION_TIMEOUT", 504, "Connection Timeout"],
+      ["LOGIN_FORM_MISMATCH", 400, "Login Form Mismatch"],
+    ];
+    for (const [m, expectedStatus, expectedLabel] of cases) {
+      const r = await callTest(m);
+      assert.equal(r.status, expectedStatus);
+      const j = await r.json();
+      assert.equal(j.ok, false);
+      assert.equal(j.authenticated, false);
+      assert.equal(j.code, m);
+      assert.equal(j.statusLabel, expectedLabel);
+    }
+  } finally {
+    server.close();
+  }
+});
+

@@ -20,12 +20,14 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Backup
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CloudDone
 import androidx.compose.material.icons.rounded.CloudOff
 import androidx.compose.material.icons.rounded.CloudSync
 import androidx.compose.material.icons.rounded.DeleteForever
 import androidx.compose.material.icons.rounded.Devices
 import androidx.compose.material.icons.rounded.Dns
+import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Restore
@@ -38,9 +40,11 @@ import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -71,6 +75,7 @@ import com.example.cloudconnect.CloudConnectivityDiagnostic
 import com.example.cloudconnect.CloudDeviceInfo
 import com.example.cloudconnect.CloudSyncLogEntry
 import com.example.cloudconnect.IspPanelConfig
+import com.example.cloudconnect.PanelTestUiState
 import com.example.cloudconnect.resolveCloudStatuses
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.PureWhite
@@ -116,7 +121,10 @@ fun CloudConnectTab(
     onClearBackendUrl: () -> Unit = {},
     onRunConnectivityDiagnostic: () -> Unit = {},
     isCloudSyncing: Boolean = false,
-    onRefreshStatus: () -> Unit = {}
+    onRefreshStatus: () -> Unit = {},
+    panelTestState: PanelTestUiState = PanelTestUiState.Idle,
+    onDismissTestResult: () -> Unit = {},
+    panelConnectionError: String? = null
 ) {
     val colorScheme = MaterialTheme.colorScheme
     val activePanel = panels.firstOrNull { account?.activePanelId?.isNotBlank() == true && it.panelId == account.activePanelId }
@@ -615,19 +623,29 @@ fun CloudConnectTab(
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth().testTag("cloud_connect_panel_apikey_input")
                         )
+                        val isTestingPanel = panelTestState is PanelTestUiState.Testing
                         Row(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             OutlinedButton(
                                 onClick = { onTestPanel(panelUrl, panelUser, panelPassword, panelApiKey) },
-                                enabled = !isBusy && isBackendConfigured && panelUrl.isNotBlank() && panelUser.isNotBlank() && panelPassword.isNotBlank(),
+                                enabled = !isBusy && !isTestingPanel && isBackendConfigured && panelUrl.isNotBlank() && panelUser.isNotBlank() && panelPassword.isNotBlank(),
                                 modifier = Modifier
                                     .weight(1f)
                                     .heightIn(min = 48.dp)
                                     .testTag("cloud_connect_test_panel_button")
                             ) {
-                                Text("Test")
+                                if (isTestingPanel) {
+                                    CircularProgressIndicator(
+                                        strokeWidth = 2.dp,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Testing...")
+                                } else {
+                                    Text("Test")
+                                }
                             }
                             Button(
                                 onClick = {
@@ -636,7 +654,7 @@ fun CloudConnectTab(
                                         showPanelForm = false
                                     }
                                 },
-                                enabled = !isBusy && isBackendConfigured && panelUrl.isNotBlank() && panelUser.isNotBlank() && panelPassword.isNotBlank(),
+                                enabled = !isBusy && !isTestingPanel && isBackendConfigured && panelUrl.isNotBlank() && panelUser.isNotBlank() && panelPassword.isNotBlank(),
                                 colors = ButtonDefaults.buttonColors(containerColor = RoyalBlue, contentColor = PureWhite),
                                 modifier = Modifier
                                     .weight(1.4f)
@@ -646,6 +664,171 @@ fun CloudConnectTab(
                                 Icon(Icons.Rounded.Key, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(6.dp))
                                 Text("Verify & Connect")
+                            }
+                        }
+
+                        when (panelTestState) {
+                            is PanelTestUiState.Idle -> Unit
+                            is PanelTestUiState.Testing -> {
+                                Surface(
+                                    color = RoyalBlue.copy(alpha = 0.08f),
+                                    shape = RoundedCornerShape(12.dp),
+                                    border = BorderStroke(1.dp, RoyalBlue.copy(alpha = 0.35f)),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("cloud_connect_test_result_card")
+                                ) {
+                                    Column(
+                                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                                        modifier = Modifier.padding(12.dp)
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            CircularProgressIndicator(
+                                                strokeWidth = 2.5.dp,
+                                                color = RoyalBlue,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                            Text(
+                                                text = "Testing ISP Panel Authentication...",
+                                                style = MaterialTheme.typography.labelLarge,
+                                                fontWeight = FontWeight.Bold,
+                                                color = RoyalBlue,
+                                                modifier = Modifier.testTag("cloud_connect_test_result_status")
+                                            )
+                                        }
+                                        LinearProgressIndicator(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            color = RoyalBlue
+                                        )
+                                        Text(
+                                            text = "Checking login form fields, CSRF verification token, session cookies, and dashboard access on ${panelTestState.panelUrl}...",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.testTag("cloud_connect_test_result_message")
+                                        )
+                                    }
+                                }
+                            }
+                            is PanelTestUiState.Result -> {
+                                val outcome = panelTestState.outcome
+                                val outcomeColor = when {
+                                    outcome.authenticated -> StatusSuccess
+                                    outcome.code == "CONNECTION_TIMEOUT" || outcome.code == "DASHBOARD_ACCESS_FAILED" -> StatusWarning
+                                    else -> StatusError
+                                }
+                                Surface(
+                                    color = outcomeColor.copy(alpha = 0.09f),
+                                    shape = RoundedCornerShape(12.dp),
+                                    border = BorderStroke(1.dp, outcomeColor.copy(alpha = 0.45f)),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("cloud_connect_test_result_card")
+                                ) {
+                                    Column(
+                                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                                        modifier = Modifier.padding(12.dp)
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            modifier = Modifier.fillMaxWidth()
+                                        ) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                modifier = Modifier.weight(1f)
+                                            ) {
+                                                Icon(
+                                                    imageVector = if (outcome.authenticated) Icons.Rounded.CheckCircle else Icons.Rounded.ErrorOutline,
+                                                    contentDescription = outcome.statusLabel,
+                                                    tint = outcomeColor,
+                                                    modifier = Modifier.size(20.dp)
+                                                )
+                                                Text(
+                                                    text = outcome.statusLabel,
+                                                    style = MaterialTheme.typography.labelLarge,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = outcomeColor,
+                                                    modifier = Modifier.testTag("cloud_connect_test_result_status")
+                                                )
+                                            }
+                                            IconButton(
+                                                onClick = onDismissTestResult,
+                                                modifier = Modifier
+                                                    .size(48.dp)
+                                                    .testTag("cloud_connect_test_result_dismiss")
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.Close,
+                                                    contentDescription = "Dismiss test result",
+                                                    tint = colorScheme.onSurfaceVariant
+                                                )
+                                            }
+                                        }
+                                        if (!outcome.authenticated && outcome.failedStep.isNotBlank()) {
+                                            Text(
+                                                text = "Code: ${outcome.code}  •  Step: ${outcome.failedStep}",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontFamily = JetBrainsMonoFontFamily,
+                                                color = outcomeColor
+                                            )
+                                        }
+                                        Text(
+                                            text = outcome.message,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = colorScheme.onSurface,
+                                            modifier = Modifier.testTag("cloud_connect_test_result_message")
+                                        )
+                                        if (outcome.authenticated) {
+                                            Text(
+                                                text = "Clients Found: ${outcome.clientCount}  •  Online: ${outcome.onlineCount}",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontFamily = JetBrainsMonoFontFamily,
+                                                fontWeight = FontWeight.Bold,
+                                                color = StatusSuccess,
+                                                modifier = Modifier.testTag("cloud_connect_test_result_counts")
+                                            )
+                                            Text(
+                                                text = "Test succeeded only — Cloud Connect status remains $connectionStatus until you tap 'Verify & Connect' to save encrypted credentials in Vault.",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        if (!panelConnectionError.isNullOrBlank()) {
+                            Surface(
+                                color = StatusError.copy(alpha = 0.09f),
+                                shape = RoundedCornerShape(12.dp),
+                                border = BorderStroke(1.dp, StatusError.copy(alpha = 0.45f)),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("cloud_connect_connection_error")
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier.padding(12.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.ErrorOutline,
+                                        contentDescription = "Connection Error",
+                                        tint = StatusError,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Text(
+                                        text = panelConnectionError,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = StatusError,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
                             }
                         }
                     }

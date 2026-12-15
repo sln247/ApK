@@ -148,6 +148,8 @@ fun AdminSyncDialog(
     val cloudBackendHealth by viewModel.cloudBackendHealth.collectAsStateWithLifecycle()
     val cloudConnectivityDiagnostic by viewModel.cloudConnectivityDiagnostic.collectAsStateWithLifecycle()
     val isCloudSyncing by viewModel.isCloudSyncing.collectAsStateWithLifecycle()
+    val panelTestState by viewModel.panelTestState.collectAsStateWithLifecycle()
+    val panelConnectionError by viewModel.panelConnectionError.collectAsStateWithLifecycle()
 
     val pendingPaymentsCount = remember(payments) {
         payments.count { PaymentStatus.fromRaw(it.status) == PaymentStatus.SUBMITTED }
@@ -160,13 +162,17 @@ fun AdminSyncDialog(
     }
     val inboxBadgeCount = pendingPaymentsCount + totalUnreadChats + activeSharingCount
     val activeNoticesCount = remember(notices) { notices.count { it.active } }
+    var inDialogFeedback by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(currentUser?.uid) {
         viewModel.refreshAdminStatus(currentUser)
     }
 
     LaunchedEffect(viewModel) {
-        viewModel.feedback.collect { msg -> onShowMessage(msg) }
+        viewModel.feedback.collect { msg ->
+            inDialogFeedback = msg
+            onShowMessage(msg)
+        }
     }
 
     var activeTab by remember(initialTab) { mutableStateOf(initialTab) }
@@ -398,6 +404,43 @@ fun AdminSyncDialog(
                                 }
                             }
 
+                            inDialogFeedback?.takeIf { it.isNotBlank() }?.let { feedbackMsg ->
+                                Surface(
+                                    color = RoyalBlue.copy(alpha = 0.10f),
+                                    border = BorderStroke(1.dp, RoyalBlue.copy(alpha = 0.35f)),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 6.dp)
+                                        .testTag("admin_sync_in_dialog_feedback"),
+                                    shape = RoundedCornerShape(12.dp)
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp)
+                                    ) {
+                                        Text(
+                                            text = feedbackMsg,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = colorScheme.onSurface,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        IconButton(
+                                            onClick = { inDialogFeedback = null },
+                                            modifier = Modifier.size(48.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Close,
+                                                contentDescription = "Dismiss message",
+                                                tint = colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
                             when (activeTab) {
                                 AdminSyncTab.SYNC -> {
                                     AdminSyncMainPanelTab(
@@ -458,7 +501,10 @@ fun AdminSyncDialog(
                                         onClearBackendUrl = viewModel::clearCloudBackendUrl,
                                         onRunConnectivityDiagnostic = viewModel::runCloudConnectivityDiagnostic,
                                         isCloudSyncing = isCloudSyncing,
-                                        onRefreshStatus = { viewModel.refreshCloudStateFromBackend(bootstrapIfNeeded = false) }
+                                        onRefreshStatus = { viewModel.refreshCloudStateFromBackend(bootstrapIfNeeded = false) },
+                                        panelTestState = panelTestState,
+                                        onDismissTestResult = viewModel::clearPanelTestState,
+                                        panelConnectionError = panelConnectionError
                                     )
                                 }
 

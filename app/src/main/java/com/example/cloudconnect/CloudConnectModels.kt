@@ -195,3 +195,23 @@ fun resolveCloudStatuses(
     )
 }
 
+data class PanelTestOutcome(
+    val authenticated: Boolean,
+    val code: String,
+    val statusLabel: String,
+    val message: String,
+    val failedStep: String = "",
+    val clientCount: Int = 0,
+    val onlineCount: Int = 0,
+    val testedAtMs: Long = System.currentTimeMillis()
+)
+
+sealed interface PanelTestUiState {
+    data object Idle : PanelTestUiState
+    data class Testing(
+        val panelUrl: String,
+        val startedAtMs: Long = System.currentTimeMillis()
+    ) : PanelTestUiState
+    data class Result(val outcome: PanelTestOutcome) : PanelTestUiState
+}
+

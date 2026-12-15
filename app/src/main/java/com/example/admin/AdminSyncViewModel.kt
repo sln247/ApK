@@ -15,6 +15,8 @@ import com.example.cloudconnect.CloudDeviceInfo
 import com.example.cloudconnect.CloudSyncLogEntry
 import com.example.cloudconnect.IspPanelConfig
 import com.example.cloudconnect.PanelConnectOutcome
+import com.example.cloudconnect.PanelTestOutcome
+import com.example.cloudconnect.PanelTestUiState
 import com.example.customer.AdminSyncRepository
 import com.example.customer.ComplaintStatus
 import com.example.customer.ConnectionStatus
@@ -252,6 +254,12 @@ class AdminSyncViewModel(
 
     private val _cloudConnectivityDiagnostic = MutableStateFlow<CloudConnectivityDiagnostic?>(null)
     val cloudConnectivityDiagnostic: StateFlow<CloudConnectivityDiagnostic?> = _cloudConnectivityDiagnostic.asStateFlow()
+
+    private val _panelTestState = MutableStateFlow<PanelTestUiState>(PanelTestUiState.Idle)
+    val panelTestState: StateFlow<PanelTestUiState> = _panelTestState.asStateFlow()
+
+    private val _panelConnectionError = MutableStateFlow<String?>(null)
+    val panelConnectionError: StateFlow<String?> = _panelConnectionError.asStateFlow()
 
     val isCloudBackendConfigured: Boolean
         get() = cloudConnectRepository?.isBackendConfigured() == true
@@ -524,6 +532,14 @@ class AdminSyncViewModel(
         }
     }
 
+    fun clearPanelTestState() {
+        _panelTestState.value = PanelTestUiState.Idle
+    }
+
+    fun clearPanelConnectionError() {
+        _panelConnectionError.value = null
+    }
+
     fun testCloudPanelConnection(
         panelUrl: String,
         username: String,
@@ -533,11 +549,24 @@ class AdminSyncViewModel(
         val ccRepo = cloudConnectRepository ?: return
         viewModelScope.launch {
             _isBusy.value = true
+            _panelTestState.value = PanelTestUiState.Testing(panelUrl.trim())
             try {
-                ccRepo.testPanelConnection(panelUrl, username, password, apiKey).fold(
-                    onSuccess = { msg -> _feedback.tryEmit(msg) },
-                    onFailure = { err -> _feedback.tryEmit(err.message ?: "Panel connection test failed.") }
+                val outcome: PanelTestOutcome = ccRepo.testPanelConnection(panelUrl, username, password, apiKey)
+                _panelTestState.value = PanelTestUiState.Result(outcome)
+                _feedback.tryEmit("${outcome.statusLabel}: ${outcome.message}")
+            } catch (e: CancellationException) {
+                _panelTestState.value = PanelTestUiState.Idle
+                throw e
+            } catch (e: Exception) {
+                val fallback = PanelTestOutcome(
+                    authenticated = false,
+                    code = "BACKEND_API_ERROR",
+                    statusLabel = "Backend/API Error",
+                    failedStep = "CLIENT_REQUEST",
+                    message = e.message ?: "Panel connection test failed."
                 )
+                _panelTestState.value = PanelTestUiState.Result(fallback)
+                _feedback.tryEmit("${fallback.statusLabel}: ${fallback.message}")
             } finally {
                 _isBusy.value = false
             }
@@ -555,11 +584,19 @@ class AdminSyncViewModel(
         val ccRepo = cloudConnectRepository ?: return
         viewModelScope.launch {
             _isBusy.value = true
+            _panelConnectionError.value = null
             try {
                 ccRepo.connectOrReplacePanel(panelName, panelUrl, username, password, apiKey).fold(
                     onSuccess = { outcome: PanelConnectOutcome ->
                         // Always refresh backend status so Cloud Connect UI updates immediately even if Firestore cache lags.
                         refreshCloudStateFromBackendInternal(ccRepo, bootstrapIfNeeded = false)
+                        if (outcome.connectionStatus == "AUTH_REQUIRED") {
+                            _panelConnectionError.value = outcome.initialSyncError.ifBlank {
+                                "Panel saved in vault, but ISP Panel authentication is required."
+                            }
+                        } else {
+                            _panelConnectionError.value = null
+                        }
                         val message = when {
                             outcome.connectionStatus == "AUTH_REQUIRED" ->
                                 "Panel connected in vault, but panel authentication is required: ${outcome.initialSyncError}"
@@ -572,8 +609,10 @@ class AdminSyncViewModel(
                         onSuccess()
                     },
                     onFailure = { err ->
+                        val msg = err.message ?: "Failed to verify & connect ISP Panel."
+                        _panelConnectionError.value = msg
                         refreshCloudStateFromBackendInternal(ccRepo, bootstrapIfNeeded = false)
-                        _feedback.tryEmit(err.message ?: "Failed to verify & connect ISP Panel.")
+                        _feedback.tryEmit(msg)
                     }
                 )
             } finally {

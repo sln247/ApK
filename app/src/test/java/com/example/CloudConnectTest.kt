@@ -24,6 +24,8 @@ import com.example.cloudconnect.CloudConnectRepository
 import com.example.cloudconnect.CloudDeviceInfo
 import com.example.cloudconnect.CloudSyncLogEntry
 import com.example.cloudconnect.IspPanelConfig
+import com.example.cloudconnect.PanelTestOutcome
+import com.example.cloudconnect.PanelTestUiState
 import com.example.cloudconnect.resolveCloudStatuses
 import com.example.ui.theme.RocketIspTheme
 import org.json.JSONObject
@@ -471,5 +473,125 @@ class CloudConnectTest {
         listNode.performScrollToNode(hasTestTag("cloud_connect_panel_url_input"))
         composeRule.onNodeWithTag("cloud_connect_panel_url_input").assertIsDisplayed()
     }
+
+    @Test
+    fun parsePanelTestResponse_mapsAllDiagnosticCategories() {
+        val ok = CloudConnectRepository.parsePanelTestResponse(
+            200,
+            """{"ok":true,"authenticated":true,"code":"AUTH_SUCCESS","statusLabel":"Authentication Successful","clientCount":45,"onlineCount":32,"message":"Verified"}"""
+        )
+        assertTrue(ok.authenticated)
+        assertEquals("AUTH_SUCCESS", ok.code)
+        assertEquals("Authentication Successful", ok.statusLabel)
+        assertEquals(45, ok.clientCount)
+        assertEquals(32, ok.onlineCount)
+
+        val cases = listOf(
+            Triple(401, "INVALID_CREDENTIALS", "Invalid Credentials"),
+            Triple(400, "LOGIN_FORM_MISMATCH", "Login Form Mismatch"),
+            Triple(401, "CSRF_VALIDATION_FAILED", "CSRF Validation Failed"),
+            Triple(401, "SESSION_COOKIE_FAILED", "Session/Cookie Failed"),
+            Triple(502, "DASHBOARD_ACCESS_FAILED", "Dashboard Access Failed"),
+            Triple(504, "CONNECTION_TIMEOUT", "Connection Timeout"),
+            Triple(500, "BACKEND_API_ERROR", "Backend/API Error")
+        )
+        for ((status, code, label) in cases) {
+            val outcome = CloudConnectRepository.parsePanelTestResponse(
+                status,
+                """{"ok":false,"authenticated":false,"code":"$code","failedStep":"STEP","error":"Failure $code"}"""
+            )
+            assertFalse(outcome.authenticated)
+            assertEquals(code, outcome.code)
+            assertEquals(label, outcome.statusLabel)
+            assertEquals("STEP", outcome.failedStep)
+            assertEquals("Failure $code", outcome.message)
+        }
+    }
+
+    @Test
+    fun cloudConnectTab_rendersLoadingAndPersistentTestResultsWhileKeepingStatusDisconnectedUntilConnect() {
+        var testState by mutableStateOf<PanelTestUiState>(PanelTestUiState.Idle)
+        var dismissed = false
+
+        composeRule.setContent {
+            RocketIspTheme {
+                CloudConnectTab(
+                    account = null,
+                    panels = emptyList(),
+                    devices = emptyList(),
+                    backups = emptyList(),
+                    syncLogs = emptyList(),
+                    currentDeviceId = "dev_1",
+                    isBackendConfigured = true,
+                    isBusy = testState is PanelTestUiState.Testing,
+                    onTestPanel = { _, _, _, _ -> },
+                    onConnectOrReplacePanel = { _, _, _, _, _, _ -> },
+                    onSwitchPanel = {},
+                    onDisconnectPanel = {},
+                    onTriggerServerSync = {},
+                    onCreateBackup = {},
+                    onRestoreBackup = { _, _ -> },
+                    onRevokeDevice = {},
+                    onDeleteCloudData = {},
+                    backendBaseUrl = "https://rocket-isp-cloud-backend.onrender.com",
+                    panelTestState = testState,
+                    onDismissTestResult = {
+                        dismissed = true
+                        testState = PanelTestUiState.Idle
+                    },
+                    panelConnectionError = "Vault write rejected"
+                )
+            }
+        }
+
+        val listNode = composeRule.onNodeWithTag("cloud_connect_tab_list")
+        listNode.performScrollToNode(hasTestTag("cloud_connect_connection_error"))
+        composeRule.onNodeWithTag("cloud_connect_connection_error").performScrollTo().assertIsDisplayed()
+
+        // 1. Testing loading state
+        testState = PanelTestUiState.Testing("https://rocketinternet.ispdigital.cloud")
+        composeRule.waitForIdle()
+        listNode.performScrollToNode(hasTestTag("cloud_connect_test_result_card"))
+        composeRule.onNodeWithTag("cloud_connect_test_panel_button").performScrollTo().assertTextContains("Testing...")
+        composeRule.onNodeWithTag("cloud_connect_test_result_status").performScrollTo().assertTextContains("Testing ISP Panel Authentication...")
+
+        // 2. Authentication Successful result persists AND top Cloud Connect status stays DISCONNECTED
+        testState = PanelTestUiState.Result(
+            PanelTestOutcome(
+                authenticated = true,
+                code = "AUTH_SUCCESS",
+                statusLabel = "Authentication Successful",
+                message = "Authentication Successful for https://rocketinternet.ispdigital.cloud",
+                clientCount = 42,
+                onlineCount = 30
+            )
+        )
+        composeRule.waitForIdle()
+        listNode.performScrollToNode(hasTestTag("cloud_connect_test_result_card"))
+        composeRule.onNodeWithTag("cloud_connect_test_result_status").performScrollTo().assertTextContains("Authentication Successful")
+        composeRule.onNodeWithTag("cloud_connect_test_result_counts").performScrollTo().assertTextContains("Clients Found: 42  •  Online: 30")
+        listNode.performScrollToNode(hasTestTag("cloud_connect_status_card"))
+        composeRule.onNodeWithTag("cloud_connect_connection_status").performScrollTo().assertTextContains("DISCONNECTED")
+
+        // 3. Failure diagnostic result persists until dismissed
+        testState = PanelTestUiState.Result(
+            PanelTestOutcome(
+                authenticated = false,
+                code = "SESSION_COOKIE_FAILED",
+                statusLabel = "Session/Cookie Failed",
+                failedStep = "DASHBOARD_PROBE",
+                message = "ISP Panel session cookie was rejected when opening /MACResellerClient/Index."
+            )
+        )
+        composeRule.waitForIdle()
+        listNode.performScrollToNode(hasTestTag("cloud_connect_test_result_card"))
+        composeRule.onNodeWithTag("cloud_connect_test_result_status").performScrollTo().assertTextContains("Session/Cookie Failed")
+        composeRule.onNodeWithTag("cloud_connect_test_result_message").performScrollTo().assertTextContains("/MACResellerClient/Index", substring = true)
+
+        composeRule.onNodeWithTag("cloud_connect_test_result_dismiss").performScrollTo().performClick()
+        assertTrue(dismissed)
+        composeRule.onNodeWithTag("cloud_connect_test_result_card").assertDoesNotExist()
+    }
 }
+
 

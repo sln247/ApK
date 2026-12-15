@@ -22,6 +22,7 @@ import java.net.HttpURLConnection
 import java.net.Inet4Address
 import java.net.Inet6Address
 import java.net.InetAddress
+import java.net.SocketTimeoutException
 import java.net.URI
 import java.net.URL
 import java.security.MessageDigest
@@ -475,16 +476,91 @@ class CloudConnectRepository(
         username: String,
         password: String,
         apiKey: String = ""
-    ): Result<String> = postBackend(
-        path = "/v1/cloud/panels/test",
-        payload = JSONObject().apply {
-            put("panelUrl", panelUrl.trim())
-            put("panelUsername", username.trim())
-            put("panelPassword", password)
-            if (apiKey.isNotBlank()) put("apiKey", apiKey.trim())
+    ): PanelTestOutcome = withContext(Dispatchers.IO) {
+        if (!isBackendConfigured()) {
+            return@withContext PanelTestOutcome(
+                authenticated = false,
+                code = "BACKEND_API_ERROR",
+                statusLabel = "Backend/API Error",
+                failedStep = "BACKEND_CONFIG",
+                message = "Cloud Connect Backend URL is not configured yet. Verify CLOUD_CONNECT_BASE_URL first."
+            )
         }
-    ).map { json ->
-        json.optString("message").ifBlank { "Panel authentication verified." }
+        val user = activeAuth()?.currentUser ?: return@withContext PanelTestOutcome(
+            authenticated = false,
+            code = "BACKEND_API_ERROR",
+            statusLabel = "Backend/API Error",
+            failedStep = "FIREBASE_AUTH",
+            message = "Admin Google Sign-In required before testing ISP Panel."
+        )
+        var conn: HttpURLConnection? = null
+        try {
+            val idToken = user.getIdToken(false).await()?.token.orEmpty()
+            if (idToken.isBlank()) {
+                return@withContext PanelTestOutcome(
+                    authenticated = false,
+                    code = "BACKEND_API_ERROR",
+                    statusLabel = "Backend/API Error",
+                    failedStep = "FIREBASE_AUTH",
+                    message = "Unable to verify Firebase ID token."
+                )
+            }
+            val url = URL("$backendBaseUrl/v1/cloud/panels/test")
+            if (!url.protocol.equals("https", ignoreCase = true)) {
+                return@withContext PanelTestOutcome(
+                    authenticated = false,
+                    code = "BACKEND_API_ERROR",
+                    statusLabel = "Backend/API Error",
+                    failedStep = "BACKEND_CONFIG",
+                    message = "Cloud Connect backend must use HTTPS."
+                )
+            }
+            val payload = JSONObject().apply {
+                put("panelUrl", panelUrl.trim())
+                put("panelUsername", username.trim())
+                put("panelPassword", password)
+                if (apiKey.isNotBlank()) put("apiKey", apiKey.trim())
+            }
+            conn = (url.openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                connectTimeout = 25_000
+                readTimeout = 45_000
+                doOutput = true
+                instanceFollowRedirects = false
+                setRequestProperty("Authorization", "Bearer $idToken")
+                setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                setRequestProperty("Accept", "application/json")
+            }
+            OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { writer ->
+                writer.write(payload.toString())
+            }
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            val rawBody = stream?.let {
+                BufferedReader(InputStreamReader(it, Charsets.UTF_8)).use { br -> br.readText() }
+            }.orEmpty()
+            parsePanelTestResponse(code, rawBody)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: SocketTimeoutException) {
+            PanelTestOutcome(
+                authenticated = false,
+                code = "CONNECTION_TIMEOUT",
+                statusLabel = "Connection Timeout",
+                failedStep = "NETWORK_TIMEOUT",
+                message = e.message ?: "Request to Cloud Backend or ISP Panel timed out."
+            )
+        } catch (e: Exception) {
+            PanelTestOutcome(
+                authenticated = false,
+                code = "BACKEND_API_ERROR",
+                statusLabel = "Backend/API Error",
+                failedStep = "NETWORK_CALL",
+                message = e.message ?: "Failed to contact Cloud Backend API."
+            )
+        } finally {
+            conn?.disconnect()
+        }
     }
 
     suspend fun connectOrReplacePanel(
@@ -647,8 +723,8 @@ class CloudConnectRepository(
                 val url = URL("$base$path")
                 conn = (url.openConnection() as HttpURLConnection).apply {
                     requestMethod = "GET"
-                    connectTimeout = 15_000
-                    readTimeout = 20_000
+                    connectTimeout = 25_000
+                    readTimeout = 40_000
                     instanceFollowRedirects = false
                     setRequestProperty("Authorization", "Bearer $idToken")
                     setRequestProperty("Accept", "application/json")
@@ -699,8 +775,8 @@ class CloudConnectRepository(
                 }
                 conn = (url.openConnection() as HttpURLConnection).apply {
                     requestMethod = "POST"
-                    connectTimeout = 20_000
-                    readTimeout = 30_000
+                    connectTimeout = 25_000
+                    readTimeout = 45_000
                     doOutput = true
                     setRequestProperty("Authorization", "Bearer $idToken")
                     setRequestProperty("Content-Type", "application/json; charset=utf-8")
@@ -912,6 +988,47 @@ class CloudConnectRepository(
             offlineCount = obj.optInt("offlineCount", 0),
             archivedAtMs = obj.optLong("archivedAtMs", 0L)
         )
+
+        fun parsePanelTestResponse(httpStatus: Int, rawBody: String): PanelTestOutcome {
+            val json = runCatching { JSONObject(rawBody) }.getOrElse { JSONObject() }
+            val ok = httpStatus in 200..299 && json.optBoolean("ok", true)
+            val rawCode = json.optString("code", "").trim()
+            val code = when {
+                rawCode.isNotBlank() -> rawCode
+                ok -> "AUTH_SUCCESS"
+                httpStatus == 504 || httpStatus == 408 -> "CONNECTION_TIMEOUT"
+                httpStatus == 502 -> "DASHBOARD_ACCESS_FAILED"
+                else -> "BACKEND_API_ERROR"
+            }
+            val statusLabel = json.optString("statusLabel", "").trim().ifBlank {
+                when (code) {
+                    "AUTH_SUCCESS" -> "Authentication Successful"
+                    "INVALID_CREDENTIALS" -> "Invalid Credentials"
+                    "LOGIN_FORM_MISMATCH" -> "Login Form Mismatch"
+                    "CSRF_VALIDATION_FAILED" -> "CSRF Validation Failed"
+                    "SESSION_COOKIE_FAILED" -> "Session/Cookie Failed"
+                    "DASHBOARD_ACCESS_FAILED" -> "Dashboard Access Failed"
+                    "CONNECTION_TIMEOUT" -> "Connection Timeout"
+                    else -> "Backend/API Error"
+                }
+            }
+            val message = if (ok) {
+                json.optString("message").ifBlank { "Panel authentication verified." }
+            } else {
+                json.optString("error")
+                    .ifBlank { json.optString("message") }
+                    .ifBlank { "Cloud Connect test failed (HTTP $httpStatus)." }
+            }
+            return PanelTestOutcome(
+                authenticated = ok && json.optBoolean("authenticated", true),
+                code = code,
+                statusLabel = statusLabel,
+                message = message,
+                failedStep = json.optString("failedStep", ""),
+                clientCount = json.optInt("clientCount", 0),
+                onlineCount = json.optInt("onlineCount", 0)
+            )
+        }
     }
 }
 

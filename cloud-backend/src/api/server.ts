@@ -5,7 +5,7 @@ import { FieldValue, Firestore } from "firebase-admin/firestore";
 import { Messaging } from "firebase-admin/messaging";
 import { CloudSyncEngine, isPanelAuthError } from "../sync/syncEngine";
 import { assertSafePanelUrl, isMasterKeyConfigured } from "../crypto/vault";
-import { IspPanelClient } from "../panel/ispPanelClient";
+import { IspPanelClient, PanelDiagnosticError } from "../panel/ispPanelClient";
 import { isSupportedAppId, UpdateManager } from "../updates/updateManager";
 
 export interface AuthenticatedUser {
@@ -284,9 +284,13 @@ export function createCloudConnectApp(deps: {
       });
       res.json({ ok: true, ...result });
     } catch (err) {
+      const diagErr = err instanceof PanelDiagnosticError ? err : null;
       res.status(400).json({
         ok: false,
         authRequired: isPanelAuthError(err),
+        code: diagErr?.code || (isPanelAuthError(err) ? "INVALID_CREDENTIALS" : "BACKEND_API_ERROR"),
+        statusLabel: diagErr?.statusLabel || (isPanelAuthError(err) ? "Invalid Credentials" : "Backend/API Error"),
+        failedStep: diagErr?.failedStep || "PANEL_CONNECT",
         error: err instanceof Error ? err.message : "Panel authentication failed.",
       });
     }
@@ -295,23 +299,90 @@ export function createCloudConnectApp(deps: {
   app.post("/v1/cloud/panels/test", requireAuth, async (req: AuthenticatedRequest, res: Response) => {
     const user = req.authUser!;
     if (!(await isVerifiedAdmin(user))) {
-      res.status(403).json({ error: "Admin authorization required." });
+      res.status(403).json({
+        ok: false,
+        code: "BACKEND_API_ERROR",
+        statusLabel: "Backend/API Error",
+        failedStep: "ADMIN_AUTH",
+        error: "Admin authorization required.",
+      });
       return;
     }
     const { panelUrl, panelUsername, panelPassword, apiKey } = req.body || {};
-    try {
-      assertSafePanelUrl(String(panelUrl || ""));
-      const probe = await panelClient.verifyAndProbe({
-        panelUrl: String(panelUrl),
-        username: String(panelUsername || ""),
-        password: String(panelPassword || ""),
-        apiKey: typeof apiKey === "string" ? apiKey : undefined,
-      });
-      res.json({ ok: true, ...probe });
-    } catch (err) {
+    if (
+      typeof panelUrl !== "string" ||
+      typeof panelUsername !== "string" ||
+      typeof panelPassword !== "string" ||
+      panelUrl.trim().length < 1 ||
+      panelUsername.trim().length < 1 ||
+      panelPassword.length < 1
+    ) {
       res.status(400).json({
         ok: false,
-        error: err instanceof Error ? err.message : "Connection test failed.",
+        code: "LOGIN_FORM_MISMATCH",
+        statusLabel: "Login Form Mismatch",
+        failedStep: "INPUT_VALIDATION",
+        error: "panelUrl, panelUsername, and panelPassword are required.",
+      });
+      return;
+    }
+    try {
+      assertSafePanelUrl(panelUrl);
+      const probe = await panelClient.verifyAndProbe({
+        panelUrl,
+        username: panelUsername,
+        password: panelPassword,
+        apiKey: typeof apiKey === "string" ? apiKey : undefined,
+      });
+      res.json({
+        ok: true,
+        ...probe,
+        code: probe.code || "AUTH_SUCCESS",
+        statusLabel: probe.statusLabel || "Authentication Successful",
+      });
+    } catch (err) {
+      if (err instanceof PanelDiagnosticError) {
+        const httpStatus =
+          err.code === "CONNECTION_TIMEOUT"
+            ? 504
+            : err.code === "DASHBOARD_ACCESS_FAILED" || err.code === "BACKEND_API_ERROR"
+            ? 502
+            : err.code === "INVALID_CREDENTIALS" ||
+              err.code === "CSRF_VALIDATION_FAILED" ||
+              err.code === "SESSION_COOKIE_FAILED"
+            ? 401
+            : 400;
+        res.status(httpStatus).json({
+          ok: false,
+          authenticated: false,
+          code: err.code,
+          statusLabel: err.statusLabel,
+          failedStep: err.failedStep,
+          error: err.message,
+          diagnostics: err.diagnostics || null,
+        });
+        return;
+      }
+      const msg = err instanceof Error ? err.message : "Connection test failed.";
+      const lower = msg.toLowerCase();
+      const fallbackCode = lower.includes("timeout")
+        ? "CONNECTION_TIMEOUT"
+        : isPanelAuthError(err)
+        ? "INVALID_CREDENTIALS"
+        : "BACKEND_API_ERROR";
+      const fallbackLabel =
+        fallbackCode === "CONNECTION_TIMEOUT"
+          ? "Connection Timeout"
+          : fallbackCode === "INVALID_CREDENTIALS"
+          ? "Invalid Credentials"
+          : "Backend/API Error";
+      res.status(400).json({
+        ok: false,
+        authenticated: false,
+        code: fallbackCode,
+        statusLabel: fallbackLabel,
+        failedStep: "PANEL_TEST",
+        error: msg,
       });
     }
   });
