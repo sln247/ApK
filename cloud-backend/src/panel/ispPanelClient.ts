@@ -29,6 +29,7 @@ export interface PanelMonitoringRow {
   subscriberKey: string;
   subscriberId: string;
   activeOnline: boolean;
+  monitoringStatus?: string;
   liveIp: string;
   uptime: string;
   callerIdMac: string;
@@ -41,12 +42,39 @@ export interface PanelMonitoringRow {
   observedAtMs: number;
 }
 
+export type PanelAuthFailureCode =
+  | "AUTH_SUCCESS"
+  | "INVALID_CREDENTIALS"
+  | "LOGIN_FORM_MISMATCH"
+  | "CSRF_VALIDATION_FAILED"
+  | "SESSION_COOKIE_FAILED"
+  | "DASHBOARD_ACCESS_FAILED"
+  | "CONNECTION_TIMEOUT"
+  | "BACKEND_API_ERROR";
+
+export interface PanelVerificationDiagnostics {
+  loginPagePath: string;
+  loginPageStatus: number;
+  formAction: string;
+  csrfTokenPresent: boolean;
+  credentialsPreCheck: "SKIPPED" | "PASSED" | "FAILED";
+  loginPostStatus: number;
+  postLandingPath: string;
+  cookieNamesReceived: string[];
+  dashboardProbePath: string;
+  dashboardProbeStatus: number;
+}
+
 export interface PanelVerificationResult {
   authenticated: boolean;
+  code: "AUTH_SUCCESS";
+  statusLabel: "Authentication Successful";
   normalizedBaseUrl: string;
   clientCount: number;
   onlineCount: number;
+  offlineCount: number;
   message: string;
+  diagnostics?: PanelVerificationDiagnostics;
 }
 
 export interface PanelSyncSnapshot {
@@ -56,8 +84,47 @@ export interface PanelSyncSnapshot {
   monitoringByKey: Record<string, PanelMonitoringRow>;
 }
 
+export type MonitoringClassification = "ONLINE" | "OFFLINE" | "UNKNOWN";
+
+export function normalizeMonitoringStatus(
+  rawStatus: string | undefined | null
+): string {
+  return String(rawStatus ?? "")
+    .trim()
+    .toLowerCase()
+    .replace(/\s+/g, " ");
+}
+
+export function classifyMonitoringStatus(
+  rawStatus: string | undefined | null
+): MonitoringClassification {
+  const normalized = normalizeMonitoringStatus(rawStatus);
+  if (normalized === "online" || normalized === "connected") {
+    return "ONLINE";
+  }
+  if (normalized === "offline" || normalized === "disconnected") {
+    return "OFFLINE";
+  }
+  return "UNKNOWN";
+}
+
+export class PanelDiagnosticError extends Error {
+  constructor(
+    public readonly code: Exclude<PanelAuthFailureCode, "AUTH_SUCCESS">,
+    public readonly statusLabel: string,
+    public readonly failedStep: string,
+    message: string,
+    public readonly diagnostics?: Partial<PanelVerificationDiagnostics>
+  ) {
+    super(message);
+    this.name = "PanelDiagnosticError";
+  }
+}
+
 const REQUEST_TIMEOUT_MS = 20_000;
 const MAX_REDIRECTS = 6;
+const BROWSER_USER_AGENT =
+  "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36";
 
 export function normalizeSubscriberKey(raw: string): string {
   return raw
@@ -81,60 +148,242 @@ function stripTags(html: string): string {
     .trim();
 }
 
-function isLoginPageLocation(urlStr: string): boolean {
+function safePath(urlStr: string): string {
+  try {
+    const u = new URL(urlStr);
+    return `${u.pathname}${u.search ? "?..." : ""}`;
+  } catch {
+    return "/";
+  }
+}
+
+export function isLoginOrLogoffLocation(urlStr: string): boolean {
   const lower = urlStr.toLowerCase();
   return (
     lower.includes("/account/login") ||
     lower.includes("/account/logon") ||
+    lower.includes("/account/logoff") ||
     lower.includes("/auth/login") ||
+    lower.includes("/auth/signin") ||
     lower.includes("returnurl=")
   );
 }
 
-function looksLikeLoginHtml(html: string): boolean {
+export function looksLikeLoginHtml(html: string): boolean {
   const lower = html.toLowerCase();
+  const hasPasswordInput =
+    /type\s*=\s*["']password["']/i.test(html) ||
+    lower.includes('name="password"') ||
+    lower.includes("name='password'");
+  if (!hasPasswordInput) return false;
   return (
-    (lower.includes('name="username"') || lower.includes('id="username"')) &&
-    lower.includes('type="password"') &&
-    lower.includes("/account/login")
+    lower.includes('name="username"') ||
+    lower.includes('id="username"') ||
+    lower.includes('name="usrname"') ||
+    lower.includes("frmuserlogin") ||
+    lower.includes("/account/loginchecker") ||
+    lower.includes("/account/login") ||
+    lower.includes("login to your account")
   );
 }
 
 function extractRequestVerificationToken(html: string): string {
-  const match =
-    html.match(/name=["']__RequestVerificationToken["'][^>]*value=["']([^"']+)["']/i) ||
-    html.match(/value=["']([^"']+)["'][^>]*name=["']__RequestVerificationToken["']/i);
-  return match?.[1] || "";
+  const inputs = html.match(/<input\b[^>]*>/gi) || [];
+  for (const tag of inputs) {
+    const nameMatch = tag.match(/\bname\s*=\s*["']([^"']+)["']/i);
+    if (nameMatch?.[1]?.toLowerCase() === "__requestverificationtoken") {
+      const valMatch = tag.match(/\bvalue\s*=\s*["']([^"']*)["']/i);
+      if (valMatch?.[1]) return valMatch[1];
+    }
+  }
+  return "";
 }
 
-function extractFormAction(html: string): string | null {
-  const match = html.match(/<form[^>]*action=["']([^"']+)["']/i);
-  return match?.[1] || null;
+function extractLoginErrorBanner(html: string): string {
+  const patterns = [
+    /<p[^>]*id=["']spnLoginErrorTxt["'][^>]*>([\s\S]*?)<\/p>/i,
+    /<[^>]*id=["']spnCustomLoginMSG["'][^>]*>([\s\S]*?)<\/[^>]+>/i,
+    /<[^>]*id=["']spnLoginErrorTxtMobile["'][^>]*>([\s\S]*?)<\/[^>]+>/i,
+    /<div[^>]*class=["'][^"']*validation-summary-errors[^"']*["'][^>]*>([\s\S]*?)<\/div>/i,
+    /<[^>]*class=["'][^"']*field-validation-error[^"']*["'][^>]*>([\s\S]*?)<\/[^>]+>/i,
+  ];
+  for (const re of patterns) {
+    const m = html.match(re);
+    if (m?.[1]) {
+      const clean = stripTags(m[1]);
+      if (clean && !/^please provide your/i.test(clean)) {
+        return clean.slice(0, 240);
+      }
+    }
+  }
+  return "";
 }
 
-class SimpleCookieJar {
+interface ParsedLoginForm {
+  action: string;
+  usernameField: string;
+  passwordField: string;
+  csrfField: string;
+  csrfToken: string;
+  hiddenFields: Array<[string, string]>;
+  hasRememberMe: boolean;
+}
+
+export function parseLoginForm(html: string): ParsedLoginForm | null {
+  const forms = html.match(/<form\b[\s\S]*?<\/form>/gi) || [];
+  const candidateForms = forms.length > 0 ? forms : [html];
+
+  // Prefer the form with explicit login action / frmUserLogin, then mobile form if needed
+  let bestForm: string | null = null;
+  let bestScore = -1;
+
+  for (const formHtml of candidateForms) {
+    const hasPassword = /<input\b[^>]*type\s*=\s*["']password["']/i.test(formHtml);
+    if (!hasPassword) continue;
+    let score = 1;
+    const lower = formHtml.toLowerCase();
+    if (lower.includes("loginchecker") || lower.includes("/account/login")) score += 4;
+    if (lower.includes('id="frmuserlogin"')) score += 3;
+    if (lower.includes('name="username"')) score += 2;
+    if (lower.includes("__requestverificationtoken")) score += 1;
+    if (score > bestScore) {
+      bestScore = score;
+      bestForm = formHtml;
+    }
+  }
+
+  if (!bestForm) {
+    return null;
+  }
+
+  const actionMatch = bestForm.match(/<form\b[^>]*\baction\s*=\s*["']([^"']+)["']/i);
+  const action = actionMatch?.[1] || "";
+
+  let usernameField = "";
+  let passwordField = "";
+  let csrfField = "";
+  let csrfToken = "";
+  let hasRememberMe = false;
+  const hiddenFields: Array<[string, string]> = [];
+  const seenHidden = new Set<string>();
+
+  const inputs = bestForm.match(/<input\b[^>]*>/gi) || [];
+  for (const tag of inputs) {
+    const nameMatch = tag.match(/\bname\s*=\s*["']([^"']+)["']/i);
+    if (!nameMatch) continue;
+    const fieldName = nameMatch[1].trim();
+    const typeMatch = tag.match(/\btype\s*=\s*["']([^"']+)["']/i);
+    const fieldType = (typeMatch?.[1] || "text").toLowerCase();
+    const valMatch = tag.match(/\bvalue\s*=\s*["']([^"']*)["']/i);
+    const fieldVal = valMatch ? valMatch[1] : "";
+    const lowerName = fieldName.toLowerCase();
+
+    if (fieldType === "password") {
+      if (!passwordField) passwordField = fieldName;
+      continue;
+    }
+    if (lowerName === "__requestverificationtoken" || lowerName === "_token" || lowerName === "csrf_token") {
+      csrfField = fieldName;
+      if (fieldVal) csrfToken = fieldVal;
+      continue;
+    }
+    if (lowerName === "rememberme") {
+      hasRememberMe = true;
+      continue;
+    }
+    if (
+      !usernameField &&
+      (fieldType === "text" || fieldType === "email") &&
+      (lowerName.includes("user") || lowerName.includes("email") || lowerName === "login" || lowerName === "id")
+    ) {
+      usernameField = fieldName;
+      continue;
+    }
+    if (fieldType === "hidden" && !seenHidden.has(fieldName)) {
+      seenHidden.add(fieldName);
+      hiddenFields.push([fieldName, fieldVal]);
+    }
+  }
+
+  if (!usernameField || !passwordField) {
+    return null;
+  }
+
+  // SoftifyBD panels render desktop #frmUserLogin without hidden token, and mobile #frmUserLoginMobile with it;
+  // check full page for anti-forgery token if omitted from chosen form.
+  if (!csrfToken) {
+    const pageToken = extractRequestVerificationToken(html);
+    if (pageToken) {
+      csrfField = "__RequestVerificationToken";
+      csrfToken = pageToken;
+    }
+  }
+
+  return {
+    action,
+    usernameField,
+    passwordField,
+    csrfField,
+    csrfToken,
+    hiddenFields,
+    hasRememberMe,
+  };
+}
+
+function splitCombinedSetCookieHeader(rawHeader: string): string[] {
+  // Split multiple cookies separated by comma, preserving commas inside Expires=Day, DD Mon YYYY ...
+  const out: string[] = [];
+  let start = 0;
+  for (let i = 0; i < rawHeader.length; i += 1) {
+    if (rawHeader[i] === ",") {
+      const next = rawHeader.slice(i + 1).trimStart();
+      if (/^[!#$%&'*+\-.^_`|~0-9A-Za-z]+=/.test(next)) {
+        out.push(rawHeader.slice(start, i).trim());
+        start = i + 1;
+      }
+    }
+  }
+  const tail = rawHeader.slice(start).trim();
+  if (tail) out.push(tail);
+  return out;
+}
+
+export class SimpleCookieJar {
   private readonly cookies = new Map<string, string>();
 
   absorbFromResponse(res: Response): void {
     const headersAny = res.headers as unknown as {
       getSetCookie?: () => string[];
-      raw?: () => Record<string, string[]>;
     };
     const setCookies: string[] =
       typeof headersAny.getSetCookie === "function"
         ? headersAny.getSetCookie()
         : res.headers.get("set-cookie")
-        ? [res.headers.get("set-cookie") as string]
+        ? splitCombinedSetCookieHeader(res.headers.get("set-cookie") as string)
         : [];
 
     for (const raw of setCookies) {
-      const firstPair = raw.split(";")[0]?.trim();
-      if (!firstPair) continue;
+      const parts = raw.split(";").map((p) => p.trim());
+      const firstPair = parts[0] || "";
       const eqIdx = firstPair.indexOf("=");
       if (eqIdx <= 0) continue;
       const name = firstPair.slice(0, eqIdx).trim();
       const val = firstPair.slice(eqIdx + 1).trim();
-      if (name) {
+      if (!name) continue;
+
+      const attrs = parts.slice(1).map((a) => a.toLowerCase());
+      const expired =
+        val === "" ||
+        attrs.some(
+          (a) =>
+            a === "max-age=0" ||
+            a.startsWith("max-age=-") ||
+            (a.startsWith("expires=") && Date.parse(a.slice(8)) <= Date.now())
+        );
+
+      if (expired) {
+        this.cookies.delete(name);
+      } else {
         this.cookies.set(name, val);
       }
     }
@@ -145,27 +394,58 @@ class SimpleCookieJar {
       .map(([k, v]) => `${k}=${v}`)
       .join("; ");
   }
+
+  getCookieNames(): string[] {
+    return Array.from(this.cookies.keys());
+  }
+
+  hasNonCsrfSessionCookie(): boolean {
+    return Array.from(this.cookies.keys()).some((k) => {
+      const lower = k.toLowerCase();
+      return (
+        lower !== "__requestverificationtoken" &&
+        lower !== "csrf" &&
+        lower !== "xsrf-token"
+      );
+    });
+  }
+}
+
+function isTimeoutError(err: unknown): boolean {
+  if (!(err instanceof Error)) return false;
+  const msg = err.message.toLowerCase();
+  return (
+    err.name === "AbortError" ||
+    err.name === "TimeoutError" ||
+    msg.includes("aborted") ||
+    msg.includes("timed out") ||
+    msg.includes("timeout") ||
+    msg.includes("etimedout")
+  );
 }
 
 async function fetchWithCookies(
   url: string,
   jar: SimpleCookieJar,
+  stepName: string,
   init: RequestInit = {}
-): Promise<{ finalUrl: string; status: number; body: string }> {
+): Promise<{ finalUrl: string; status: number; body: string; redirectHops: string[] }> {
   let currentUrl = url;
   let currentMethod = (init.method || "GET").toUpperCase();
   let currentBody = init.body;
-  let currentHeaders: Record<string, string> = {
-    "User-Agent": "RocketCloudConnect/1.0",
+  const baseHeaders: Record<string, string> = {
+    "User-Agent": BROWSER_USER_AGENT,
     Accept: "text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.8",
     ...((init.headers as Record<string, string>) || {}),
   };
+  const redirectHops: string[] = [];
 
   for (let hop = 0; hop <= MAX_REDIRECTS; hop += 1) {
     assertSafePanelUrl(currentUrl);
+    const reqHeaders: Record<string, string> = { ...baseHeaders };
     const cookieHeader = jar.toHeader();
     if (cookieHeader) {
-      currentHeaders.Cookie = cookieHeader;
+      reqHeaders.Cookie = cookieHeader;
     }
 
     const controller = new AbortController();
@@ -174,11 +454,30 @@ async function fetchWithCookies(
     try {
       res = await fetch(currentUrl, {
         method: currentMethod,
-        headers: currentHeaders,
-        body: currentMethod === "POST" ? currentBody : undefined,
+        headers: reqHeaders,
+        body: currentMethod === "POST" || currentMethod === "PUT" ? currentBody : undefined,
         redirect: "manual",
         signal: controller.signal,
       });
+    } catch (err) {
+      clearTimeout(timer);
+      if (err instanceof PanelDiagnosticError) throw err;
+      if (isTimeoutError(err)) {
+        throw new PanelDiagnosticError(
+          "CONNECTION_TIMEOUT",
+          "Connection Timeout",
+          stepName,
+          `ISP Panel timed out after ${REQUEST_TIMEOUT_MS / 1000}s while requesting ${safePath(currentUrl)}.`
+        );
+      }
+      throw new PanelDiagnosticError(
+        "BACKEND_API_ERROR",
+        "Backend/API Error",
+        stepName,
+        `Network error reaching ISP Panel (${safePath(currentUrl)}): ${
+          err instanceof Error ? err.message : "Unknown network error"
+        }`
+      );
     } finally {
       clearTimeout(timer);
     }
@@ -187,20 +486,31 @@ async function fetchWithCookies(
 
     if (res.status >= 300 && res.status < 400) {
       const location = res.headers.get("location");
-      if (!location) break;
+      if (!location) {
+        const body = await res.text();
+        return { finalUrl: currentUrl, status: res.status, body, redirectHops };
+      }
       const nextUrl = new URL(location, currentUrl).toString();
+      redirectHops.push(safePath(nextUrl));
       currentUrl = nextUrl;
-      currentMethod = "GET";
-      currentBody = undefined;
-      delete currentHeaders["Content-Type"];
+      if (res.status !== 307 && res.status !== 308) {
+        currentMethod = "GET";
+        currentBody = undefined;
+        delete baseHeaders["Content-Type"];
+      }
       continue;
     }
 
     const body = await res.text();
-    return { finalUrl: currentUrl, status: res.status, body };
+    return { finalUrl: currentUrl, status: res.status, body, redirectHops };
   }
 
-  throw new Error(`Exceeded redirect limit while contacting ${url}`);
+  throw new PanelDiagnosticError(
+    "SESSION_COOKIE_FAILED",
+    "Session/Cookie Failed",
+    stepName,
+    `ISP Panel exceeded ${MAX_REDIRECTS} redirects (redirect loop across: ${redirectHops.join(" -> ")}).`
+  );
 }
 
 export function parseTableRows(html: string): string[][] {
@@ -323,6 +633,14 @@ export function extractMonitoringFromHtml(
   const rxTotalIdx = idx((h) => h.includes("rx total") || h.includes("down total"), -1);
   const txTotalIdx = idx((h) => h.includes("tx total") || h.includes("up total"), -1);
   const pingIdx = idx((h) => h.includes("ping") || h.includes("latency"), -1);
+  const statusIdx = idx(
+    (h) =>
+      h.includes("status") ||
+      h.includes("state") ||
+      h.includes("session") ||
+      h.includes("connect"),
+    -1
+  );
 
   const out: Record<string, PanelMonitoringRow> = {};
   for (const row of dataRows) {
@@ -330,10 +648,37 @@ export function extractMonitoringFromHtml(
     const key = normalizeSubscriberKey(rawId);
     if (!key || key.length < 2) continue;
 
+    let statusRaw = "";
+    if (statusIdx >= 0 && row[statusIdx]) {
+      statusRaw = row[statusIdx].trim();
+    } else {
+      for (const cell of row) {
+        const normalized = normalizeMonitoringStatus(cell);
+        if (
+          normalized === "online" ||
+          normalized === "connected" ||
+          normalized === "offline" ||
+          normalized === "disconnected"
+        ) {
+          statusRaw = cell.trim();
+          break;
+        }
+      }
+    }
+
+    // Strict exact normalized status matching:
+    // ONLINE: "Online", "Connected"
+    // OFFLINE: "Offline", "Disconnected"
+    // All other statuses (Suspended, Inactive, Down, Up, Running, Active, true, false, yes, no, empty, unknown): UNKNOWN
+    const classification = classifyMonitoringStatus(statusRaw);
+    const activeOnline = classification === "ONLINE";
+    const monitoringStatus = statusRaw;
+
     out[key] = {
       subscriberKey: key,
       subscriberId: rawId.slice(0, 40),
-      activeOnline: true,
+      activeOnline,
+      monitoringStatus,
       liveIp: (row[ipIdx] || "").slice(0, 64),
       uptime: (row[uptimeIdx] || "").slice(0, 40),
       callerIdMac: (row[macIdx] || "").slice(0, 40),
@@ -353,27 +698,133 @@ export class IspPanelClient {
   private async authenticateJar(creds: PanelCredentials): Promise<{
     baseUrl: string;
     jar: SimpleCookieJar;
+    diagnostics: Partial<PanelVerificationDiagnostics>;
   }> {
     const parsed = assertSafePanelUrl(creds.panelUrl);
     const baseUrl = `${parsed.protocol}//${parsed.host}`;
     const jar = new SimpleCookieJar();
-    const loginUrl = `${baseUrl}/Account/Login`;
 
-    const loginPage = await fetchWithCookies(loginUrl, jar);
-    const verificationToken = extractRequestVerificationToken(loginPage.body);
-    const formAction = extractFormAction(loginPage.body);
-    const postUrl = formAction
-      ? new URL(formAction, loginPage.finalUrl).toString()
+    const preferredLoginPath =
+      parsed.pathname && parsed.pathname !== "/" && parsed.pathname.toLowerCase().includes("login")
+        ? parsed.pathname
+        : "/Account/Login";
+    let loginUrl = `${baseUrl}${preferredLoginPath}`;
+
+    let loginPage = await fetchWithCookies(loginUrl, jar, "LOGIN_PAGE_FETCH");
+    if (loginPage.status === 404 && preferredLoginPath !== "/") {
+      loginUrl = `${baseUrl}/`;
+      loginPage = await fetchWithCookies(loginUrl, jar, "LOGIN_PAGE_FETCH");
+    }
+
+    const diagnostics: Partial<PanelVerificationDiagnostics> = {
+      loginPagePath: safePath(loginPage.finalUrl),
+      loginPageStatus: loginPage.status,
+      cookieNamesReceived: jar.getCookieNames(),
+    };
+
+    if (loginPage.status >= 400) {
+      throw new PanelDiagnosticError(
+        "BACKEND_API_ERROR",
+        "Backend/API Error",
+        "LOGIN_PAGE_FETCH",
+        `ISP Panel login page (${safePath(loginPage.finalUrl)}) returned HTTP ${loginPage.status}.`,
+        diagnostics
+      );
+    }
+
+    const parsedForm = parseLoginForm(loginPage.body);
+    if (!parsedForm) {
+      throw new PanelDiagnosticError(
+        "LOGIN_FORM_MISMATCH",
+        "Login Form Mismatch",
+        "LOGIN_FORM_PARSE",
+        `Could not locate expected login form on ${safePath(loginPage.finalUrl)}.`,
+        diagnostics
+      );
+    }
+
+    diagnostics.formAction = parsedForm.action || safePath(loginPage.finalUrl);
+    diagnostics.csrfTokenPresent = Boolean(parsedForm.csrfToken);
+
+    // Detect CSRF requirement when cookie sets __RequestVerificationToken yet HTML lacks matching hidden input
+    const hasCsrfCookie = jar
+      .getCookieNames()
+      .some((n) => n.toLowerCase() === "__requestverificationtoken");
+    if (hasCsrfCookie && !parsedForm.csrfToken) {
+      throw new PanelDiagnosticError(
+        "CSRF_VALIDATION_FAILED",
+        "CSRF Validation Failed",
+        "CSRF_TOKEN_EXTRACTION",
+        "ISP Panel issued anti-forgery cookie without matching __RequestVerificationToken form field.",
+        diagnostics
+      );
+    }
+
+    // SoftifyBD / ispdigital panels perform a live pre-check at /Account/UserCredentialsCheck before LoginChecker submit
+    let preCheckStatus: "SKIPPED" | "PASSED" | "FAILED" = "SKIPPED";
+    if (loginPage.body.includes("UserCredentialsCheck")) {
+      const checkRes = await fetchWithCookies(
+        `${baseUrl}/Account/UserCredentialsCheck`,
+        jar,
+        "CREDENTIALS_CHECK",
+        {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
+            "X-Requested-With": "XMLHttpRequest",
+            Referer: loginPage.finalUrl,
+            Origin: baseUrl,
+          },
+          body: new URLSearchParams({
+            usrName: creds.username.trim(),
+            usrPassword: creds.password,
+          }).toString(),
+        }
+      );
+
+      if (checkRes.status >= 200 && checkRes.status < 300) {
+        try {
+          const chkJson = JSON.parse(checkRes.body) as { CHKStatus?: boolean; MSG?: string };
+          if (typeof chkJson.CHKStatus === "boolean") {
+            if (!chkJson.CHKStatus) {
+              preCheckStatus = "FAILED";
+              diagnostics.credentialsPreCheck = "FAILED";
+              const cleanMsg = String(chkJson.MSG || "Invalid username or password.").trim();
+              throw new PanelDiagnosticError(
+                "INVALID_CREDENTIALS",
+                "Invalid Credentials",
+                "CREDENTIALS_CHECK",
+                cleanMsg,
+                diagnostics
+              );
+            }
+            preCheckStatus = "PASSED";
+          }
+        } catch (err) {
+          if (err instanceof PanelDiagnosticError) throw err;
+          // Non-JSON response -> fall through cleanly to standard form submission
+        }
+      }
+    }
+    diagnostics.credentialsPreCheck = preCheckStatus;
+
+    const postUrl = parsedForm.action
+      ? new URL(parsedForm.action, loginPage.finalUrl).toString()
       : loginUrl;
 
     const form = new URLSearchParams();
-    if (verificationToken) {
-      form.set("__RequestVerificationToken", verificationToken);
+    if (parsedForm.csrfToken && parsedForm.csrfField) {
+      form.set(parsedForm.csrfField, parsedForm.csrfToken);
     }
-    form.set("Username", creds.username.trim());
-    form.set("UserName", creds.username.trim());
-    form.set("Password", creds.password);
-    form.set("RememberMe", "true");
+    for (const [k, v] of parsedForm.hiddenFields) {
+      form.set(k, v);
+    }
+    // Use the exact field names parsed from the form (never duplicate case variants of Username)
+    form.set(parsedForm.usernameField, creds.username.trim());
+    form.set(parsedForm.passwordField, creds.password);
+    if (parsedForm.hasRememberMe) {
+      form.set("RememberMe", "true");
+    }
     if (creds.apiKey) {
       form.set("ApiKey", creds.apiKey.trim());
     }
@@ -387,75 +838,213 @@ export class IspPanelClient {
       headers["Authorization"] = `Bearer ${creds.apiKey.trim()}`;
     }
 
-    const postRes = await fetchWithCookies(postUrl, jar, {
+    const postRes = await fetchWithCookies(postUrl, jar, "LOGIN_POST", {
       method: "POST",
       headers,
       body: form.toString(),
     });
 
-    if (
-      postRes.status >= 400 ||
-      isLoginPageLocation(postRes.finalUrl) ||
-      looksLikeLoginHtml(postRes.body)
-    ) {
-      throw new Error(
-        "ISP Panel rejected credentials (authentication did not reach dashboard)."
+    diagnostics.loginPostStatus = postRes.status;
+    diagnostics.postLandingPath = safePath(postRes.finalUrl);
+    diagnostics.cookieNamesReceived = jar.getCookieNames();
+
+    const lowerBody = postRes.body.toLowerCase();
+    const isAntiForgeryFailure =
+      lowerBody.includes("anti-forgery") ||
+      lowerBody.includes("antiforgery") ||
+      lowerBody.includes("__requestverificationtoken") &&
+        (postRes.status === 400 || postRes.status === 500 || lowerBody.includes("exception"));
+
+    if (isAntiForgeryFailure) {
+      throw new PanelDiagnosticError(
+        "CSRF_VALIDATION_FAILED",
+        "CSRF Validation Failed",
+        "LOGIN_POST",
+        "ISP Panel rejected the anti-forgery verification token on login submission.",
+        diagnostics
       );
     }
 
-    return { baseUrl, jar };
+    if (postRes.status >= 500) {
+      throw new PanelDiagnosticError(
+        "BACKEND_API_ERROR",
+        "Backend/API Error",
+        "LOGIN_POST",
+        `ISP Panel login handler (${safePath(postUrl)}) returned HTTP ${postRes.status}.`,
+        diagnostics
+      );
+    }
+
+    const postStillOnLogin =
+      postRes.status >= 400 ||
+      isLoginOrLogoffLocation(postRes.finalUrl) ||
+      looksLikeLoginHtml(postRes.body);
+
+    if (postStillOnLogin) {
+      const panelErr = extractLoginErrorBanner(postRes.body);
+      if (preCheckStatus === "PASSED") {
+        throw new PanelDiagnosticError(
+          "SESSION_COOKIE_FAILED",
+          "Session/Cookie Failed",
+          "LOGIN_POST",
+          panelErr ||
+            "Credentials pre-check passed, but panel login submission returned to the login page without establishing an active session.",
+          diagnostics
+        );
+      }
+      throw new PanelDiagnosticError(
+        "INVALID_CREDENTIALS",
+        "Invalid Credentials",
+        "LOGIN_POST",
+        panelErr || "ISP Panel rejected credentials (authentication did not reach dashboard).",
+        diagnostics
+      );
+    }
+
+    if (jar.getCookieNames().length === 0) {
+      throw new PanelDiagnosticError(
+        "SESSION_COOKIE_FAILED",
+        "Session/Cookie Failed",
+        "SESSION_COOKIE_CHECK",
+        "ISP Panel login did not issue any session cookie.",
+        diagnostics
+      );
+    }
+
+    return { baseUrl, jar, diagnostics };
+  }
+
+  private async fetchClientAndMonitoringPages(
+    baseUrl: string,
+    jar: SimpleCookieJar,
+    diagnostics: Partial<PanelVerificationDiagnostics>
+  ): Promise<{
+    clientsHtml: string;
+    monitoringHtml: string;
+    diagnostics: PanelVerificationDiagnostics;
+  }> {
+    // Primary client endpoint (MAC Reseller) with standard admin fallback if 404
+    let clientPath = "/MACResellerClient/Index";
+    let clientsPage = await fetchWithCookies(
+      `${baseUrl}${clientPath}`,
+      jar,
+      "DASHBOARD_PROBE"
+    );
+
+    if (clientsPage.status === 404) {
+      clientPath = "/Client/Index";
+      clientsPage = await fetchWithCookies(`${baseUrl}${clientPath}`, jar, "DASHBOARD_PROBE");
+    }
+
+    diagnostics.dashboardProbePath = clientPath;
+    diagnostics.dashboardProbeStatus = clientsPage.status;
+
+    if (
+      isLoginOrLogoffLocation(clientsPage.finalUrl) ||
+      looksLikeLoginHtml(clientsPage.body)
+    ) {
+      throw new PanelDiagnosticError(
+        "SESSION_COOKIE_FAILED",
+        "Session/Cookie Failed",
+        "DASHBOARD_PROBE",
+        `ISP Panel session cookie was rejected when opening ${clientPath} (redirected to ${safePath(
+          clientsPage.finalUrl
+        )}).`,
+        diagnostics
+      );
+    }
+
+    if (clientsPage.status >= 400) {
+      throw new PanelDiagnosticError(
+        "DASHBOARD_ACCESS_FAILED",
+        "Dashboard Access Failed",
+        "DASHBOARD_PROBE",
+        `Authentication succeeded, but accessing ${clientPath} returned HTTP ${clientsPage.status}.`,
+        diagnostics
+      );
+    }
+
+    let monitoringHtml = "";
+    const monitoringPage = await fetchWithCookies(
+      `${baseUrl}/MACResellerMonitoring/Index`,
+      jar,
+      "MONITORING_PROBE"
+    );
+    if (
+      isLoginOrLogoffLocation(monitoringPage.finalUrl) ||
+      looksLikeLoginHtml(monitoringPage.body)
+    ) {
+      throw new PanelDiagnosticError(
+        "SESSION_COOKIE_FAILED",
+        "Session/Cookie Failed",
+        "MONITORING_PROBE",
+        "ISP Panel session expired before reading active monitoring directory.",
+        diagnostics
+      );
+    }
+    if (monitoringPage.status >= 200 && monitoringPage.status < 400) {
+      monitoringHtml = monitoringPage.body;
+    }
+
+    const fullDiagnostics: PanelVerificationDiagnostics = {
+      loginPagePath: diagnostics.loginPagePath || "/Account/Login",
+      loginPageStatus: diagnostics.loginPageStatus || 200,
+      formAction: diagnostics.formAction || "/Account/LoginChecker",
+      csrfTokenPresent: Boolean(diagnostics.csrfTokenPresent),
+      credentialsPreCheck: diagnostics.credentialsPreCheck || "SKIPPED",
+      loginPostStatus: diagnostics.loginPostStatus || 200,
+      postLandingPath: diagnostics.postLandingPath || "/",
+      cookieNamesReceived: diagnostics.cookieNamesReceived || jar.getCookieNames(),
+      dashboardProbePath: clientPath,
+      dashboardProbeStatus: clientsPage.status,
+    };
+
+    return {
+      clientsHtml: clientsPage.body,
+      monitoringHtml,
+      diagnostics: fullDiagnostics,
+    };
   }
 
   async verifyAndProbe(creds: PanelCredentials): Promise<PanelVerificationResult> {
-    const { baseUrl, jar } = await this.authenticateJar(creds);
-    const clientsPage = await fetchWithCookies(
-      `${baseUrl}/MACResellerClient/Index`,
-      jar
-    );
-    if (
-      isLoginPageLocation(clientsPage.finalUrl) ||
-      looksLikeLoginHtml(clientsPage.body)
-    ) {
-      throw new Error("ISP Panel session expired before reading client directory.");
-    }
-    const monitoringPage = await fetchWithCookies(
-      `${baseUrl}/MACResellerMonitoring/Index`,
-      jar
-    );
-    const subscribers = extractSubscribersFromHtml(clientsPage.body);
-    const monitoring = extractMonitoringFromHtml(monitoringPage.body);
+    const { baseUrl, jar, diagnostics } = await this.authenticateJar(creds);
+    const { clientsHtml, monitoringHtml, diagnostics: fullDiag } =
+      await this.fetchClientAndMonitoringPages(baseUrl, jar, diagnostics);
+
+    const subscribers = extractSubscribersFromHtml(clientsHtml);
+    const monitoring = extractMonitoringFromHtml(monitoringHtml);
+    const monRows = Object.values(monitoring);
+    const onlineCount = monRows.filter(
+      (r) => classifyMonitoringStatus(r.monitoringStatus) === "ONLINE"
+    ).length;
+    const offlineCount = monRows.filter(
+      (r) => classifyMonitoringStatus(r.monitoringStatus) === "OFFLINE"
+    ).length;
 
     return {
       authenticated: true,
+      code: "AUTH_SUCCESS",
+      statusLabel: "Authentication Successful",
       normalizedBaseUrl: baseUrl,
       clientCount: subscribers.length,
-      onlineCount: Object.keys(monitoring).length,
-      message: `Authenticated to ${baseUrl} (${subscribers.length} subscribers, ${Object.keys(monitoring).length} online).`,
+      onlineCount,
+      offlineCount,
+      message: `Authentication Successful for ${baseUrl} (${subscribers.length} subscribers detected, ${onlineCount} online, ${offlineCount} offline in monitoring).`,
+      diagnostics: fullDiag,
     };
   }
 
   async fetchFullSnapshot(creds: PanelCredentials): Promise<PanelSyncSnapshot> {
-    const { baseUrl, jar } = await this.authenticateJar(creds);
-    const clientsPage = await fetchWithCookies(
-      `${baseUrl}/MACResellerClient/Index`,
-      jar
-    );
-    if (
-      isLoginPageLocation(clientsPage.finalUrl) ||
-      looksLikeLoginHtml(clientsPage.body)
-    ) {
-      throw new Error("ISP Panel authentication required.");
-    }
-    const monitoringPage = await fetchWithCookies(
-      `${baseUrl}/MACResellerMonitoring/Index`,
-      jar
-    );
+    const { baseUrl, jar, diagnostics } = await this.authenticateJar(creds);
+    const { clientsHtml, monitoringHtml } =
+      await this.fetchClientAndMonitoringPages(baseUrl, jar, diagnostics);
+
     const now = Date.now();
     return {
       normalizedBaseUrl: baseUrl,
       fetchedAtMs: now,
-      subscribers: extractSubscribersFromHtml(clientsPage.body),
-      monitoringByKey: extractMonitoringFromHtml(monitoringPage.body, now),
+      subscribers: extractSubscribersFromHtml(clientsHtml),
+      monitoringByKey: extractMonitoringFromHtml(monitoringHtml, now),
     };
   }
 }

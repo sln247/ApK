@@ -11,6 +11,7 @@ const {
 } = require("../dist/crypto/vault");
 
 const {
+  classifyMonitoringStatus,
   extractSubscribersFromHtml,
   extractMonitoringFromHtml,
   normalizeSubscriberKey,
@@ -556,6 +557,7 @@ test("CloudSyncEngine encrypts vault credentials, preserves custom claimToken, m
               subscriberKey: "rocket_raihan",
               subscriberId: "Rocket.Raihan",
               activeOnline: true,
+              monitoringStatus: "Connected",
               liveIp: "103.112.4.18",
               uptime: "1d 02:00:00",
               callerIdMac: "AA:BB:CC:11:22:33",
@@ -604,6 +606,7 @@ test("CloudSyncEngine encrypts vault credentials, preserves custom claimToken, m
     assert.equal(panelDoc.get("panelPassword"), undefined);
     assert.equal(panelDoc.get("subscriberCount"), 2);
     assert.equal(panelDoc.get("onlineCount"), 1);
+    assert.equal(panelDoc.get("offlineCount"), 0);
 
     // Custom claimToken and linkedUserId preserved; subscriber_claims mirrored
     const raihanGlobal = await db.collection("subscribers").doc("rocket_raihan").get();
@@ -758,6 +761,912 @@ test("Cloud Connect Express routes block spoofed/unverified admins, customers, u
     assert.equal(badDelete.status, 400);
   } finally {
     server.close();
+  }
+});
+
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
+const { initializeApp, deleteApp } = require("firebase-admin/app");
+const { getAuth } = require("firebase-admin/auth");
+const { getFirestore } = require("firebase-admin/firestore");
+const {
+  DEFAULT_FIREBASE_PROJECT_ID,
+  DEFAULT_FIRESTORE_DATABASE_ID,
+  resolveFirebaseAdminConfig,
+  resolveFirebaseProjectId,
+} = require("../dist/serverEntry");
+
+test("Firebase Admin initialization resolves explicit projectId and loads FIREBASE_SERVICE_ACCOUNT (JSON/Base64) and GOOGLE_APPLICATION_CREDENTIALS", async () => {
+  // 1. Default fallback always sets projectId="gen-lang-client-0311178457"
+  assert.equal(resolveFirebaseProjectId({}), DEFAULT_FIREBASE_PROJECT_ID);
+  assert.equal(DEFAULT_FIREBASE_PROJECT_ID, "gen-lang-client-0311178457");
+  const defaultConfig = resolveFirebaseAdminConfig({});
+  assert.equal(defaultConfig.projectId, "gen-lang-client-0311178457");
+  assert.equal(defaultConfig.options.projectId, "gen-lang-client-0311178457");
+  assert.equal(defaultConfig.databaseId, DEFAULT_FIRESTORE_DATABASE_ID);
+  assert.equal(defaultConfig.credentialSource, "ADC_DEFAULT");
+
+  // Generate an ephemeral in-memory RSA private key solely for testing cert() parsing
+  const { privateKey } = crypto.generateKeyPairSync("rsa", {
+    modulusLength: 2048,
+    privateKeyEncoding: { type: "pkcs8", format: "pem" },
+    publicKeyEncoding: { type: "spki", format: "pem" },
+  });
+  const sampleServiceAccount = {
+    type: "service_account",
+    project_id: "gen-lang-client-0311178457",
+    client_email: "firebase-adminsdk-test@gen-lang-client-0311178457.iam.gserviceaccount.com",
+    private_key: privateKey.replace(/\n/g, "\\n"),
+  };
+  const jsonPayload = JSON.stringify(sampleServiceAccount);
+  const b64Payload = Buffer.from(jsonPayload, "utf8").toString("base64");
+
+  // 2. FIREBASE_SERVICE_ACCOUNT as raw JSON + FIREBASE_PROJECT_ID
+  const jsonConfig = resolveFirebaseAdminConfig({
+    FIREBASE_PROJECT_ID: "gen-lang-client-0311178457",
+    FIREBASE_SERVICE_ACCOUNT: jsonPayload,
+  });
+  assert.equal(jsonConfig.credentialSource, "FIREBASE_SERVICE_ACCOUNT");
+  assert.equal(jsonConfig.projectId, "gen-lang-client-0311178457");
+  assert.ok(jsonConfig.options.credential);
+
+  // 3. FIREBASE_SERVICE_ACCOUNT as Base64
+  const b64Config = resolveFirebaseAdminConfig({
+    FIREBASE_SERVICE_ACCOUNT: b64Payload,
+  });
+  assert.equal(b64Config.credentialSource, "FIREBASE_SERVICE_ACCOUNT");
+  assert.equal(b64Config.projectId, "gen-lang-client-0311178457");
+  assert.ok(b64Config.options.credential);
+
+  // Verify real firebase-admin initializeApp + getAuth + getFirestore accept resolved options
+  const testApp = initializeApp(b64Config.options, `test-admin-${Date.now()}`);
+  try {
+    assert.equal(testApp.options.projectId, "gen-lang-client-0311178457");
+    assert.ok(getAuth(testApp));
+    assert.ok(getFirestore(testApp, b64Config.databaseId));
+  } finally {
+    await deleteApp(testApp);
+  }
+
+  // 4. GOOGLE_APPLICATION_CREDENTIALS pointing to JSON file on disk
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "rocket-sa-test-"));
+  const credsFile = path.join(tmpDir, "sa.json");
+  try {
+    fs.writeFileSync(credsFile, jsonPayload, { mode: 0o600 });
+    const fileConfig = resolveFirebaseAdminConfig({
+      GOOGLE_APPLICATION_CREDENTIALS: credsFile,
+    });
+    assert.equal(fileConfig.credentialSource, "GOOGLE_APPLICATION_CREDENTIALS");
+    assert.equal(fileConfig.projectId, "gen-lang-client-0311178457");
+    assert.ok(fileConfig.options.credential);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("Decoupled panel connect preserves ACTIVE connection and vault on transient initial sync failure, and flags AUTH_REQUIRED on credential failure", async () => {
+  const prevKey = process.env.CLOUD_CONNECT_MASTER_KEY;
+  process.env.CLOUD_CONNECT_MASTER_KEY = TEST_MASTER_KEY;
+  try {
+    const db = createMemoryFirestore({
+      "admins/admin_uid": { uid: "admin_uid", email: "sidratulmuntahahumaysha@gmail.com" },
+    });
+    const fakeAuth = {
+      async verifyIdToken(token) {
+        if (token === "admin-token") {
+          return {
+            uid: "admin_uid",
+            email: "sidratulmuntahahumaysha@gmail.com",
+            email_verified: true,
+            name: "Rocket Admin",
+          };
+        }
+        throw new Error("Invalid token");
+      },
+    };
+
+    let syncBehavior = "TRANSIENT_FAIL";
+    const mockPanelClient = {
+      async verifyAndProbe(creds) {
+        return {
+          authenticated: true,
+          normalizedBaseUrl: creds.panelUrl,
+          clientCount: 42,
+          onlineCount: 30,
+          message: "ISP Panel authenticated cleanly.",
+        };
+      },
+      async fetchFullSnapshot() {
+        if (syncBehavior === "TRANSIENT_FAIL") {
+          throw new Error("Timeout while reading client table");
+        }
+        if (syncBehavior === "AUTH_FAIL") {
+          throw new Error("ISP Panel authentication required");
+        }
+        return {
+          normalizedBaseUrl: "https://rocketinternet.ispdigital.cloud",
+          fetchedAtMs: Date.now(),
+          subscribers: [],
+          monitoringByKey: {},
+        };
+      },
+    };
+
+    const app = createCloudConnectApp({ db, auth: fakeAuth, panelClient: mockPanelClient });
+    const server = await new Promise((resolve) => {
+      const s = app.listen(0, "127.0.0.1", () => resolve(s));
+    });
+
+    try {
+      const port = server.address().port;
+      const base = `http://127.0.0.1:${port}`;
+
+      // 1. Connect when verifyAndProbe succeeds but initial sync fails transiently -> HTTP 200, CONNECTED + FAILED sync
+      const connectRes = await fetch(`${base}/v1/cloud/panels/connect`, {
+        method: "POST",
+        headers: {
+          Authorization: "Bearer admin-token",
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          panelName: "Rocket Main Panel",
+          panelUrl: "https://rocketinternet.ispdigital.cloud",
+          panelUsername: "reseller_admin",
+          panelPassword: "panel-password-123",
+        }),
+      });
+      assert.equal(connectRes.status, 200);
+      const connectJson = await connectRes.json();
+      assert.equal(connectJson.ok, true);
+      assert.equal(connectJson.connectionStatus, "CONNECTED");
+      assert.equal(connectJson.initialSyncStatus, "FAILED");
+      assert.match(connectJson.initialSyncError, /Timeout while reading client table/);
+
+      // Vault must still be stored and panel must remain ACTIVE
+      const vaultDoc = await db
+        .collection("server_vault")
+        .doc("admin_uid")
+        .collection("panels")
+        .doc(connectJson.panelId)
+        .get();
+      assert.ok(vaultDoc.exists);
+      assert.equal(JSON.parse(decryptVaultSecret(vaultDoc.get("encryptedCredentials"))).password, "panel-password-123");
+
+      // /v1/cloud/status must report CONNECTED + lastSyncStatus FAILED + activePanel + panels list
+      const statusRes1 = await fetch(`${base}/v1/cloud/status`, {
+        headers: { Authorization: "Bearer admin-token" },
+      });
+      assert.equal(statusRes1.status, 200);
+      const statusJson1 = await statusRes1.json();
+      assert.equal(statusJson1.activePanelId, connectJson.panelId);
+      assert.equal(statusJson1.connectionStatus, "CONNECTED");
+      assert.equal(statusJson1.syncStatus, "CONNECTED");
+      assert.equal(statusJson1.lastSyncStatus, "FAILED");
+      assert.match(statusJson1.syncErrorMessage, /Timeout while reading client table/);
+      assert.ok(statusJson1.activePanel);
+      assert.equal(statusJson1.activePanel.status, "ACTIVE");
+      assert.equal(statusJson1.panels.length, 1);
+
+      // 2. Manual sync trigger fails with panel auth expiry -> status becomes AUTH_REQUIRED
+      syncBehavior = "AUTH_FAIL";
+      const triggerRes = await fetch(`${base}/v1/cloud/sync/trigger`, {
+        method: "POST",
+        headers: {
+          Authorization: "Bearer admin-token",
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ panelId: connectJson.panelId }),
+      });
+      assert.equal(triggerRes.status, 502);
+
+      const statusRes2 = await fetch(`${base}/v1/cloud/status`, {
+        headers: { Authorization: "Bearer admin-token" },
+      });
+      assert.equal(statusRes2.status, 200);
+      const statusJson2 = await statusRes2.json();
+      assert.equal(statusJson2.connectionStatus, "AUTH_REQUIRED");
+      assert.equal(statusJson2.syncStatus, "PANEL_AUTH_REQUIRED");
+      assert.equal(statusJson2.lastSyncStatus, "AUTH_REQUIRED");
+      assert.equal(statusJson2.activePanel.status, "AUTH_REQUIRED");
+      assert.equal(statusJson2.activePanel.credentialStatus, "AUTH_FAILED");
+    } finally {
+      server.close();
+    }
+  } finally {
+    if (prevKey === undefined) delete process.env.CLOUD_CONNECT_MASTER_KEY;
+    else process.env.CLOUD_CONNECT_MASTER_KEY = prevKey;
+  }
+});
+
+const {
+  IspPanelClient,
+  PanelDiagnosticError,
+  SimpleCookieJar,
+  parseLoginForm,
+} = require("../dist/panel/ispPanelClient");
+
+test("SimpleCookieJar splits combined Set-Cookie headers with Expires commas and evicts expired cookies", () => {
+  const jar = new SimpleCookieJar();
+  const fakeRes1 = {
+    headers: {
+      get: (name) =>
+        name.toLowerCase() === "set-cookie"
+          ? "__RequestVerificationToken=csrf123; Path=/; HttpOnly, ASP.NET_SessionId=sess456; Expires=Wed, 15 Dec 2027 12:00:00 GMT, OldSession=gone; Expires=Tue, 15 Dec 2020 12:00:00 GMT, Secondary=ok; Path=/"
+          : null,
+    },
+  };
+  jar.absorbFromResponse(fakeRes1);
+  assert.deepEqual(jar.getCookieNames(), [
+    "__RequestVerificationToken",
+    "ASP.NET_SessionId",
+    "Secondary",
+  ]);
+  assert.equal(jar.hasNonCsrfSessionCookie(), true);
+
+  const fakeRes2 = {
+    headers: {
+      getSetCookie: () => [
+        "Secondary=; Path=/",
+        "ASP.NET_SessionId=deleted; Max-Age=0; Path=/",
+      ],
+    },
+  };
+  jar.absorbFromResponse(fakeRes2);
+  assert.deepEqual(jar.getCookieNames(), ["__RequestVerificationToken"]);
+  assert.equal(jar.hasNonCsrfSessionCookie(), false);
+});
+
+test("parseLoginForm extracts SoftifyBD desktop form fields without duplicating username and falls back to mobile CSRF token", () => {
+  const softifyHtml = `
+    <form action="/Account/LoginChecker" id="frmUserLogin" method="post">
+      <input name="VmAuthTracer.IPAddress" type="hidden" value="" />
+      <input type="text" id="Username" name="Username" />
+      <input type="password" id="Password" name="Password" />
+      <input id="RememberMe" name="RememberMe" type="checkbox" value="true" />
+    </form>
+    <form action="/Account/LoginChecker" id="frmUserLoginMobile" method="post">
+      <input name="__RequestVerificationToken" type="hidden" value="anti-forgery-token-xyz" />
+      <input type="text" id="UsernameMobile" name="Username" />
+      <input type="password" id="PasswordMobile" name="Password" />
+    </form>
+  `;
+  const parsed = parseLoginForm(softifyHtml);
+  assert.ok(parsed);
+  assert.equal(parsed.action, "/Account/LoginChecker");
+  assert.equal(parsed.usernameField, "Username");
+  assert.equal(parsed.passwordField, "Password");
+  assert.equal(parsed.csrfField, "__RequestVerificationToken");
+  assert.equal(parsed.csrfToken, "anti-forgery-token-xyz");
+  assert.equal(parsed.hasRememberMe, true);
+  assert.deepEqual(parsed.hiddenFields, [["VmAuthTracer.IPAddress", ""]]);
+
+  assert.equal(parseLoginForm("<div>No login form here</div>"), null);
+});
+
+test("IspPanelClient handles SoftifyBD cookie flow, /account/logoff loop, CSRF failures, and /Client/Index fallback", async () => {
+  const originalFetch = globalThis.fetch;
+  const makeResponse = ({ status = 200, body = "", headers = {} }) => {
+    const map = new Map(
+      Object.entries(headers).map(([k, v]) => [k.toLowerCase(), v])
+    );
+    const setCookies = Array.isArray(headers["Set-Cookie"])
+      ? headers["Set-Cookie"]
+      : headers["Set-Cookie"]
+      ? [headers["Set-Cookie"]]
+      : [];
+    return {
+      status,
+      headers: {
+        get: (k) => {
+          const val = map.get(k.toLowerCase());
+          return Array.isArray(val) ? val.join(", ") : val ?? null;
+        },
+        getSetCookie: () => setCookies,
+      },
+      text: async () => body,
+    };
+  };
+
+  const loginHtml = `
+    <form action="/Account/LoginChecker" id="frmUserLogin" method="post">
+      <input name="VmAuthTracer.IPAddress" type="hidden" value="" />
+      <input type="text" name="Username" />
+      <input type="password" name="Password" />
+      <input type="checkbox" name="RememberMe" value="true" />
+    </form>
+    <form action="/Account/LoginChecker" id="frmUserLoginMobile" method="post">
+      <input name="__RequestVerificationToken" type="hidden" value="form-csrf-1" />
+      <input type="text" name="Username" />
+      <input type="password" name="Password" />
+    </form>
+    <script>$.post("/Account/UserCredentialsCheck", {});</script>
+  `;
+
+  try {
+    // 1. Full success with /MACResellerClient/Index 404 -> /Client/Index fallback
+    let scenario = "SUCCESS_FALLBACK";
+    globalThis.fetch = async (url, init = {}) => {
+      const path = new URL(url).pathname;
+      if (scenario === "TIMEOUT") {
+        const err = new Error("The operation was aborted");
+        err.name = "AbortError";
+        throw err;
+      }
+      if (path === "/Account/Login") {
+        if (scenario === "FORM_MISMATCH") {
+          return makeResponse({ status: 200, body: "<html><body>Maintenance</body></html>" });
+        }
+        if (scenario === "CSRF_MISSING") {
+          return makeResponse({
+            status: 200,
+            headers: { "Set-Cookie": "__RequestVerificationToken=cookie-csrf; Path=/" },
+            body: `<form action="/Account/LoginChecker" method="post"><input type="text" name="Username"/><input type="password" name="Password"/></form>`,
+          });
+        }
+        return makeResponse({
+          status: 200,
+          headers: {
+            "Set-Cookie": [
+              "__RequestVerificationToken=cookie-csrf; Path=/; HttpOnly",
+              "UserIdUserRoleAndUserName=; Path=/",
+            ],
+          },
+          body: loginHtml,
+        });
+      }
+      if (path === "/Account/UserCredentialsCheck") {
+        if (scenario === "BAD_CREDS") {
+          return makeResponse({
+            status: 200,
+            body: JSON.stringify({ CHKStatus: false, MSG: "Your username or password is invalid" }),
+          });
+        }
+        return makeResponse({ status: 200, body: JSON.stringify({ CHKStatus: true }) });
+      }
+      if (path === "/Account/LoginChecker") {
+        const bodyText = String(init.body || "");
+        assert.ok(bodyText.includes("Username=reseller1"), "Must send exact Username field");
+        assert.equal(bodyText.includes("UserName="), false, "Must not duplicate UserName field");
+        assert.ok(bodyText.includes("__RequestVerificationToken=form-csrf-1"));
+        if (scenario === "BACKEND_502") {
+          return makeResponse({ status: 502, body: "Bad Gateway" });
+        }
+        return makeResponse({
+          status: 302,
+          headers: {
+            Location: "/",
+            "Set-Cookie": ".AspNet.ApplicationCookie=session-token-abc; Path=/; HttpOnly",
+          },
+        });
+      }
+      if (path === "/") {
+        return makeResponse({ status: 200, body: "<html><body>Dashboard</body></html>" });
+      }
+      if (path === "/MACResellerClient/Index") {
+        if (scenario === "LOGOFF_LOOP") {
+          return makeResponse({ status: 302, headers: { Location: "/account/logoff" } });
+        }
+        if (scenario === "DASHBOARD_500") {
+          return makeResponse({ status: 500, body: "Server Exception" });
+        }
+        if (scenario === "SUCCESS_FALLBACK") {
+          return makeResponse({ status: 404, body: "Not Found" });
+        }
+      }
+      if (path === "/account/logoff") {
+        return makeResponse({ status: 302, headers: { Location: "/Account/Login" } });
+      }
+      if (path === "/Client/Index") {
+        assert.ok(String(init.headers?.Cookie || "").includes(".AspNet.ApplicationCookie=session-token-abc"));
+        return makeResponse({
+          status: 200,
+          body: `<table><tr><th>SL</th><th>ID/IP</th><th>Customer Name</th><th>Phone</th><th>Package</th><th>Monthly Bill</th><th>Due</th><th>Status</th></tr><tr><td>1</td><td>Rocket.Test</td><td>Test User</td><td>01700000000</td><td>20M</td><td>600</td><td>0</td><td>Active</td></tr></table>`,
+        });
+      }
+      if (path === "/MACResellerMonitoring/Index") {
+        return makeResponse({
+          status: 200,
+          body: `<table><tr><th>SL</th><th>PPPoE ID</th><th>IP Address</th><th>Caller ID</th><th>Uptime</th><th>RX Rate</th><th>TX Rate</th><th>Status</th></tr><tr><td>1</td><td>Rocket.Test</td><td>10.10.10.2</td><td>AA:BB:CC:DD:EE:FF</td><td>1d</td><td>10M</td><td>5M</td><td>Connected</td></tr></table>`,
+        });
+      }
+      return makeResponse({ status: 404, body: "Not Found" });
+    };
+
+    const client = new IspPanelClient();
+    const creds = {
+      panelUrl: "https://rocketinternet.ispdigital.cloud",
+      username: "reseller1",
+      password: "secret",
+    };
+
+    const ok = await client.verifyAndProbe(creds);
+    assert.equal(ok.authenticated, true);
+    assert.equal(ok.code, "AUTH_SUCCESS");
+    assert.equal(ok.statusLabel, "Authentication Successful");
+    assert.equal(ok.clientCount, 1);
+    assert.equal(ok.onlineCount, 1);
+
+    scenario = "BAD_CREDS";
+    await assert.rejects(() => client.verifyAndProbe(creds), (e) => e instanceof PanelDiagnosticError && e.code === "INVALID_CREDENTIALS");
+
+    scenario = "FORM_MISMATCH";
+    await assert.rejects(() => client.verifyAndProbe(creds), (e) => e instanceof PanelDiagnosticError && e.code === "LOGIN_FORM_MISMATCH");
+
+    scenario = "CSRF_MISSING";
+    await assert.rejects(() => client.verifyAndProbe(creds), (e) => e instanceof PanelDiagnosticError && e.code === "CSRF_VALIDATION_FAILED");
+
+    scenario = "LOGOFF_LOOP";
+    await assert.rejects(() => client.verifyAndProbe(creds), (e) => e instanceof PanelDiagnosticError && e.code === "SESSION_COOKIE_FAILED");
+
+    scenario = "DASHBOARD_500";
+    await assert.rejects(() => client.verifyAndProbe(creds), (e) => e instanceof PanelDiagnosticError && e.code === "DASHBOARD_ACCESS_FAILED");
+
+    scenario = "BACKEND_502";
+    await assert.rejects(() => client.verifyAndProbe(creds), (e) => e instanceof PanelDiagnosticError && e.code === "BACKEND_API_ERROR");
+
+    scenario = "TIMEOUT";
+    await assert.rejects(() => client.verifyAndProbe(creds), (e) => e instanceof PanelDiagnosticError && e.code === "CONNECTION_TIMEOUT");
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("POST /v1/cloud/panels/test returns structured diagnostic payloads for success and all failure categories", async () => {
+  const db = createMemoryFirestore({
+    "admins/admin_uid": { uid: "admin_uid", email: "sidratulmuntahahumaysha@gmail.com" },
+  });
+  const fakeAuth = {
+    async verifyIdToken(token) {
+      if (token === "admin-token") {
+        return { uid: "admin_uid", email: "sidratulmuntahahumaysha@gmail.com", email_verified: true, name: "Admin" };
+      }
+      throw new Error("Invalid token");
+    },
+  };
+
+  let mode = "SUCCESS";
+  const mockPanelClient = {
+    async verifyAndProbe() {
+      switch (mode) {
+        case "SUCCESS":
+          return {
+            authenticated: true,
+            code: "AUTH_SUCCESS",
+            statusLabel: "Authentication Successful",
+            normalizedBaseUrl: "https://rocketinternet.ispdigital.cloud",
+            clientCount: 15,
+            onlineCount: 12,
+            message: "Authentication Successful",
+          };
+        case "INVALID_CREDENTIALS":
+          throw new PanelDiagnosticError("INVALID_CREDENTIALS", "Invalid Credentials", "CREDENTIALS_CHECK", "Invalid password");
+        case "CSRF_VALIDATION_FAILED":
+          throw new PanelDiagnosticError("CSRF_VALIDATION_FAILED", "CSRF Validation Failed", "LOGIN_POST", "Missing token");
+        case "SESSION_COOKIE_FAILED":
+          throw new PanelDiagnosticError("SESSION_COOKIE_FAILED", "Session/Cookie Failed", "DASHBOARD_PROBE", "Cookie rejected");
+        case "DASHBOARD_ACCESS_FAILED":
+          throw new PanelDiagnosticError("DASHBOARD_ACCESS_FAILED", "Dashboard Access Failed", "DASHBOARD_PROBE", "HTTP 500");
+        case "CONNECTION_TIMEOUT":
+          throw new PanelDiagnosticError("CONNECTION_TIMEOUT", "Connection Timeout", "LOGIN_PAGE_FETCH", "Timed out");
+        default:
+          throw new PanelDiagnosticError("LOGIN_FORM_MISMATCH", "Login Form Mismatch", "LOGIN_FORM_PARSE", "Form missing");
+      }
+    },
+  };
+
+  const app = createCloudConnectApp({ db, auth: fakeAuth, panelClient: mockPanelClient });
+  const server = await new Promise((resolve) => {
+    const s = app.listen(0, "127.0.0.1", () => resolve(s));
+  });
+  try {
+    const base = `http://127.0.0.1:${server.address().port}`;
+    const callTest = (nextMode) => {
+      mode = nextMode;
+      return fetch(`${base}/v1/cloud/panels/test`, {
+        method: "POST",
+        headers: { Authorization: "Bearer admin-token", "Content-Type": "application/json" },
+        body: JSON.stringify({
+          panelUrl: "https://rocketinternet.ispdigital.cloud",
+          panelUsername: "admin",
+          panelPassword: "secret",
+        }),
+      });
+    };
+
+    const okRes = await callTest("SUCCESS");
+    assert.equal(okRes.status, 200);
+    const okJson = await okRes.json();
+    assert.equal(okJson.ok, true);
+    assert.equal(okJson.code, "AUTH_SUCCESS");
+    assert.equal(okJson.statusLabel, "Authentication Successful");
+    assert.equal(okJson.clientCount, 15);
+    assert.equal(okJson.onlineCount, 12);
+
+    const cases = [
+      ["INVALID_CREDENTIALS", 401, "Invalid Credentials"],
+      ["CSRF_VALIDATION_FAILED", 401, "CSRF Validation Failed"],
+      ["SESSION_COOKIE_FAILED", 401, "Session/Cookie Failed"],
+      ["DASHBOARD_ACCESS_FAILED", 502, "Dashboard Access Failed"],
+      ["CONNECTION_TIMEOUT", 504, "Connection Timeout"],
+      ["LOGIN_FORM_MISMATCH", 400, "Login Form Mismatch"],
+    ];
+    for (const [m, expectedStatus, expectedLabel] of cases) {
+      const r = await callTest(m);
+      assert.equal(r.status, expectedStatus);
+      const j = await r.json();
+      assert.equal(j.ok, false);
+      assert.equal(j.authenticated, false);
+      assert.equal(j.code, m);
+      assert.equal(j.statusLabel, expectedLabel);
+    }
+  } finally {
+    server.close();
+  }
+});
+
+test("UpdateManager blocks non-rollback versionCode and versionName regressions", async () => {
+  const db = createMemoryFirestore();
+  const manager = new UpdateManager(db);
+
+  await manager.publishRelease({
+    appId: "rocket_isp_manager",
+    versionCode: 35,
+    versionName: "1.3.0",
+    releaseTag: "manager-v1.3.0",
+    apkDownloadUrl: "https://github.com/sln247/ApK/releases/download/manager-v1.3.0/RocketISPManager.apk",
+    apkSha256: sha256Hex("mgr-v35"),
+    signingCertSha256: sha256Hex("cert-mgr"),
+    actorUid: "github_actions_ci",
+  });
+
+  // Lower versionCode must fail
+  await assert.rejects(
+    () =>
+      manager.publishRelease({
+        appId: "rocket_isp_manager",
+        versionCode: 21,
+        versionName: "1.3.1",
+        releaseTag: "manager-v1.3.1",
+        apkDownloadUrl: "https://github.com/sln247/ApK/releases/download/manager-v1.3.1/RocketISPManager.apk",
+        actorUid: "github_actions_ci",
+      }),
+    /Version regression blocked/
+  );
+
+  // Higher versionCode with older versionName (e.g. 1.2.6 over 1.3.0) without rollback must fail
+  await assert.rejects(
+    () =>
+      manager.publishRelease({
+        appId: "rocket_isp_manager",
+        versionCode: 36,
+        versionName: "1.2.6",
+        releaseTag: "manager-v1.2.6",
+        apkDownloadUrl: "https://github.com/sln247/ApK/releases/download/manager-v1.2.6/RocketISPManager.apk",
+        actorUid: "github_actions_ci",
+      }),
+    /Version name regression blocked/
+  );
+
+  // Sequential next build succeeds
+  const next = await manager.publishRelease({
+    appId: "rocket_isp_manager",
+    versionCode: 36,
+    versionName: "1.3.1",
+    releaseTag: "manager-v1.3.1",
+    apkDownloadUrl: "https://github.com/sln247/ApK/releases/download/manager-v1.3.1/RocketISPManager.apk",
+    apkSha256: sha256Hex("mgr-v36"),
+    signingCertSha256: sha256Hex("cert-mgr"),
+    actorUid: "github_actions_ci",
+  });
+  assert.equal(next.versionCode, 36);
+  assert.equal(next.versionName, "1.3.1");
+});
+
+test("Monitoring Active/Offline: Offline is never Total minus Online and comes strictly from monitoring status", async () => {
+  const monHtmlWithMixedStatus = `
+    <table>
+      <tr><th>SL</th><th>PPPoE ID</th><th>IP Address</th><th>Caller ID</th><th>Uptime</th><th>RX Rate</th><th>TX Rate</th><th>Status</th></tr>
+      <tr><td>1</td><td>user.connected</td><td>103.112.4.11</td><td>AA:11</td><td>1d</td><td>10 Mbps</td><td>5 Mbps</td><td>Connected</td></tr>
+      <tr><td>2</td><td>user.disconnected</td><td>103.112.4.12</td><td>AA:22</td><td>0s</td><td>0 bps</td><td>0 bps</td><td>Disconnected</td></tr>
+      <tr><td>3</td><td>user.down</td><td>103.112.4.13</td><td>AA:33</td><td>0s</td><td>0 bps</td><td>0 bps</td><td>Offline</td></tr>
+    </table>
+  `;
+
+  const monRecords = extractMonitoringFromHtml(monHtmlWithMixedStatus, 1_700_000_200_000);
+  assert.equal(Object.keys(monRecords).length, 3);
+  assert.equal(monRecords["user_connected"].activeOnline, true);
+  assert.equal(monRecords["user_connected"].monitoringStatus, "Connected");
+  assert.equal(monRecords["user_disconnected"].activeOnline, false);
+  assert.equal(monRecords["user_disconnected"].monitoringStatus, "Disconnected");
+  assert.equal(monRecords["user_down"].activeOnline, false);
+  assert.equal(monRecords["user_down"].monitoringStatus, "Offline");
+
+  // In sync engine, test with 5 subscribers in client list, but only 1 online and 1 offline in monitoring.
+  // 3 unmonitored subscribers MUST NOT be counted as offline!
+  const prevKey = process.env.CLOUD_CONNECT_MASTER_KEY;
+  process.env.CLOUD_CONNECT_MASTER_KEY = TEST_MASTER_KEY;
+  try {
+    const db = createMemoryFirestore({
+      "cloud_accounts/admin_test": {
+        userId: "admin_test",
+        email: "admin@rocket.net",
+        role: "ADMIN",
+        activePanelId: "",
+        syncStatus: "DISCONNECTED",
+      },
+    });
+
+    const mockPanel = {
+      async verifyAndProbe(creds) {
+        return {
+          authenticated: true,
+          normalizedBaseUrl: creds.panelUrl,
+          clientCount: 5,
+          onlineCount: 1,
+          offlineCount: 1,
+          message: "Probe ok",
+        };
+      },
+      async fetchFullSnapshot(creds) {
+        return {
+          normalizedBaseUrl: creds.panelUrl,
+          fetchedAtMs: 1_700_000_300_000,
+          subscribers: [
+            { subscriberKey: "u1", subscriberId: "u1", customerName: "User 1", phoneNumber: "017", packageName: "P", monthlyFeeBdt: 500, dueAmountBdt: 0, billingCycle: "M", connectionStatus: "ACTIVE", rawPanelStatus: "Active", zoneArea: "", subZoneBox: "", connectionType: "PPPoE", ipAddress: "", macAddress: "" },
+            { subscriberKey: "u2", subscriberId: "u2", customerName: "User 2", phoneNumber: "018", packageName: "P", monthlyFeeBdt: 500, dueAmountBdt: 500, billingCycle: "M", connectionStatus: "DUE", rawPanelStatus: "Active", zoneArea: "", subZoneBox: "", connectionType: "PPPoE", ipAddress: "", macAddress: "" },
+            { subscriberKey: "u3", subscriberId: "u3", customerName: "User 3", phoneNumber: "019", packageName: "P", monthlyFeeBdt: 500, dueAmountBdt: 0, billingCycle: "M", connectionStatus: "SUSPENDED", rawPanelStatus: "Suspended", zoneArea: "", subZoneBox: "", connectionType: "PPPoE", ipAddress: "", macAddress: "" },
+            { subscriberKey: "u4", subscriberId: "u4", customerName: "User 4", phoneNumber: "016", packageName: "P", monthlyFeeBdt: 500, dueAmountBdt: 0, billingCycle: "M", connectionStatus: "ACTIVE", rawPanelStatus: "Active", zoneArea: "", subZoneBox: "", connectionType: "PPPoE", ipAddress: "", macAddress: "" },
+            { subscriberKey: "u5", subscriberId: "u5", customerName: "User 5", phoneNumber: "015", packageName: "P", monthlyFeeBdt: 500, dueAmountBdt: 0, billingCycle: "M", connectionStatus: "ACTIVE", rawPanelStatus: "Active", zoneArea: "", subZoneBox: "", connectionType: "PPPoE", ipAddress: "", macAddress: "" },
+          ],
+          monitoringByKey: {
+            u1: { subscriberKey: "u1", subscriberId: "u1", activeOnline: true, monitoringStatus: "Online", liveIp: "10.0.0.1", uptime: "1h", callerIdMac: "", rxRate: "", txRate: "", rxTotal: "", txTotal: "", nasInterface: "", pingDetails: "", observedAtMs: 1_700_000_300_000 },
+            u2: { subscriberKey: "u2", subscriberId: "u2", activeOnline: false, monitoringStatus: "Disconnected", liveIp: "", uptime: "0s", callerIdMac: "", rxRate: "", txRate: "", rxTotal: "", txTotal: "", nasInterface: "", pingDetails: "", observedAtMs: 1_700_000_300_000 },
+          },
+        };
+      },
+    };
+
+    const engine = new CloudSyncEngine(db, null, mockPanel);
+    const conn = await engine.connectOrReplacePanel({
+      userId: "admin_test",
+      email: "admin@rocket.net",
+      displayName: "Admin",
+      panelName: "P1",
+      panelUrl: "https://rocketinternet.ispdigital.cloud",
+      username: "u",
+      password: "p",
+    });
+
+    assert.equal(conn.syncedCount, 5);
+    assert.equal(conn.onlineCount, 1); // Only u1 is online
+    assert.equal(conn.offlineCount, 1); // Only u2 is explicitly disconnected in monitoring. NOT 5 - 1 = 4!
+
+    const panel = await db.collection("cloud_accounts").doc("admin_test").collection("panels").doc(conn.panelId).get();
+    assert.equal(panel.get("subscriberCount"), 5);
+    assert.equal(panel.get("onlineCount"), 1);
+    assert.equal(panel.get("offlineCount"), 1); // Strict: exactly 1, NOT 4!
+
+    const u1Snap = await db.collection("subscribers").doc("u1").get();
+    assert.equal(u1Snap.get("activeOnline"), true);
+    assert.equal(u1Snap.get("hasMonitoringSnapshot"), true);
+
+    const u2Snap = await db.collection("subscribers").doc("u2").get();
+    assert.equal(u2Snap.get("activeOnline"), false);
+    assert.equal(u2Snap.get("hasMonitoringSnapshot"), true);
+    assert.equal(u2Snap.get("monitoringStatus"), "Disconnected");
+
+    const u3Snap = await db.collection("subscribers").doc("u3").get();
+    assert.equal(u3Snap.get("activeOnline"), false);
+    assert.equal(u3Snap.get("hasMonitoringSnapshot"), false); // Not in monitoring! Must NOT be classified as offline
+  } finally {
+    if (prevKey === undefined) delete process.env.CLOUD_CONNECT_MASTER_KEY;
+    else process.env.CLOUD_CONNECT_MASTER_KEY = prevKey;
+  }
+});
+
+test("Strict Monitoring Classification: exact Online/Connected and Offline/Disconnected only, excluding non-standard statuses", async () => {
+  assert.equal(classifyMonitoringStatus("Online"), "ONLINE");
+  assert.equal(classifyMonitoringStatus("Connected"), "ONLINE");
+  assert.equal(classifyMonitoringStatus("  connected  "), "ONLINE");
+  assert.equal(classifyMonitoringStatus("Offline"), "OFFLINE");
+  assert.equal(classifyMonitoringStatus("Disconnected"), "OFFLINE");
+  assert.equal(classifyMonitoringStatus("  DISCONNECTED "), "OFFLINE");
+
+  for (const excluded of [
+    "Suspended",
+    "Inactive",
+    "Down",
+    "Up",
+    "Running",
+    "Active",
+    "true",
+    "false",
+    "yes",
+    "no",
+    "Not Connected",
+    "Online Soon",
+    "Offline Pending",
+    "",
+    "UnknownStatus",
+  ]) {
+    assert.equal(
+      classifyMonitoringStatus(excluded),
+      "UNKNOWN",
+      `Expected '${excluded}' to be UNKNOWN`
+    );
+  }
+
+  const html = `
+    <table>
+      <tr><th>SL</th><th>ID/IP</th><th>Status</th></tr>
+      <tr><td>1</td><td>user.connected</td><td>Connected</td></tr>
+      <tr><td>2</td><td>user.online</td><td>Online</td></tr>
+      <tr><td>3</td><td>user.disconnected</td><td>Disconnected</td></tr>
+      <tr><td>4</td><td>user.offline</td><td>Offline</td></tr>
+      <tr><td>5</td><td>user.active</td><td>Active</td></tr>
+      <tr><td>6</td><td>user.empty</td><td></td></tr>
+      <tr><td>7</td><td>user.unknown</td><td>UnknownStatus</td></tr>
+      <tr><td>8</td><td>user.suspended</td><td>Suspended</td></tr>
+      <tr><td>9</td><td>user.inactive</td><td>Inactive</td></tr>
+      <tr><td>10</td><td>user.down</td><td>Down</td></tr>
+      <tr><td>11</td><td>user.up</td><td>Up</td></tr>
+      <tr><td>12</td><td>user.running</td><td>Running</td></tr>
+      <tr><td>13</td><td>user.true</td><td>true</td></tr>
+      <tr><td>14</td><td>user.false</td><td>false</td></tr>
+      <tr><td>15</td><td>user.yes</td><td>yes</td></tr>
+      <tr><td>16</td><td>user.no</td><td>no</td></tr>
+      <tr><td>17</td><td>user.notconn</td><td>Not Connected</td></tr>
+    </table>
+  `;
+  const mon = extractMonitoringFromHtml(html, 1_700_000_000_000);
+  assert.equal(mon["user_connected"].activeOnline, true);
+  assert.equal(mon["user_online"].activeOnline, true);
+  assert.equal(mon["user_disconnected"].activeOnline, false);
+  assert.equal(mon["user_offline"].activeOnline, false);
+  assert.equal(mon["user_active"].activeOnline, false);
+  assert.equal(mon["user_empty"].activeOnline, false);
+  assert.equal(mon["user_empty"].monitoringStatus, "");
+  assert.equal(mon["user_unknown"].activeOnline, false);
+  assert.equal(mon["user_suspended"].activeOnline, false);
+  assert.equal(mon["user_inactive"].activeOnline, false);
+  assert.equal(mon["user_down"].activeOnline, false);
+  assert.equal(mon["user_up"].activeOnline, false);
+  assert.equal(mon["user_running"].activeOnline, false);
+  assert.equal(mon["user_true"].activeOnline, false);
+  assert.equal(mon["user_false"].activeOnline, false);
+  assert.equal(mon["user_yes"].activeOnline, false);
+  assert.equal(mon["user_no"].activeOnline, false);
+  assert.equal(mon["user_notconn"].activeOnline, false);
+
+  // SyncEngine integration test: mixed ONLINE, OFFLINE, and excluded statuses together
+  const prevKey = process.env.CLOUD_CONNECT_MASTER_KEY;
+  process.env.CLOUD_CONNECT_MASTER_KEY = TEST_MASTER_KEY;
+  try {
+    const db = createMemoryFirestore({
+      "cloud_accounts/admin_13": {
+        userId: "admin_13",
+        email: "admin@rocket.net",
+        role: "ADMIN",
+        activePanelId: "",
+        syncStatus: "DISCONNECTED",
+      },
+    });
+
+    const excludedStatuses = [
+      ["user_active", "Active"],
+      ["user_suspended", "Suspended"],
+      ["user_inactive", "Inactive"],
+      ["user_down", "Down"],
+      ["user_up", "Up"],
+      ["user_running", "Running"],
+      ["user_true", "true"],
+      ["user_false", "false"],
+      ["user_yes", "yes"],
+      ["user_no", "no"],
+      ["user_notconn", "Not Connected"],
+      ["user_empty", ""],
+    ];
+
+    const subscribers = [
+      { subscriberKey: "user_connected", subscriberId: "user.connected", customerName: "C1", phoneNumber: "017", packageName: "P", monthlyFeeBdt: 500, dueAmountBdt: 0, billingCycle: "M", connectionStatus: "ACTIVE", rawPanelStatus: "Active", zoneArea: "", subZoneBox: "", connectionType: "PPPoE", ipAddress: "", macAddress: "" },
+      { subscriberKey: "user_disconnected", subscriberId: "user.disconnected", customerName: "C2", phoneNumber: "017", packageName: "P", monthlyFeeBdt: 500, dueAmountBdt: 0, billingCycle: "M", connectionStatus: "ACTIVE", rawPanelStatus: "Active", zoneArea: "", subZoneBox: "", connectionType: "PPPoE", ipAddress: "", macAddress: "" },
+      { subscriberKey: "user_online", subscriberId: "user.online", customerName: "C3", phoneNumber: "017", packageName: "P", monthlyFeeBdt: 500, dueAmountBdt: 0, billingCycle: "M", connectionStatus: "ACTIVE", rawPanelStatus: "Active", zoneArea: "", subZoneBox: "", connectionType: "PPPoE", ipAddress: "", macAddress: "" },
+      { subscriberKey: "user_offline", subscriberId: "user.offline", customerName: "C4", phoneNumber: "017", packageName: "P", monthlyFeeBdt: 500, dueAmountBdt: 0, billingCycle: "M", connectionStatus: "ACTIVE", rawPanelStatus: "Active", zoneArea: "", subZoneBox: "", connectionType: "PPPoE", ipAddress: "", macAddress: "" },
+      ...excludedStatuses.map(([k], i) => ({
+        subscriberKey: k,
+        subscriberId: `u.${k}`,
+        customerName: `Ex${i}`,
+        phoneNumber: "017",
+        packageName: "P",
+        monthlyFeeBdt: 500,
+        dueAmountBdt: 0,
+        billingCycle: "M",
+        connectionStatus: "ACTIVE",
+        rawPanelStatus: "Active",
+        zoneArea: "",
+        subZoneBox: "",
+        connectionType: "PPPoE",
+        ipAddress: "",
+        macAddress: "",
+      })),
+    ];
+
+    const monitoringByKey = {
+      user_connected: { subscriberKey: "user_connected", subscriberId: "user.connected", activeOnline: true, monitoringStatus: "Connected", liveIp: "10.0.0.1", uptime: "1h", callerIdMac: "", rxRate: "", txRate: "", rxTotal: "", txTotal: "", nasInterface: "", pingDetails: "", observedAtMs: 1_700_000_500_000 },
+      user_online: { subscriberKey: "user_online", subscriberId: "user.online", activeOnline: true, monitoringStatus: "Online", liveIp: "10.0.0.2", uptime: "1h", callerIdMac: "", rxRate: "", txRate: "", rxTotal: "", txTotal: "", nasInterface: "", pingDetails: "", observedAtMs: 1_700_000_500_000 },
+      user_disconnected: { subscriberKey: "user_disconnected", subscriberId: "user.disconnected", activeOnline: false, monitoringStatus: "Disconnected", liveIp: "", uptime: "0s", callerIdMac: "", rxRate: "", txRate: "", rxTotal: "", txTotal: "", nasInterface: "", pingDetails: "", observedAtMs: 1_700_000_500_000 },
+      user_offline: { subscriberKey: "user_offline", subscriberId: "user.offline", activeOnline: false, monitoringStatus: "Offline", liveIp: "", uptime: "0s", callerIdMac: "", rxRate: "", txRate: "", rxTotal: "", txTotal: "", nasInterface: "", pingDetails: "", observedAtMs: 1_700_000_500_000 },
+      user_absent: { subscriberKey: "user_absent", subscriberId: "user.absent", activeOnline: true, monitoringStatus: "Connected", liveIp: "10.0.0.4", uptime: "2h", callerIdMac: "", rxRate: "", txRate: "", rxTotal: "", txTotal: "", nasInterface: "", pingDetails: "", observedAtMs: 1_700_000_500_000 },
+    };
+    for (const [k, st] of excludedStatuses) {
+      monitoringByKey[k] = {
+        subscriberKey: k,
+        subscriberId: `u.${k}`,
+        activeOnline: st === "Up" || st === "Running" || st === "Active" || st === "true" || st === "yes", // even if upstream boolean was wrong, syncEngine must trust strict monitoringStatus!
+        monitoringStatus: st,
+        liveIp: "",
+        uptime: "",
+        callerIdMac: "",
+        rxRate: "",
+        txRate: "",
+        rxTotal: "",
+        txTotal: "",
+        nasInterface: "",
+        pingDetails: "",
+        observedAtMs: 1_700_000_500_000,
+      };
+    }
+
+    const mockPanel = {
+      async verifyAndProbe(creds) {
+        return {
+          authenticated: true,
+          normalizedBaseUrl: creds.panelUrl,
+          clientCount: subscribers.length,
+          onlineCount: 2,
+          offlineCount: 2,
+          message: "Probe ok",
+        };
+      },
+      async fetchFullSnapshot(creds) {
+        return {
+          normalizedBaseUrl: creds.panelUrl,
+          fetchedAtMs: 1_700_000_500_000,
+          subscribers,
+          monitoringByKey,
+        };
+      },
+    };
+
+    const engine = new CloudSyncEngine(db, null, mockPanel);
+    const syncRes = await engine.connectOrReplacePanel({
+      userId: "admin_13",
+      email: "admin@rocket.net",
+      displayName: "Admin",
+      panelName: "P1",
+      panelUrl: "https://rocketinternet.ispdigital.cloud",
+      username: "u",
+      password: "p",
+    });
+
+    const panelDoc = await db.collection("cloud_accounts").doc("admin_13").collection("panels").doc(syncRes.panelId).get();
+    assert.equal(panelDoc.get("onlineCount"), 3); // user_connected + user_online + user_absent
+    assert.equal(panelDoc.get("offlineCount"), 2); // user_disconnected + user_offline
+
+    // Empty monitoringStatus must never fabricate "Offline"
+    const emptySubSnap = await db.collection("subscribers").doc("user_empty").get();
+    assert.equal(emptySubSnap.get("activeOnline"), false);
+    assert.equal(emptySubSnap.get("monitoringStatus"), "");
+
+    // Excluded statuses like Up, Running, Active, true, yes must have activeOnline=false
+    for (const [k] of excludedStatuses) {
+      const snap = await db.collection("subscribers").doc(k).get();
+      assert.equal(snap.get("activeOnline"), false, `Expected ${k} activeOnline=false`);
+    }
+  } finally {
+    if (prevKey === undefined) delete process.env.CLOUD_CONNECT_MASTER_KEY;
+    else process.env.CLOUD_CONNECT_MASTER_KEY = prevKey;
   }
 });
 

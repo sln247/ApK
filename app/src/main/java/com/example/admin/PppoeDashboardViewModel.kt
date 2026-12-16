@@ -129,6 +129,7 @@ class PppoeDashboardViewModel(
                     c.copy(
                         activeOnline = existing.activeOnline,
                         hasMonitoringSnapshot = true,
+                        monitoringStatus = existing.monitoringStatus,
                         liveIp = c.liveIp.ifBlank { existing.liveIp },
                         uptime = c.uptime.ifBlank { existing.uptime },
                         callerIdMac = c.callerIdMac.ifBlank { existing.callerIdMac },
@@ -531,6 +532,12 @@ class PppoeDashboardViewModel(
         }
     }
 
+    enum class MonitoringClassification {
+        ONLINE,
+        OFFLINE,
+        UNKNOWN
+    }
+
     companion object {
         private val EXPLICIT_EXPIRED_REGEX = Regex("\\bexpired\\b", RegexOption.IGNORE_CASE)
         private val NEGATIVE_DAYS_REGEX = Regex("(?:^|\\s)(-\\d+)\\s*(?:days?|d)?\\b", RegexOption.IGNORE_CASE)
@@ -613,18 +620,36 @@ class PppoeDashboardViewModel(
         fun isSubscriberSuspended(subscriber: SyncedSubscriber): Boolean =
             isSubscriberSuspendedRaw(subscriber.connectionStatus, subscriber.rawPanelStatus)
 
+        fun normalizeMonitoringStatus(rawStatus: String?): String =
+            (rawStatus ?: "")
+                .trim()
+                .lowercase(Locale.US)
+                .replace(Regex("\\s+"), " ")
+
+        fun classifyMonitoringStatus(rawStatus: String?): MonitoringClassification =
+            when (normalizeMonitoringStatus(rawStatus)) {
+                "online", "connected" -> MonitoringClassification.ONLINE
+                "offline", "disconnected" -> MonitoringClassification.OFFLINE
+                else -> MonitoringClassification.UNKNOWN
+            }
+
         fun isSubscriberActiveForDashboard(
             subscriber: SyncedSubscriber,
             hasMonitoringData: Boolean,
             nowMillis: Long = System.currentTimeMillis()
         ): Boolean {
-            return if (hasMonitoringData) {
-                subscriber.activeOnline && !isSubscriberSuspended(subscriber)
-            } else {
-                // Without live Monitoring data, Active (Online) cannot be confirmed yet;
-                // non-expired ACTIVE users are counted under Offline instead.
-                false
+            if (!hasMonitoringData) return false
+            if (!subscriber.hasMonitoringSnapshot) return false
+            // Require valid monitoring timestamp (not stale)
+            if (subscriber.monitoringUpdatedAtMs <= 0L || (nowMillis - subscriber.monitoringUpdatedAtMs) > 12 * 3600 * 1000L) {
+                return false
             }
+            // Online filter must accept only exact normalized Online / Connected monitoring statuses.
+            if (classifyMonitoringStatus(subscriber.monitoringStatus) != MonitoringClassification.ONLINE) {
+                return false
+            }
+
+            return subscriber.activeOnline
         }
 
         fun isSubscriberOfflineForDashboard(
@@ -632,13 +657,16 @@ class PppoeDashboardViewModel(
             hasMonitoringData: Boolean,
             nowMillis: Long = System.currentTimeMillis()
         ): Boolean {
-            if (isSubscriberSuspended(subscriber)) return false
-            return if (hasMonitoringData) {
-                !subscriber.activeOnline
-            } else {
-                ConnectionStatus.fromRaw(subscriber.connectionStatus) == ConnectionStatus.ACTIVE &&
-                    !isSubscriberExpired(subscriber, nowMillis)
+            if (!hasMonitoringData) return false
+            if (!subscriber.hasMonitoringSnapshot) return false
+            // Require valid monitoring timestamp (not stale)
+            if (subscriber.monitoringUpdatedAtMs <= 0L || (nowMillis - subscriber.monitoringUpdatedAtMs) > 12 * 3600 * 1000L) {
+                return false
             }
+            if (subscriber.activeOnline) return false
+
+            // Offline filter must accept only exact normalized Offline / Disconnected monitoring statuses.
+            return classifyMonitoringStatus(subscriber.monitoringStatus) == MonitoringClassification.OFFLINE
         }
 
         fun filterSubscribers(

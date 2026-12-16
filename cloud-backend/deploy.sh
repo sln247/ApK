@@ -9,7 +9,7 @@ EXPECTED_BASE_URL="https://${REGION}-${PROJECT_ID}.cloudfunctions.net/${FUNCTION
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 
-DEPLOY_ONLY="${DEPLOY_ONLY:-functions,firestore:rules}"
+DEPLOY_ONLY="${DEPLOY_ONLY:-firestore:rules}"
 
 echo "==> Rocket Cloud Connect Deployment (${PROJECT_ID} / ${REGION} / target=${DEPLOY_ONLY})"
 
@@ -23,7 +23,7 @@ if [ ! -f "${REPO_ROOT}/firebase.json" ] || [ ! -f "${REPO_ROOT}/firestore.rules
   exit 1
 fi
 
-EXPECTED_PROJECT="$(node -e "console.log(require('${REPO_ROOT}/.firebaserc').projects.default)")"
+EXPECTED_PROJECT="$(node -e 'const fs=require("node:fs"); const p=JSON.parse(fs.readFileSync(process.argv[1],"utf8")); console.log(p.projects.default)' "${REPO_ROOT}/.firebaserc")"
 if [ "${PROJECT_ID}" != "${EXPECTED_PROJECT}" ]; then
   echo "ERROR: FIREBASE_PROJECT_ID (${PROJECT_ID}) mismatches .firebaserc (${EXPECTED_PROJECT})." >&2
   exit 1
@@ -68,9 +68,16 @@ echo "==> Deploying (${DEPLOY_ONLY})..."
 firebase --project "${PROJECT_ID}" --config "${REPO_ROOT}/firebase.json" \
   deploy --only "${DEPLOY_ONLY}" --non-interactive --force
 
-if [[ "${DEPLOY_ONLY}" == *"functions"* ]]; then
-  echo "==> Verifying live health endpoint: ${EXPECTED_BASE_URL}/health"
-  HEALTH_JSON="$(curl -fsS --max-time 20 "${EXPECTED_BASE_URL}/health")"
+CHECK_BASE_URL="${CLOUD_CONNECT_BASE_URL:-https://rocket-isp-cloud-backend.onrender.com}"
+if [ -n "${CHECK_BASE_URL}" ]; then
+  CHECK_BASE_URL="${CHECK_BASE_URL%/}"
+elif [[ "${DEPLOY_ONLY}" == *"functions"* ]]; then
+  CHECK_BASE_URL="${EXPECTED_BASE_URL}"
+fi
+
+if [ -n "${CHECK_BASE_URL}" ]; then
+  echo "==> Verifying live health endpoint: ${CHECK_BASE_URL}/health"
+  HEALTH_JSON="$(curl -fsS --retry 4 --retry-delay 5 --retry-all-errors --max-time 30 "${CHECK_BASE_URL}/health")"
   echo "Health response: ${HEALTH_JSON}"
 
   if ! printf '%s' "${HEALTH_JSON}" | grep -q '"ok":true'; then

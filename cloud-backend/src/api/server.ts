@@ -3,9 +3,9 @@ import express, { Request, Response, NextFunction } from "express";
 import { Auth } from "firebase-admin/auth";
 import { FieldValue, Firestore } from "firebase-admin/firestore";
 import { Messaging } from "firebase-admin/messaging";
-import { CloudSyncEngine } from "../sync/syncEngine";
+import { CloudSyncEngine, isPanelAuthError } from "../sync/syncEngine";
 import { assertSafePanelUrl, isMasterKeyConfigured } from "../crypto/vault";
-import { IspPanelClient } from "../panel/ispPanelClient";
+import { IspPanelClient, PanelDiagnosticError } from "../panel/ispPanelClient";
 import { isSupportedAppId, UpdateManager } from "../updates/updateManager";
 
 export interface AuthenticatedUser {
@@ -125,7 +125,77 @@ export function createCloudConnectApp(deps: {
   app.get("/v1/cloud/status", requireAuth, async (req: AuthenticatedRequest, res: Response) => {
     const user = req.authUser!;
     const admin = await isVerifiedAdmin(user);
-    const snap = await deps.db.collection("cloud_accounts").doc(user.uid).get();
+    const accountRef = deps.db.collection("cloud_accounts").doc(user.uid);
+    const snap = await accountRef.get();
+    const panelsSnap = await accountRef.collection("panels").get();
+    const panels = panelsSnap.docs.map((doc) => {
+      const data = doc.data() || {};
+      return {
+        panelId: String(data.panelId || doc.id),
+        userId: String(data.userId || user.uid),
+        panelName: String(data.panelName || ""),
+        panelUrl: String(data.panelUrl || ""),
+        panelUsername: String(data.panelUsername || ""),
+        status: String(data.status || "DISCONNECTED"),
+        credentialStatus: String(data.credentialStatus || "UNSET"),
+        lastSuccessfulConnectionMs: Number(data.lastSuccessfulConnectionMs || 0),
+        lastSyncAtMs: Number(data.lastSyncAtMs || 0),
+        lastSyncError: String(data.lastSyncError || ""),
+        subscriberCount: Number(data.subscriberCount || 0),
+        onlineCount: Number(data.onlineCount || 0),
+        offlineCount: Number(data.offlineCount || 0),
+        archivedAtMs: Number(data.archivedAtMs || 0),
+      };
+    });
+
+    const recordedActiveId = snap.exists ? String(snap.get("activePanelId") || "") : "";
+    const activePanel =
+      panels.find((p) => recordedActiveId && p.panelId === recordedActiveId) ||
+      panels.find((p) => p.status === "ACTIVE" || p.status === "AUTH_REQUIRED") ||
+      null;
+    const effectiveActivePanelId = activePanel?.panelId || recordedActiveId;
+    const rawSyncStatus = snap.exists ? String(snap.get("syncStatus") || "DISCONNECTED") : "DISCONNECTED";
+    const rawConnectionStatus = snap.exists ? String(snap.get("connectionStatus") || "") : "";
+    const syncErrorMessage = String(
+      activePanel?.lastSyncError || (snap.exists ? snap.get("syncErrorMessage") || "" : "")
+    );
+    const lastSyncAtMs = Math.max(
+      snap.exists ? Number(snap.get("lastSyncAtMs") || 0) : 0,
+      activePanel?.lastSyncAtMs || 0
+    );
+
+    const connectionStatus = (() => {
+      if (
+        activePanel?.status === "AUTH_REQUIRED" ||
+        activePanel?.credentialStatus === "AUTH_FAILED" ||
+        rawConnectionStatus === "AUTH_REQUIRED" ||
+        rawSyncStatus === "PANEL_AUTH_REQUIRED"
+      ) {
+        return "AUTH_REQUIRED";
+      }
+      if (
+        activePanel?.status === "ACTIVE" ||
+        (effectiveActivePanelId &&
+          (rawConnectionStatus === "CONNECTED" ||
+            rawSyncStatus === "CONNECTED" ||
+            rawSyncStatus === "SYNCING"))
+      ) {
+        return "CONNECTED";
+      }
+      if (rawConnectionStatus) return rawConnectionStatus;
+      return "DISCONNECTED";
+    })();
+
+    const lastSyncStatus = (() => {
+      const stored = snap.exists ? String(snap.get("lastSyncStatus") || "") : "";
+      if (connectionStatus === "AUTH_REQUIRED") return "AUTH_REQUIRED";
+      if (stored) return stored;
+      if (syncErrorMessage) return "FAILED";
+      if (lastSyncAtMs > 0) return "SYNCED";
+      if (rawSyncStatus === "ERROR") return "FAILED";
+      return "IDLE";
+    })();
+
     res.json({
       ok: true,
       userId: user.uid,
@@ -133,10 +203,19 @@ export function createCloudConnectApp(deps: {
       emailVerified: user.emailVerified,
       role: admin ? "ADMIN" : "CUSTOMER",
       adminAuthorized: admin,
-      activePanelId: snap.exists ? String(snap.get("activePanelId") || "") : "",
-      syncStatus: snap.exists ? String(snap.get("syncStatus") || "DISCONNECTED") : "DISCONNECTED",
-      lastSyncAtMs: snap.exists ? Number(snap.get("lastSyncAtMs") || 0) : 0,
+      activePanelId: effectiveActivePanelId,
+      connectionStatus,
+      syncStatus: connectionStatus === "AUTH_REQUIRED"
+        ? "PANEL_AUTH_REQUIRED"
+        : connectionStatus === "CONNECTED"
+        ? "CONNECTED"
+        : rawSyncStatus,
+      lastSyncStatus,
+      syncErrorMessage,
+      lastSyncAtMs,
       lastBackupAtMs: snap.exists ? Number(snap.get("lastBackupAtMs") || 0) : 0,
+      activePanel,
+      panels,
       vaultConfigured: isMasterKeyConfigured(),
       region: "asia-southeast1",
       databaseId: configuredDatabaseId,
@@ -157,6 +236,8 @@ export function createCloudConnectApp(deps: {
         role: admin ? "ADMIN" : "CUSTOMER",
         activePanelId: "",
         syncStatus: "DISCONNECTED",
+        connectionStatus: "DISCONNECTED",
+        lastSyncStatus: "IDLE",
         syncErrorMessage: "",
         lastSyncAtMs: 0,
         lastBackupAtMs: 0,
@@ -203,8 +284,13 @@ export function createCloudConnectApp(deps: {
       });
       res.json({ ok: true, ...result });
     } catch (err) {
+      const diagErr = err instanceof PanelDiagnosticError ? err : null;
       res.status(400).json({
         ok: false,
+        authRequired: isPanelAuthError(err),
+        code: diagErr?.code || (isPanelAuthError(err) ? "INVALID_CREDENTIALS" : "BACKEND_API_ERROR"),
+        statusLabel: diagErr?.statusLabel || (isPanelAuthError(err) ? "Invalid Credentials" : "Backend/API Error"),
+        failedStep: diagErr?.failedStep || "PANEL_CONNECT",
         error: err instanceof Error ? err.message : "Panel authentication failed.",
       });
     }
@@ -213,23 +299,90 @@ export function createCloudConnectApp(deps: {
   app.post("/v1/cloud/panels/test", requireAuth, async (req: AuthenticatedRequest, res: Response) => {
     const user = req.authUser!;
     if (!(await isVerifiedAdmin(user))) {
-      res.status(403).json({ error: "Admin authorization required." });
+      res.status(403).json({
+        ok: false,
+        code: "BACKEND_API_ERROR",
+        statusLabel: "Backend/API Error",
+        failedStep: "ADMIN_AUTH",
+        error: "Admin authorization required.",
+      });
       return;
     }
     const { panelUrl, panelUsername, panelPassword, apiKey } = req.body || {};
-    try {
-      assertSafePanelUrl(String(panelUrl || ""));
-      const probe = await panelClient.verifyAndProbe({
-        panelUrl: String(panelUrl),
-        username: String(panelUsername || ""),
-        password: String(panelPassword || ""),
-        apiKey: typeof apiKey === "string" ? apiKey : undefined,
-      });
-      res.json({ ok: true, ...probe });
-    } catch (err) {
+    if (
+      typeof panelUrl !== "string" ||
+      typeof panelUsername !== "string" ||
+      typeof panelPassword !== "string" ||
+      panelUrl.trim().length < 1 ||
+      panelUsername.trim().length < 1 ||
+      panelPassword.length < 1
+    ) {
       res.status(400).json({
         ok: false,
-        error: err instanceof Error ? err.message : "Connection test failed.",
+        code: "LOGIN_FORM_MISMATCH",
+        statusLabel: "Login Form Mismatch",
+        failedStep: "INPUT_VALIDATION",
+        error: "panelUrl, panelUsername, and panelPassword are required.",
+      });
+      return;
+    }
+    try {
+      assertSafePanelUrl(panelUrl);
+      const probe = await panelClient.verifyAndProbe({
+        panelUrl,
+        username: panelUsername,
+        password: panelPassword,
+        apiKey: typeof apiKey === "string" ? apiKey : undefined,
+      });
+      res.json({
+        ok: true,
+        ...probe,
+        code: probe.code || "AUTH_SUCCESS",
+        statusLabel: probe.statusLabel || "Authentication Successful",
+      });
+    } catch (err) {
+      if (err instanceof PanelDiagnosticError) {
+        const httpStatus =
+          err.code === "CONNECTION_TIMEOUT"
+            ? 504
+            : err.code === "DASHBOARD_ACCESS_FAILED" || err.code === "BACKEND_API_ERROR"
+            ? 502
+            : err.code === "INVALID_CREDENTIALS" ||
+              err.code === "CSRF_VALIDATION_FAILED" ||
+              err.code === "SESSION_COOKIE_FAILED"
+            ? 401
+            : 400;
+        res.status(httpStatus).json({
+          ok: false,
+          authenticated: false,
+          code: err.code,
+          statusLabel: err.statusLabel,
+          failedStep: err.failedStep,
+          error: err.message,
+          diagnostics: err.diagnostics || null,
+        });
+        return;
+      }
+      const msg = err instanceof Error ? err.message : "Connection test failed.";
+      const lower = msg.toLowerCase();
+      const fallbackCode = lower.includes("timeout")
+        ? "CONNECTION_TIMEOUT"
+        : isPanelAuthError(err)
+        ? "INVALID_CREDENTIALS"
+        : "BACKEND_API_ERROR";
+      const fallbackLabel =
+        fallbackCode === "CONNECTION_TIMEOUT"
+          ? "Connection Timeout"
+          : fallbackCode === "INVALID_CREDENTIALS"
+          ? "Invalid Credentials"
+          : "Backend/API Error";
+      res.status(400).json({
+        ok: false,
+        authenticated: false,
+        code: fallbackCode,
+        statusLabel: fallbackLabel,
+        failedStep: "PANEL_TEST",
+        error: msg,
       });
     }
   });
@@ -252,10 +405,11 @@ export function createCloudConnectApp(deps: {
       res.status(404).json({ error: "Target panel configuration not found." });
       return;
     }
-    const activePanels = await accountRef.collection("panels").where("status", "==", "ACTIVE").get();
+    const activePanels = await accountRef.collection("panels").get();
     const nowMs = Date.now();
     for (const doc of activePanels.docs) {
-      if (doc.id !== panelId) {
+      const st = String(doc.get("status") || "");
+      if (doc.id !== panelId && (st === "ACTIVE" || st === "AUTH_REQUIRED")) {
         await doc.ref.update({
           status: "ARCHIVED",
           archivedAtMs: nowMs,
@@ -271,9 +425,11 @@ export function createCloudConnectApp(deps: {
     await accountRef.update({
       activePanelId: panelId,
       syncStatus: "CONNECTED",
+      connectionStatus: "CONNECTED",
+      syncErrorMessage: String(targetSnap.get("lastSyncError") || ""),
       updatedAt: FieldValue.serverTimestamp(),
     });
-    res.json({ ok: true, activePanelId: panelId });
+    res.json({ ok: true, activePanelId: panelId, connectionStatus: "CONNECTED" });
   });
 
   app.post("/v1/cloud/panels/disconnect", requireAuth, async (req: AuthenticatedRequest, res: Response) => {
@@ -303,6 +459,9 @@ export function createCloudConnectApp(deps: {
     await accountRef.update({
       activePanelId: "",
       syncStatus: "DISCONNECTED",
+      connectionStatus: "DISCONNECTED",
+      lastSyncStatus: "IDLE",
+      syncErrorMessage: "",
       updatedAt: FieldValue.serverTimestamp(),
     });
     res.json({ ok: true });
@@ -322,10 +481,19 @@ export function createCloudConnectApp(deps: {
     }
     try {
       const outcome = await syncEngine.syncPanelWithRetry(user.uid, panelId, "MANUAL_ADMIN_TRIGGER");
-      res.json({ ok: true, ...outcome });
+      res.json({
+        ok: true,
+        connectionStatus: "CONNECTED",
+        syncStatus: "SYNCED",
+        ...outcome,
+      });
     } catch (err) {
+      const authRequired = isPanelAuthError(err);
       res.status(502).json({
         ok: false,
+        authRequired,
+        connectionStatus: authRequired ? "AUTH_REQUIRED" : "CONNECTED",
+        syncStatus: authRequired ? "AUTH_REQUIRED" : "FAILED",
         error: err instanceof Error ? err.message : "Sync failed.",
       });
     }

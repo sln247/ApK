@@ -1,5 +1,8 @@
 package com.example
 
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
@@ -21,7 +24,11 @@ import com.example.cloudconnect.CloudConnectRepository
 import com.example.cloudconnect.CloudDeviceInfo
 import com.example.cloudconnect.CloudSyncLogEntry
 import com.example.cloudconnect.IspPanelConfig
+import com.example.cloudconnect.PanelTestOutcome
+import com.example.cloudconnect.PanelTestUiState
+import com.example.cloudconnect.resolveCloudStatuses
 import com.example.ui.theme.RocketIspTheme
+import org.json.JSONObject
 import com.google.firebase.FirebaseApp
 import com.google.firebase.FirebaseOptions
 import org.junit.Assert.assertEquals
@@ -234,13 +241,17 @@ class CloudConnectTest {
     }
 
     @Test
-    fun unconfiguredRepository_neverFakesBackendConfigured() {
+    fun defaultRenderUrl_isConfiguredInBuildConfigAndValid() {
         val ctx = ApplicationProvider.getApplicationContext<android.content.Context>()
         val repo = CloudConnectRepository(ctx)
         repo.clearCustomBackendUrl()
-        if (BuildConfig.CLOUD_CONNECT_BASE_URL.isBlank()) {
-            assertFalse(repo.isBackendConfigured())
-        }
+        assertEquals(CloudConnectRepository.DEFAULT_RENDER_BACKEND_URL, BuildConfig.CLOUD_CONNECT_BASE_URL)
+        assertTrue(repo.isBackendConfigured())
+        assertEquals("https://rocket-isp-cloud-backend.onrender.com", repo.backendBaseUrl)
+        assertEquals(
+            "https://rocket-isp-cloud-backend.onrender.com",
+            CloudConnectRepository.validateBackendBaseUrl("https://rocket-isp-cloud-backend.onrender.com/health").getOrNull()
+        )
     }
 
     @Test
@@ -282,4 +293,305 @@ class CloudConnectTest {
             .performClick()
         assertEquals(CloudConnectRepository.DEFAULT_FIREBASE_FUNCTIONS_URL, verifiedUrl)
     }
+
+    @Test
+    fun resolveCloudStatuses_decouplesConnectionFromSyncStatus() {
+        val disconnected = resolveCloudStatuses(account = null, activePanel = null, isSyncing = false)
+        assertEquals("DISCONNECTED", disconnected.connectionStatus)
+        assertEquals("IDLE", disconnected.syncStatus)
+
+        val connectedSyncFailed = resolveCloudStatuses(
+            account = CloudAccountProfile(
+                userId = "admin_1",
+                activePanelId = "pnl_1",
+                syncStatus = "ERROR",
+                connectionStatus = "CONNECTED",
+                lastSyncStatus = "FAILED",
+                syncErrorMessage = "Gateway timeout"
+            ),
+            activePanel = IspPanelConfig(
+                panelId = "pnl_1",
+                status = "ACTIVE",
+                credentialStatus = "VAULT_ENCRYPTED",
+                lastSyncError = "Gateway timeout"
+            ),
+            isSyncing = false
+        )
+        assertEquals("CONNECTED", connectedSyncFailed.connectionStatus)
+        assertEquals("FAILED", connectedSyncFailed.syncStatus)
+        assertEquals("Gateway timeout", connectedSyncFailed.syncError)
+
+        val authRequired = resolveCloudStatuses(
+            account = CloudAccountProfile(
+                userId = "admin_1",
+                activePanelId = "pnl_1",
+                syncStatus = "PANEL_AUTH_REQUIRED",
+                connectionStatus = "AUTH_REQUIRED"
+            ),
+            activePanel = IspPanelConfig(
+                panelId = "pnl_1",
+                status = "AUTH_REQUIRED",
+                credentialStatus = "AUTH_FAILED",
+                lastSyncError = "ISP Panel rejected credentials"
+            ),
+            isSyncing = false
+        )
+        assertEquals("AUTH_REQUIRED", authRequired.connectionStatus)
+        assertEquals("AUTH_REQUIRED", authRequired.syncStatus)
+    }
+
+    @Test
+    fun parseStatusSnapshot_extractsActivePanelAndDecoupledStatuses() {
+        val json = JSONObject(
+            """
+            {
+              "ok": true,
+              "userId": "admin_uid",
+              "email": "admin@rocket.net",
+              "role": "ADMIN",
+              "adminAuthorized": true,
+              "activePanelId": "pnl_1",
+              "connectionStatus": "CONNECTED",
+              "syncStatus": "CONNECTED",
+              "lastSyncStatus": "FAILED",
+              "syncErrorMessage": "Timeout reading table",
+              "vaultConfigured": true,
+              "panels": [
+                {
+                  "panelId": "pnl_1",
+                  "userId": "admin_uid",
+                  "panelName": "Rocket Main Panel",
+                  "panelUrl": "https://rocketinternet.ispdigital.cloud",
+                  "panelUsername": "reseller_admin",
+                  "status": "ACTIVE",
+                  "credentialStatus": "VAULT_ENCRYPTED",
+                  "lastSyncError": "Timeout reading table",
+                  "subscriberCount": 42,
+                  "onlineCount": 30
+                }
+              ]
+            }
+            """.trimIndent()
+        )
+        val snapshot = CloudConnectRepository.parseStatusSnapshot(
+            "https://rocket-isp-cloud-backend.onrender.com",
+            json
+        )
+        assertEquals("CONNECTED", snapshot.account.connectionStatus)
+        assertEquals("FAILED", snapshot.account.lastSyncStatus)
+        assertEquals(1, snapshot.panels.size)
+        assertEquals("ACTIVE", snapshot.panels.first().status)
+    }
+
+    @Test
+    fun cloudConnectTab_updatesReactivelyFromDisconnectedToConnectedWithFailedSyncAndAuthRequired() {
+        var accountState by mutableStateOf<CloudAccountProfile?>(null)
+        var panelsState by mutableStateOf<List<IspPanelConfig>>(emptyList())
+
+        composeRule.setContent {
+            RocketIspTheme {
+                CloudConnectTab(
+                    account = accountState,
+                    panels = panelsState,
+                    devices = emptyList(),
+                    backups = emptyList(),
+                    syncLogs = emptyList(),
+                    currentDeviceId = "dev_1",
+                    isBackendConfigured = true,
+                    isBusy = false,
+                    onTestPanel = { _, _, _, _ -> },
+                    onConnectOrReplacePanel = { _, _, _, _, _, _ -> },
+                    onSwitchPanel = {},
+                    onDisconnectPanel = {},
+                    onTriggerServerSync = {},
+                    onCreateBackup = {},
+                    onRestoreBackup = { _, _ -> },
+                    onRevokeDevice = {},
+                    onDeleteCloudData = {},
+                    backendBaseUrl = "https://rocket-isp-cloud-backend.onrender.com"
+                )
+            }
+        }
+
+        val listNode = composeRule.onNodeWithTag("cloud_connect_tab_list")
+
+        // Initially DISCONNECTED and panel form is open
+        composeRule.onNodeWithTag("cloud_connect_connection_status").assertTextContains("DISCONNECTED")
+        listNode.performScrollToNode(hasTestTag("cloud_connect_panel_url_input"))
+        composeRule.onNodeWithTag("cloud_connect_panel_url_input").assertIsDisplayed()
+
+        // Dynamically connect with ACTIVE panel + FAILED initial sync -> must show CONNECTED + Sync: FAILED and auto-collapse form
+        accountState = CloudAccountProfile(
+            userId = "admin_1",
+            email = "admin@rocket.net",
+            activePanelId = "pnl_1",
+            syncStatus = "CONNECTED",
+            connectionStatus = "CONNECTED",
+            lastSyncStatus = "FAILED",
+            syncErrorMessage = "Panel HTML parse timeout"
+        )
+        panelsState = listOf(
+            IspPanelConfig(
+                panelId = "pnl_1",
+                userId = "admin_1",
+                panelName = "Rocket Main Panel",
+                panelUrl = "https://rocketinternet.ispdigital.cloud",
+                panelUsername = "reseller_admin",
+                status = "ACTIVE",
+                credentialStatus = "VAULT_ENCRYPTED",
+                lastSyncError = "Panel HTML parse timeout",
+                subscriberCount = 42,
+                onlineCount = 30
+            )
+        )
+        composeRule.waitForIdle()
+
+        listNode.performScrollToNode(hasTestTag("cloud_connect_status_card"))
+        composeRule.onNodeWithTag("cloud_connect_connection_status").assertTextContains("CONNECTED")
+        composeRule.onNodeWithTag("cloud_connect_sync_status").assertTextContains("Sync: FAILED")
+        composeRule.onNodeWithTag("cloud_connect_sync_error").assertTextContains("Panel HTML parse timeout", substring = true)
+        composeRule.onNodeWithTag("cloud_connect_panel_url_input").assertDoesNotExist()
+
+        // Dynamically transition to AUTH_REQUIRED -> must show AUTH_REQUIRED and reopen form
+        accountState = accountState?.copy(
+            syncStatus = "PANEL_AUTH_REQUIRED",
+            connectionStatus = "AUTH_REQUIRED",
+            lastSyncStatus = "AUTH_REQUIRED"
+        )
+        panelsState = listOf(
+            panelsState.first().copy(
+                status = "AUTH_REQUIRED",
+                credentialStatus = "AUTH_FAILED",
+                lastSyncError = "ISP Panel authentication required"
+            )
+        )
+        composeRule.waitForIdle()
+
+        listNode.performScrollToNode(hasTestTag("cloud_connect_status_card"))
+        composeRule.onNodeWithTag("cloud_connect_connection_status").assertTextContains("AUTH_REQUIRED")
+        composeRule.onNodeWithTag("cloud_connect_sync_status").assertTextContains("Sync: AUTH_REQUIRED")
+        listNode.performScrollToNode(hasTestTag("cloud_connect_panel_url_input"))
+        composeRule.onNodeWithTag("cloud_connect_panel_url_input").assertIsDisplayed()
+    }
+
+    @Test
+    fun parsePanelTestResponse_mapsAllDiagnosticCategories() {
+        val ok = CloudConnectRepository.parsePanelTestResponse(
+            200,
+            """{"ok":true,"authenticated":true,"code":"AUTH_SUCCESS","statusLabel":"Authentication Successful","clientCount":45,"onlineCount":32,"message":"Verified"}"""
+        )
+        assertTrue(ok.authenticated)
+        assertEquals("AUTH_SUCCESS", ok.code)
+        assertEquals("Authentication Successful", ok.statusLabel)
+        assertEquals(45, ok.clientCount)
+        assertEquals(32, ok.onlineCount)
+
+        val cases = listOf(
+            Triple(401, "INVALID_CREDENTIALS", "Invalid Credentials"),
+            Triple(400, "LOGIN_FORM_MISMATCH", "Login Form Mismatch"),
+            Triple(401, "CSRF_VALIDATION_FAILED", "CSRF Validation Failed"),
+            Triple(401, "SESSION_COOKIE_FAILED", "Session/Cookie Failed"),
+            Triple(502, "DASHBOARD_ACCESS_FAILED", "Dashboard Access Failed"),
+            Triple(504, "CONNECTION_TIMEOUT", "Connection Timeout"),
+            Triple(500, "BACKEND_API_ERROR", "Backend/API Error")
+        )
+        for ((status, code, label) in cases) {
+            val outcome = CloudConnectRepository.parsePanelTestResponse(
+                status,
+                """{"ok":false,"authenticated":false,"code":"$code","failedStep":"STEP","error":"Failure $code"}"""
+            )
+            assertFalse(outcome.authenticated)
+            assertEquals(code, outcome.code)
+            assertEquals(label, outcome.statusLabel)
+            assertEquals("STEP", outcome.failedStep)
+            assertEquals("Failure $code", outcome.message)
+        }
+    }
+
+    @Test
+    fun cloudConnectTab_rendersLoadingAndPersistentTestResultsWhileKeepingStatusDisconnectedUntilConnect() {
+        var testState by mutableStateOf<PanelTestUiState>(PanelTestUiState.Idle)
+        var dismissed = false
+
+        composeRule.setContent {
+            RocketIspTheme {
+                CloudConnectTab(
+                    account = null,
+                    panels = emptyList(),
+                    devices = emptyList(),
+                    backups = emptyList(),
+                    syncLogs = emptyList(),
+                    currentDeviceId = "dev_1",
+                    isBackendConfigured = true,
+                    isBusy = testState is PanelTestUiState.Testing,
+                    onTestPanel = { _, _, _, _ -> },
+                    onConnectOrReplacePanel = { _, _, _, _, _, _ -> },
+                    onSwitchPanel = {},
+                    onDisconnectPanel = {},
+                    onTriggerServerSync = {},
+                    onCreateBackup = {},
+                    onRestoreBackup = { _, _ -> },
+                    onRevokeDevice = {},
+                    onDeleteCloudData = {},
+                    backendBaseUrl = "https://rocket-isp-cloud-backend.onrender.com",
+                    panelTestState = testState,
+                    onDismissTestResult = {
+                        dismissed = true
+                        testState = PanelTestUiState.Idle
+                    },
+                    panelConnectionError = "Vault write rejected"
+                )
+            }
+        }
+
+        val listNode = composeRule.onNodeWithTag("cloud_connect_tab_list")
+        listNode.performScrollToNode(hasTestTag("cloud_connect_connection_error"))
+        composeRule.onNodeWithTag("cloud_connect_connection_error").performScrollTo().assertIsDisplayed()
+
+        // 1. Testing loading state
+        testState = PanelTestUiState.Testing("https://rocketinternet.ispdigital.cloud")
+        composeRule.waitForIdle()
+        listNode.performScrollToNode(hasTestTag("cloud_connect_test_result_card"))
+        composeRule.onNodeWithTag("cloud_connect_test_panel_button").performScrollTo().assertTextContains("Testing...")
+        composeRule.onNodeWithTag("cloud_connect_test_result_status").performScrollTo().assertTextContains("Testing ISP Panel Authentication...")
+
+        // 2. Authentication Successful result persists AND top Cloud Connect status stays DISCONNECTED
+        testState = PanelTestUiState.Result(
+            PanelTestOutcome(
+                authenticated = true,
+                code = "AUTH_SUCCESS",
+                statusLabel = "Authentication Successful",
+                message = "Authentication Successful for https://rocketinternet.ispdigital.cloud",
+                clientCount = 42,
+                onlineCount = 30
+            )
+        )
+        composeRule.waitForIdle()
+        listNode.performScrollToNode(hasTestTag("cloud_connect_test_result_card"))
+        composeRule.onNodeWithTag("cloud_connect_test_result_status").performScrollTo().assertTextContains("Authentication Successful")
+        composeRule.onNodeWithTag("cloud_connect_test_result_counts").performScrollTo().assertTextContains("Clients Found: 42  •  Online: 30")
+        listNode.performScrollToNode(hasTestTag("cloud_connect_status_card"))
+        composeRule.onNodeWithTag("cloud_connect_connection_status").performScrollTo().assertTextContains("DISCONNECTED")
+
+        // 3. Failure diagnostic result persists until dismissed
+        testState = PanelTestUiState.Result(
+            PanelTestOutcome(
+                authenticated = false,
+                code = "SESSION_COOKIE_FAILED",
+                statusLabel = "Session/Cookie Failed",
+                failedStep = "DASHBOARD_PROBE",
+                message = "ISP Panel session cookie was rejected when opening /MACResellerClient/Index."
+            )
+        )
+        composeRule.waitForIdle()
+        listNode.performScrollToNode(hasTestTag("cloud_connect_test_result_card"))
+        composeRule.onNodeWithTag("cloud_connect_test_result_status").performScrollTo().assertTextContains("Session/Cookie Failed")
+        composeRule.onNodeWithTag("cloud_connect_test_result_message").performScrollTo().assertTextContains("/MACResellerClient/Index", substring = true)
+
+        composeRule.onNodeWithTag("cloud_connect_test_result_dismiss").performScrollTo().performClick()
+        assertTrue(dismissed)
+        composeRule.onNodeWithTag("cloud_connect_test_result_card").assertDoesNotExist()
+    }
 }
+
+

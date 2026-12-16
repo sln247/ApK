@@ -698,20 +698,20 @@ class CustomerPortalLogicTest {
         val initial = awaitState { it.totalCount == 4 }
         assertEquals(4, initial.totalCount)
         assertEquals(0, initial.activeCount)
-        assertEquals(1, initial.offlineCount)
+        assertEquals(0, initial.offlineCount) // Strict: without monitoring data, offline is never derived from client list
         assertEquals(2, initial.suspendedCount)
         assertEquals(2, initial.expiredCount)
         assertEquals(1, initial.dueCount)
         assertEquals(4, initial.filteredSubscribers.size)
 
-        // Without live Monitoring data, non-expired ACTIVE users are shown under OFFLINE
+        // Without live Monitoring data, no client list records are classified as OFFLINE
         viewModel.selectAccountFilter(com.example.admin.PppoeAccountFilter.OFFLINE)
         val offlineState = awaitState {
-            it.selectedFilter == com.example.admin.PppoeAccountFilter.OFFLINE && it.filteredSubscribers.size == 1
+            it.selectedFilter == com.example.admin.PppoeAccountFilter.OFFLINE && it.filteredSubscribers.isEmpty()
         }
-        assertEquals("active_user", offlineState.filteredSubscribers.first().subscriberId)
+        assertEquals(0, offlineState.filteredSubscribers.size)
 
-        // Apply live Monitoring snapshot with active_user = Connected, suspended_user = Disconnected
+        // Apply live Monitoring snapshot with active_user = Connected, expired_date_user = Disconnected
         store.applyAutoSyncSnapshot(
             AutoSyncSnapshot(
                 hasActiveMonitoringSnapshot = true,
@@ -721,13 +721,19 @@ class CustomerPortalLogicTest {
                         liveIp = "10.10.20.5",
                         isConnected = true,
                         monitoringStatus = "Connected"
+                    ),
+                    ActiveMonitoringEntry(
+                        subscriberId = "expired_date_user",
+                        liveIp = "",
+                        isConnected = false,
+                        monitoringStatus = "Disconnected"
                     )
                 )
             )
         )
         val liveMonInitial = awaitState { it.hasMonitoringData && it.activeCount == 1 }
         assertEquals(1, liveMonInitial.activeCount)
-        assertEquals(1, liveMonInitial.offlineCount) // expired_date_user is non-suspended & offline
+        assertEquals(1, liveMonInitial.offlineCount) // Only expired_date_user (explicitly Disconnected in Monitoring) is counted as offline
 
         // Toggle Active (Connected)
         viewModel.selectAccountFilter(com.example.admin.PppoeAccountFilter.ACTIVE)
@@ -736,6 +742,13 @@ class CustomerPortalLogicTest {
         }
         assertEquals(com.example.admin.PppoeAccountFilter.ACTIVE, activeState.selectedFilter)
         assertEquals("active_user", activeState.filteredSubscribers.first().subscriberId)
+
+        // Toggle Offline (Explicitly Disconnected in Monitoring)
+        viewModel.selectAccountFilter(com.example.admin.PppoeAccountFilter.OFFLINE)
+        val offlineMonState = awaitState {
+            it.selectedFilter == com.example.admin.PppoeAccountFilter.OFFLINE && it.filteredSubscribers.size == 1
+        }
+        assertEquals("expired_date_user", offlineMonState.filteredSubscribers.first().subscriberId)
 
         // Toggle Suspended
         viewModel.selectAccountFilter(com.example.admin.PppoeAccountFilter.SUSPENDED)
@@ -1027,7 +1040,9 @@ class CustomerPortalLogicTest {
             connectionStatus = ConnectionStatus.DUE.name,
             rawPanelStatus = "Active",
             activeOnline = true,
-            hasMonitoringSnapshot = true
+            hasMonitoringSnapshot = true,
+            monitoringStatus = "Connected",
+            monitoringUpdatedAtMs = System.currentTimeMillis()
         )
         val offlineActiveBill = SyncedSubscriber(
             subscriberKey = "sl_offline",
@@ -1037,7 +1052,9 @@ class CustomerPortalLogicTest {
             connectionStatus = ConnectionStatus.ACTIVE.name,
             rawPanelStatus = "Active",
             activeOnline = false,
-            hasMonitoringSnapshot = true
+            hasMonitoringSnapshot = true,
+            monitoringStatus = "Disconnected",
+            monitoringUpdatedAtMs = System.currentTimeMillis()
         )
         val inactiveSubscriber = SyncedSubscriber(
             subscriberKey = "sl_inactive",
@@ -1049,7 +1066,7 @@ class CustomerPortalLogicTest {
             zoneArea = "North Zone",
             subZoneBox = "TJ-09",
             activeOnline = false,
-            hasMonitoringSnapshot = true
+            hasMonitoringSnapshot = false
         )
 
         val list = listOf(onlineSubscriber, offlineActiveBill, inactiveSubscriber)
@@ -2121,7 +2138,7 @@ class CustomerPortalLogicTest {
         val state = viewModel.uiState.first { it.totalCount == 53 && it.hasMonitoringData }
         assertEquals(53, state.totalCount)
         assertEquals(20, state.activeCount)
-        assertEquals(32, state.offlineCount)
+        assertEquals(20, state.offlineCount)
         assertEquals(1, state.suspendedCount)
         assertFalse(store.getLocalSubscribersSnapshot().first { it.subscriberKey == "jt_53" }.activeOnline)
     }
@@ -2233,5 +2250,200 @@ class CustomerPortalLogicTest {
         val updatedSub = store.getLocalSubscribersSnapshot().first { it.subscriberKey == "jt_102" }
         assertEquals("25 Mbps", updatedSub.rxRate)
         assertEquals("Avg 5 ms • 0% loss", updatedSub.pingDetails)
+    }
+
+    @Test
+    fun strictMonitoringClassification_acceptsOnlyOnlineConnectedAndOfflineDisconnected() = runTest {
+        val now = System.currentTimeMillis()
+        assertEquals(
+            PppoeDashboardViewModel.MonitoringClassification.ONLINE,
+            PppoeDashboardViewModel.classifyMonitoringStatus("Online")
+        )
+        assertEquals(
+            PppoeDashboardViewModel.MonitoringClassification.ONLINE,
+            PppoeDashboardViewModel.classifyMonitoringStatus("  connected ")
+        )
+        assertEquals(
+            PppoeDashboardViewModel.MonitoringClassification.OFFLINE,
+            PppoeDashboardViewModel.classifyMonitoringStatus("Offline")
+        )
+        assertEquals(
+            PppoeDashboardViewModel.MonitoringClassification.OFFLINE,
+            PppoeDashboardViewModel.classifyMonitoringStatus(" Disconnected ")
+        )
+
+        val excludedStatuses = listOf(
+            "Suspended",
+            "Inactive",
+            "Down",
+            "Up",
+            "Running",
+            "Active",
+            "true",
+            "false",
+            "yes",
+            "no",
+            "Not Connected",
+            "Online Soon",
+            "Offline Pending",
+            "",
+            "Unknown"
+        )
+        excludedStatuses.forEach { st ->
+            assertEquals(
+                "Expected '$st' to classify as UNKNOWN",
+                PppoeDashboardViewModel.MonitoringClassification.UNKNOWN,
+                PppoeDashboardViewModel.classifyMonitoringStatus(st)
+            )
+        }
+
+        val subs = mutableListOf(
+            SyncedSubscriber(
+                subscriberKey = "u_online",
+                subscriberId = "u_online",
+                customerName = "U Online",
+                packageName = "20M",
+                activeOnline = true,
+                hasMonitoringSnapshot = true,
+                monitoringStatus = "Online",
+                monitoringUpdatedAtMs = now
+            ),
+            SyncedSubscriber(
+                subscriberKey = "u_connected",
+                subscriberId = "u_connected",
+                customerName = "U Connected",
+                packageName = "20M",
+                activeOnline = true,
+                hasMonitoringSnapshot = true,
+                monitoringStatus = "Connected",
+                monitoringUpdatedAtMs = now
+            ),
+            SyncedSubscriber(
+                subscriberKey = "u_offline",
+                subscriberId = "u_offline",
+                customerName = "U Offline",
+                packageName = "20M",
+                activeOnline = false,
+                hasMonitoringSnapshot = true,
+                monitoringStatus = "Offline",
+                monitoringUpdatedAtMs = now
+            ),
+            SyncedSubscriber(
+                subscriberKey = "u_disconnected",
+                subscriberId = "u_disconnected",
+                customerName = "U Disconnected",
+                packageName = "20M",
+                activeOnline = false,
+                hasMonitoringSnapshot = true,
+                monitoringStatus = "Disconnected",
+                monitoringUpdatedAtMs = now
+            ),
+            SyncedSubscriber(
+                subscriberKey = "u_missing",
+                subscriberId = "u_missing",
+                customerName = "U Missing",
+                packageName = "20M",
+                activeOnline = false,
+                hasMonitoringSnapshot = false,
+                monitoringStatus = "Offline",
+                monitoringUpdatedAtMs = now
+            ),
+            SyncedSubscriber(
+                subscriberKey = "u_stale",
+                subscriberId = "u_stale",
+                customerName = "U Stale",
+                packageName = "20M",
+                activeOnline = false,
+                hasMonitoringSnapshot = true,
+                monitoringStatus = "Offline",
+                monitoringUpdatedAtMs = now - (13 * 3600 * 1000L)
+            )
+        )
+        excludedStatuses.forEachIndexed { idx, st ->
+            subs += SyncedSubscriber(
+                subscriberKey = "u_ex_$idx",
+                subscriberId = "u_ex_$idx",
+                customerName = "Ex $idx",
+                packageName = "20M",
+                activeOnline = (st == "Up" || st == "Running" || st == "Active" || st == "true" || st == "yes"),
+                hasMonitoringSnapshot = true,
+                monitoringStatus = st,
+                monitoringUpdatedAtMs = now
+            )
+        }
+
+        val activeList = PppoeDashboardViewModel.filterSubscribers(
+            subscribers = subs,
+            query = "",
+            filter = PppoeAccountFilter.ACTIVE,
+            nowMillis = now,
+            hasMonitoringData = true
+        )
+        assertEquals(setOf("u_online", "u_connected"), activeList.map { it.subscriberKey }.toSet())
+
+        val offlineList = PppoeDashboardViewModel.filterSubscribers(
+            subscribers = subs,
+            query = "",
+            filter = PppoeAccountFilter.OFFLINE,
+            nowMillis = now,
+            hasMonitoringData = true
+        )
+        assertEquals(setOf("u_offline", "u_disconnected"), offlineList.map { it.subscriberKey }.toSet())
+
+        // Verify HTML and JSON parsers never map excluded statuses to isConnected=true and never fabricate status for empty cells
+        val monHtml = """
+            <html><body><table>
+              <thead><tr><th>SL</th><th>ID/IP</th><th>Status</th></tr></thead>
+              <tbody>
+                <tr><td>1</td><td>JT_ON</td><td>Online</td></tr>
+                <tr><td>2</td><td>JT_CON</td><td>Connected</td></tr>
+                <tr><td>3</td><td>JT_OFF</td><td>Offline</td></tr>
+                <tr><td>4</td><td>JT_DIS</td><td>Disconnected</td></tr>
+                <tr><td>5</td><td>JT_ACT</td><td>Active</td></tr>
+                <tr><td>6</td><td>JT_UP</td><td>Up</td></tr>
+                <tr><td>7</td><td>JT_RUN</td><td>Running</td></tr>
+                <tr><td>8</td><td>JT_TRUE</td><td>true</td></tr>
+                <tr><td>9</td><td>JT_YES</td><td>yes</td></tr>
+                <tr><td>10</td><td>JT_NOTCON</td><td>Not Connected</td></tr>
+                <tr><td>11</td><td>JT_BLANK</td><td></td></tr>
+              </tbody>
+            </table></body></html>
+        """.trimIndent()
+        val parsedHtml = PppoeClientListSyncService.parseMonitoringHtml(monHtml).entries.associateBy { it.subscriberId }
+        assertTrue(parsedHtml.getValue("JT_ON").isConnected)
+        assertTrue(parsedHtml.getValue("JT_CON").isConnected)
+        assertFalse(parsedHtml.getValue("JT_OFF").isConnected)
+        assertFalse(parsedHtml.getValue("JT_DIS").isConnected)
+        assertFalse(parsedHtml.getValue("JT_ACT").isConnected)
+        assertFalse(parsedHtml.getValue("JT_UP").isConnected)
+        assertFalse(parsedHtml.getValue("JT_RUN").isConnected)
+        assertFalse(parsedHtml.getValue("JT_TRUE").isConnected)
+        assertFalse(parsedHtml.getValue("JT_YES").isConnected)
+        assertFalse(parsedHtml.getValue("JT_NOTCON").isConnected)
+        assertFalse(parsedHtml.getValue("JT_BLANK").isConnected)
+        assertEquals("", parsedHtml.getValue("JT_BLANK").monitoringStatus)
+
+        // Verify CustomerLocalBridgeStore persists monitoringStatus on disk across reloads
+        val tempFile = File.createTempFile("strict_mon_disk_", ".json")
+        tempFile.deleteOnExit()
+        val store1 = CustomerLocalBridgeStore(tempFile)
+        store1.applyAutoSyncSnapshot(
+            AutoSyncSnapshot(
+                subscribers = listOf(
+                    ExtractedMainPanelSubscriber("JT_ON", "On", "", "20M", 500L, 0L, ConnectionStatus.ACTIVE),
+                    ExtractedMainPanelSubscriber("JT_OFF", "Off", "", "20M", 500L, 0L, ConnectionStatus.ACTIVE),
+                    ExtractedMainPanelSubscriber("JT_ACT", "Act", "", "20M", 500L, 0L, ConnectionStatus.ACTIVE),
+                    ExtractedMainPanelSubscriber("JT_BLANK", "Blank", "", "20M", 500L, 0L, ConnectionStatus.ACTIVE)
+                ),
+                hasActiveMonitoringSnapshot = true,
+                activeMonitoringEntries = parsedHtml.values.toList()
+            )
+        )
+        val reloadedStore = CustomerLocalBridgeStore(tempFile)
+        val reloadedByKey = reloadedStore.getLocalSubscribersSnapshot().associateBy { it.subscriberKey }
+        assertEquals("Online", reloadedByKey.getValue("jt_on").monitoringStatus)
+        assertEquals("Offline", reloadedByKey.getValue("jt_off").monitoringStatus)
+        assertEquals("Active", reloadedByKey.getValue("jt_act").monitoringStatus)
+        assertEquals("", reloadedByKey.getValue("jt_blank").monitoringStatus)
     }
 }

@@ -114,6 +114,10 @@ object GitHubReleaseUpdater {
         return when {
             primary.versionCode > secondary.versionCode -> primary
             secondary.versionCode > primary.versionCode -> secondary
+            compareSemanticVersions(primary.versionName, secondary.versionName) > 0 -> primary
+            compareSemanticVersions(secondary.versionName, primary.versionName) > 0 -> secondary
+            primary.apkSha256.isNotBlank() && secondary.apkSha256.isBlank() -> primary
+            secondary.apkSha256.isNotBlank() && primary.apkSha256.isBlank() -> secondary
             primary.deliveryMode == AppUpdateConstants.DELIVERY_MODE_DIRECT_HTTPS -> primary
             else -> secondary
         }
@@ -156,69 +160,147 @@ object GitHubReleaseUpdater {
         try {
             val normalizedRepo = normalizeGitHubRepo(repo)
                 ?: throw IllegalArgumentException("Enter a valid GitHub repo (e.g. username/rocket-isp).")
-            val listUrl = "https://api.github.com/repos/$normalizedRepo/releases?per_page=12"
+            val listUrl = "https://api.github.com/repos/$normalizedRepo/releases?per_page=15"
             val releasesArrayRaw = runCatching {
                 withTimeout(18_000L) {
                     fetchHttpsText(listUrl, acceptHeader = "application/vnd.github+json")
                 }
             }.getOrNull()
+            val rollingLatestRaw = runCatching {
+                withTimeout(12_000L) {
+                    fetchHttpsText(
+                        "https://api.github.com/repos/$normalizedRepo/releases/tags/latest-build",
+                        acceptHeader = "application/vnd.github+json"
+                    )
+                }
+            }.getOrNull()
+
+            val candidateObjects = mutableListOf<JSONObject>()
+            val seenTags = mutableSetOf<String>()
+            rollingLatestRaw?.let { raw ->
+                runCatching { JSONObject(raw) }.getOrNull()?.let { obj ->
+                    val t = obj.optString("tag_name").trim()
+                    if (t.isNotEmpty() && seenTags.add(t.lowercase(Locale.US))) {
+                        candidateObjects += obj
+                    }
+                }
+            }
+            val parsedArray = releasesArrayRaw?.let { runCatching { org.json.JSONArray(it) }.getOrNull() }
+            if (parsedArray != null) {
+                for (i in 0 until parsedArray.length()) {
+                    val obj = parsedArray.optJSONObject(i) ?: continue
+                    val t = obj.optString("tag_name").trim()
+                    if (t.isNotEmpty() && seenTags.add(t.lowercase(Locale.US))) {
+                        candidateObjects += obj
+                    }
+                }
+            }
 
             var manager: AppReleaseInfo? = null
+            var managerMetaTag = ""
+            var managerMetaTitle = ""
+            var managerMetaPublishedAt = ""
             var care: AppReleaseInfo? = null
             var latestTag = ""
             var latestTitle = ""
             var latestPublishedAt = ""
 
-            val parsedArray = releasesArrayRaw?.let { runCatching { org.json.JSONArray(it) }.getOrNull() }
-            if (parsedArray != null && parsedArray.length() > 0) {
-                for (i in 0 until parsedArray.length()) {
-                    val obj = parsedArray.optJSONObject(i) ?: continue
+            if (candidateObjects.isNotEmpty()) {
+                val manifestCache = mutableMapOf<String, String?>()
+                for (obj in candidateObjects) {
                     if (obj.optBoolean("draft", false)) continue
                     val tag = obj.optString("tag_name").trim()
+                    val title = obj.optString("name").trim().ifBlank { tag }
+                    val publishedAt = obj.optString("published_at").trim()
                     if (latestTag.isBlank()) {
                         latestTag = tag
-                        latestTitle = obj.optString("name").trim().ifBlank { tag }
-                        latestPublishedAt = obj.optString("published_at").trim()
+                        latestTitle = title
+                        latestPublishedAt = publishedAt
                     }
                     val releaseJson = obj.toString()
-                    val manifestJson = fetchManifestForReleaseJson(releaseJson)
-                    if (manager == null && (!tag.startsWith("care-", ignoreCase = true))) {
+                    if (!tag.startsWith("care-", ignoreCase = true)) {
+                        val mgrManifestUrl = findManifestAssetUrl(releaseJson, AppUpdateConstants.APP_ID_MANAGER)
+                        val mgrManifestJson = if (mgrManifestUrl != null) {
+                            manifestCache.getOrPut(mgrManifestUrl) {
+                                fetchManifestUrl(mgrManifestUrl)
+                            }.orEmpty()
+                        } else {
+                            null
+                        }
                         val parsedMgr = parseGitHubReleaseJson(
                             releaseJson = releaseJson,
-                            manifestJson = manifestJson,
+                            manifestJson = mgrManifestJson,
                             repo = normalizedRepo,
                             appId = AppUpdateConstants.APP_ID_MANAGER,
                             currentVersionCode = currentManagerCode,
                             currentVersionName = currentManagerName
                         )
-                        if (parsedMgr != null) manager = parsedMgr
+                        if (parsedMgr != null) {
+                            val chosen = pickBestRelease(manager, parsedMgr)
+                            if (chosen === parsedMgr) {
+                                manager = parsedMgr
+                                managerMetaTag = tag
+                                managerMetaTitle = title
+                                managerMetaPublishedAt = publishedAt
+                            }
+                        }
                     }
-                    if (care == null && (!tag.startsWith("manager-", ignoreCase = true))) {
+                    if (!tag.startsWith("manager-", ignoreCase = true)) {
+                        val careManifestUrl = findManifestAssetUrl(releaseJson, AppUpdateConstants.APP_ID_CARE)
+                        val careManifestJson = if (careManifestUrl != null) {
+                            manifestCache.getOrPut(careManifestUrl) {
+                                fetchManifestUrl(careManifestUrl)
+                            }.orEmpty()
+                        } else {
+                            null
+                        }
                         val parsedCare = parseGitHubReleaseJson(
                             releaseJson = releaseJson,
-                            manifestJson = manifestJson,
+                            manifestJson = careManifestJson,
                             repo = normalizedRepo,
                             appId = AppUpdateConstants.APP_ID_CARE,
                             currentVersionCode = currentCareCode,
                             currentVersionName = currentCareName
                         )
-                        if (parsedCare != null) care = parsedCare
+                        if (parsedCare != null) {
+                            care = pickBestRelease(care, parsedCare)
+                        }
                     }
-                    if (manager != null && care != null) break
+                }
+                if (managerMetaTag.isNotBlank()) {
+                    latestTag = managerMetaTag
+                    latestTitle = managerMetaTitle
+                    latestPublishedAt = managerMetaPublishedAt
                 }
             } else {
                 val apiUrl = "https://api.github.com/repos/$normalizedRepo/releases/latest"
                 val releaseJson = withTimeout(18_000L) {
                     fetchHttpsText(apiUrl, acceptHeader = "application/vnd.github+json")
                 }
-                val manifestJson = fetchManifestForReleaseJson(releaseJson)
+                val manifestCache = mutableMapOf<String, String?>()
+                val mgrManifestUrl = findManifestAssetUrl(releaseJson, AppUpdateConstants.APP_ID_MANAGER)
+                val mgrManifestJson = if (mgrManifestUrl != null) {
+                    manifestCache.getOrPut(mgrManifestUrl) {
+                        fetchManifestUrl(mgrManifestUrl)
+                    }.orEmpty()
+                } else {
+                    null
+                }
+                val careManifestUrl = findManifestAssetUrl(releaseJson, AppUpdateConstants.APP_ID_CARE)
+                val careManifestJson = if (careManifestUrl != null) {
+                    manifestCache.getOrPut(careManifestUrl) {
+                        fetchManifestUrl(careManifestUrl)
+                    }.orEmpty()
+                } else {
+                    null
+                }
                 val root = JSONObject(releaseJson)
                 latestTag = root.optString("tag_name").trim()
                 latestTitle = root.optString("name").trim().ifBlank { latestTag }
                 latestPublishedAt = root.optString("published_at").trim()
                 manager = parseGitHubReleaseJson(
                     releaseJson = releaseJson,
-                    manifestJson = manifestJson,
+                    manifestJson = mgrManifestJson,
                     repo = normalizedRepo,
                     appId = AppUpdateConstants.APP_ID_MANAGER,
                     currentVersionCode = currentManagerCode,
@@ -226,7 +308,7 @@ object GitHubReleaseUpdater {
                 )
                 care = parseGitHubReleaseJson(
                     releaseJson = releaseJson,
-                    manifestJson = manifestJson,
+                    manifestJson = careManifestJson,
                     repo = normalizedRepo,
                     appId = AppUpdateConstants.APP_ID_CARE,
                     currentVersionCode = currentCareCode,
@@ -251,8 +333,7 @@ object GitHubReleaseUpdater {
         }
     }
 
-    private suspend fun fetchManifestForReleaseJson(releaseJson: String): String? {
-        val manifestUrl = findManifestAssetUrl(releaseJson) ?: return null
+    private suspend fun fetchManifestUrl(manifestUrl: String): String? {
         return runCatching {
             withTimeout(12_000L) {
                 fetchHttpsText(manifestUrl, acceptHeader = "application/json")
@@ -260,21 +341,34 @@ object GitHubReleaseUpdater {
         }.getOrNull()
     }
 
-    fun findManifestAssetUrl(releaseJson: String): String? {
+    fun findManifestAssetUrl(
+        releaseJson: String,
+        appId: String = AppUpdateConstants.APP_ID_MANAGER
+    ): String? {
         val root = runCatching { JSONObject(releaseJson) }.getOrNull() ?: return null
         val assets = root.optJSONArray("assets") ?: return null
-        val preferredNames = setOf(
-            "release-manifest.json",
-            "manager-release-manifest.json",
-            "care-release-manifest.json"
-        )
+        val candidateNames = when (appId) {
+            AppUpdateConstants.APP_ID_MANAGER -> listOf(
+                "manager-release-manifest.json",
+                "release-manifest.json"
+            )
+            AppUpdateConstants.APP_ID_CARE -> listOf(
+                "care-release-manifest.json",
+                "release-manifest.json"
+            )
+            else -> listOf("release-manifest.json")
+        }
+        val urlsByName = mutableMapOf<String, String>()
         for (i in 0 until assets.length()) {
             val asset = assets.optJSONObject(i) ?: continue
             val name = asset.optString("name").trim().lowercase(Locale.US)
             val url = asset.optString("browser_download_url").trim()
-            if (name in preferredNames && url.startsWith("https://", ignoreCase = true)) {
-                return url
+            if (name.isNotEmpty() && url.startsWith("https://", ignoreCase = true) && name !in urlsByName) {
+                urlsByName[name] = url
             }
+        }
+        for (preferred in candidateNames) {
+            urlsByName[preferred]?.let { return it }
         }
         return null
     }
@@ -295,14 +389,26 @@ object GitHubReleaseUpdater {
         val releaseName = root.optString("name").trim()
         val body = root.optString("body").trim()
 
-        val manifestApp = manifestJson?.let { raw ->
-            runCatching {
-                val manifestRoot = JSONObject(raw)
-                manifestRoot.optJSONObject("apps")?.optJSONObject(appId)
-            }.getOrNull()
+        val defaultAppName = if (appId == AppUpdateConstants.APP_ID_CARE) "Rocket Care" else "Rocket ISP Manager"
+        val defaultPkgName = if (appId == AppUpdateConstants.APP_ID_CARE) "com.rocketisp.customer" else "com.rocketisp.manager"
+
+        val hasManifest = manifestJson != null
+        val manifestApp = if (hasManifest) {
+            val manifestRoot = runCatching { JSONObject(manifestJson.orEmpty()) }.getOrNull() ?: return null
+            val entry = manifestRoot.optJSONObject("apps")?.optJSONObject(appId) ?: return null
+            val entryAppId = entry.optString("appId").trim()
+            if (entryAppId.isNotEmpty() && entryAppId != appId) return null
+            val entryPkgName = entry.optString("packageName").trim()
+            if (entryPkgName.isNotEmpty() && entryPkgName != defaultPkgName) return null
+            if (entry.optInt("versionCode", 0) <= 0) return null
+            entry
+        } else {
+            null
         }
 
         val manifestAssetName = manifestApp?.optString("assetName")?.trim().orEmpty()
+        if (hasManifest && manifestAssetName.isEmpty()) return null
+
         val assets = root.optJSONArray("assets") ?: return null
 
         data class AssetCandidate(val name: String, val url: String, val size: Long)
@@ -318,11 +424,11 @@ object GitHubReleaseUpdater {
         }
         if (apkAssets.isEmpty()) return null
 
-        val matchedAsset = if (manifestAssetName.isNotEmpty()) {
-            apkAssets.firstOrNull { it.name.equals(manifestAssetName, ignoreCase = true) }
+        val matchedAsset = if (hasManifest) {
+            apkAssets.firstOrNull { it.name.equals(manifestAssetName, ignoreCase = true) } ?: return null
         } else {
-            null
-        } ?: selectApkAssetForApp(apkAssets.map { it.name to it }, appId) ?: return null
+            selectApkAssetForApp(apkAssets.map { it.name to it }, appId) ?: return null
+        }
 
         val tagVersion = extractVersionNameFromTag(tagName).ifBlank {
             extractVersionNameFromTag(releaseName).ifBlank { currentVersionName }
@@ -338,8 +444,12 @@ object GitHubReleaseUpdater {
                 currentVersionCode.coerceAtLeast(1)
             }
 
-        val resolvedSha = manifestApp?.optString("sha256")?.trim()?.lowercase(Locale.US)
-            ?.takeIf { it.length == 64 && it.matches(Regex("^[a-f0-9]{64}$")) }
+        val rawManifestSha = manifestApp?.optString("sha256")?.trim()?.lowercase(Locale.US).orEmpty()
+        if (hasManifest && rawManifestSha.isNotEmpty() && !rawManifestSha.matches(Regex("^[a-f0-9]{64}$"))) {
+            return null
+        }
+        val resolvedSha = rawManifestSha
+            .takeIf { it.matches(Regex("^[a-f0-9]{64}$")) }
             ?: extractSha256FromBody(body, appId)
             ?: ""
 
@@ -352,13 +462,18 @@ object GitHubReleaseUpdater {
         val resolvedNotes = manifestApp?.optString("releaseNotes")?.trim()?.takeIf { it.isNotEmpty() }
             ?: cleanReleaseNotes(body, releaseName, tagName)
 
-        val resolvedSigningCert = manifestApp?.optString("signingCertSha256")?.trim()?.replace(":", "")?.lowercase(Locale.US)
-            ?.takeIf { it.length == 64 && it.matches(Regex("^[a-f0-9]{64}$")) }
+        val rawManifestSigningCert = manifestApp?.optString("signingCertSha256")
+            ?.trim()
+            ?.replace(":", "")
+            ?.lowercase(Locale.US)
+            .orEmpty()
+        if (hasManifest && rawManifestSigningCert.isNotEmpty() && !rawManifestSigningCert.matches(Regex("^[a-f0-9]{64}$"))) {
+            return null
+        }
+        val resolvedSigningCert = rawManifestSigningCert
+            .takeIf { it.matches(Regex("^[a-f0-9]{64}$")) }
             ?: ""
         val resolvedMinSupported = manifestApp?.optInt("minSupportedVersionCode", 0) ?: 0
-
-        val defaultAppName = if (appId == AppUpdateConstants.APP_ID_CARE) "Rocket Care" else "Rocket ISP Manager"
-        val defaultPkgName = if (appId == AppUpdateConstants.APP_ID_CARE) "com.rocketisp.customer" else "com.rocketisp.manager"
 
         return AppReleaseInfo(
             appId = appId,
