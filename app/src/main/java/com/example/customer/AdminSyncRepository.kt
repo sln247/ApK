@@ -170,6 +170,7 @@ class AdminSyncRepository(
                     c.copy(
                         activeOnline = existing.activeOnline,
                         hasMonitoringSnapshot = true,
+                        monitoringStatus = existing.monitoringStatus,
                         liveIp = c.liveIp.ifBlank { existing.liveIp },
                         uptime = c.uptime.ifBlank { existing.uptime },
                         callerIdMac = c.callerIdMac.ifBlank { existing.callerIdMac },

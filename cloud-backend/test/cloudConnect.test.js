@@ -11,6 +11,7 @@ const {
 } = require("../dist/crypto/vault");
 
 const {
+  classifyMonitoringStatus,
   extractSubscribersFromHtml,
   extractMonitoringFromHtml,
   normalizeSubscriberKey,
@@ -1464,7 +1465,38 @@ test("Monitoring Active/Offline: Offline is never Total minus Online and comes s
   }
 });
 
-test("Strict Monitoring Classification: 13 regression test cases including mixed ONLINE, OFFLINE, UNKNOWN in syncEngine", async () => {
+test("Strict Monitoring Classification: exact Online/Connected and Offline/Disconnected only, excluding non-standard statuses", async () => {
+  assert.equal(classifyMonitoringStatus("Online"), "ONLINE");
+  assert.equal(classifyMonitoringStatus("Connected"), "ONLINE");
+  assert.equal(classifyMonitoringStatus("  connected  "), "ONLINE");
+  assert.equal(classifyMonitoringStatus("Offline"), "OFFLINE");
+  assert.equal(classifyMonitoringStatus("Disconnected"), "OFFLINE");
+  assert.equal(classifyMonitoringStatus("  DISCONNECTED "), "OFFLINE");
+
+  for (const excluded of [
+    "Suspended",
+    "Inactive",
+    "Down",
+    "Up",
+    "Running",
+    "Active",
+    "true",
+    "false",
+    "yes",
+    "no",
+    "Not Connected",
+    "Online Soon",
+    "Offline Pending",
+    "",
+    "UnknownStatus",
+  ]) {
+    assert.equal(
+      classifyMonitoringStatus(excluded),
+      "UNKNOWN",
+      `Expected '${excluded}' to be UNKNOWN`
+    );
+  }
+
   const html = `
     <table>
       <tr><th>SL</th><th>ID/IP</th><th>Status</th></tr>
@@ -1475,7 +1507,16 @@ test("Strict Monitoring Classification: 13 regression test cases including mixed
       <tr><td>5</td><td>user.active</td><td>Active</td></tr>
       <tr><td>6</td><td>user.empty</td><td></td></tr>
       <tr><td>7</td><td>user.unknown</td><td>UnknownStatus</td></tr>
-      <tr><td>8</td><td>user.ambiguous</td><td>SomeRandomState</td></tr>
+      <tr><td>8</td><td>user.suspended</td><td>Suspended</td></tr>
+      <tr><td>9</td><td>user.inactive</td><td>Inactive</td></tr>
+      <tr><td>10</td><td>user.down</td><td>Down</td></tr>
+      <tr><td>11</td><td>user.up</td><td>Up</td></tr>
+      <tr><td>12</td><td>user.running</td><td>Running</td></tr>
+      <tr><td>13</td><td>user.true</td><td>true</td></tr>
+      <tr><td>14</td><td>user.false</td><td>false</td></tr>
+      <tr><td>15</td><td>user.yes</td><td>yes</td></tr>
+      <tr><td>16</td><td>user.no</td><td>no</td></tr>
+      <tr><td>17</td><td>user.notconn</td><td>Not Connected</td></tr>
     </table>
   `;
   const mon = extractMonitoringFromHtml(html, 1_700_000_000_000);
@@ -1483,12 +1524,22 @@ test("Strict Monitoring Classification: 13 regression test cases including mixed
   assert.equal(mon["user_online"].activeOnline, true);
   assert.equal(mon["user_disconnected"].activeOnline, false);
   assert.equal(mon["user_offline"].activeOnline, false);
-  assert.equal(mon["user_active"].activeOnline, false); // Active = UNKNOWN
-  assert.equal(mon["user_empty"].activeOnline, false); // Empty = UNKNOWN
-  assert.equal(mon["user_unknown"].activeOnline, false); // Unknown = UNKNOWN
-  assert.equal(mon["user_ambiguous"].activeOnline, false); // Ambiguous = UNKNOWN
+  assert.equal(mon["user_active"].activeOnline, false);
+  assert.equal(mon["user_empty"].activeOnline, false);
+  assert.equal(mon["user_empty"].monitoringStatus, "");
+  assert.equal(mon["user_unknown"].activeOnline, false);
+  assert.equal(mon["user_suspended"].activeOnline, false);
+  assert.equal(mon["user_inactive"].activeOnline, false);
+  assert.equal(mon["user_down"].activeOnline, false);
+  assert.equal(mon["user_up"].activeOnline, false);
+  assert.equal(mon["user_running"].activeOnline, false);
+  assert.equal(mon["user_true"].activeOnline, false);
+  assert.equal(mon["user_false"].activeOnline, false);
+  assert.equal(mon["user_yes"].activeOnline, false);
+  assert.equal(mon["user_no"].activeOnline, false);
+  assert.equal(mon["user_notconn"].activeOnline, false);
 
-  // SyncEngine integration test: mixed ONLINE, OFFLINE and UNKNOWN records together
+  // SyncEngine integration test: mixed ONLINE, OFFLINE, and excluded statuses together
   const prevKey = process.env.CLOUD_CONNECT_MASTER_KEY;
   process.env.CLOUD_CONNECT_MASTER_KEY = TEST_MASTER_KEY;
   try {
@@ -1502,14 +1553,79 @@ test("Strict Monitoring Classification: 13 regression test cases including mixed
       },
     });
 
+    const excludedStatuses = [
+      ["user_active", "Active"],
+      ["user_suspended", "Suspended"],
+      ["user_inactive", "Inactive"],
+      ["user_down", "Down"],
+      ["user_up", "Up"],
+      ["user_running", "Running"],
+      ["user_true", "true"],
+      ["user_false", "false"],
+      ["user_yes", "yes"],
+      ["user_no", "no"],
+      ["user_notconn", "Not Connected"],
+      ["user_empty", ""],
+    ];
+
+    const subscribers = [
+      { subscriberKey: "user_connected", subscriberId: "user.connected", customerName: "C1", phoneNumber: "017", packageName: "P", monthlyFeeBdt: 500, dueAmountBdt: 0, billingCycle: "M", connectionStatus: "ACTIVE", rawPanelStatus: "Active", zoneArea: "", subZoneBox: "", connectionType: "PPPoE", ipAddress: "", macAddress: "" },
+      { subscriberKey: "user_disconnected", subscriberId: "user.disconnected", customerName: "C2", phoneNumber: "017", packageName: "P", monthlyFeeBdt: 500, dueAmountBdt: 0, billingCycle: "M", connectionStatus: "ACTIVE", rawPanelStatus: "Active", zoneArea: "", subZoneBox: "", connectionType: "PPPoE", ipAddress: "", macAddress: "" },
+      { subscriberKey: "user_online", subscriberId: "user.online", customerName: "C3", phoneNumber: "017", packageName: "P", monthlyFeeBdt: 500, dueAmountBdt: 0, billingCycle: "M", connectionStatus: "ACTIVE", rawPanelStatus: "Active", zoneArea: "", subZoneBox: "", connectionType: "PPPoE", ipAddress: "", macAddress: "" },
+      { subscriberKey: "user_offline", subscriberId: "user.offline", customerName: "C4", phoneNumber: "017", packageName: "P", monthlyFeeBdt: 500, dueAmountBdt: 0, billingCycle: "M", connectionStatus: "ACTIVE", rawPanelStatus: "Active", zoneArea: "", subZoneBox: "", connectionType: "PPPoE", ipAddress: "", macAddress: "" },
+      ...excludedStatuses.map(([k], i) => ({
+        subscriberKey: k,
+        subscriberId: `u.${k}`,
+        customerName: `Ex${i}`,
+        phoneNumber: "017",
+        packageName: "P",
+        monthlyFeeBdt: 500,
+        dueAmountBdt: 0,
+        billingCycle: "M",
+        connectionStatus: "ACTIVE",
+        rawPanelStatus: "Active",
+        zoneArea: "",
+        subZoneBox: "",
+        connectionType: "PPPoE",
+        ipAddress: "",
+        macAddress: "",
+      })),
+    ];
+
+    const monitoringByKey = {
+      user_connected: { subscriberKey: "user_connected", subscriberId: "user.connected", activeOnline: true, monitoringStatus: "Connected", liveIp: "10.0.0.1", uptime: "1h", callerIdMac: "", rxRate: "", txRate: "", rxTotal: "", txTotal: "", nasInterface: "", pingDetails: "", observedAtMs: 1_700_000_500_000 },
+      user_online: { subscriberKey: "user_online", subscriberId: "user.online", activeOnline: true, monitoringStatus: "Online", liveIp: "10.0.0.2", uptime: "1h", callerIdMac: "", rxRate: "", txRate: "", rxTotal: "", txTotal: "", nasInterface: "", pingDetails: "", observedAtMs: 1_700_000_500_000 },
+      user_disconnected: { subscriberKey: "user_disconnected", subscriberId: "user.disconnected", activeOnline: false, monitoringStatus: "Disconnected", liveIp: "", uptime: "0s", callerIdMac: "", rxRate: "", txRate: "", rxTotal: "", txTotal: "", nasInterface: "", pingDetails: "", observedAtMs: 1_700_000_500_000 },
+      user_offline: { subscriberKey: "user_offline", subscriberId: "user.offline", activeOnline: false, monitoringStatus: "Offline", liveIp: "", uptime: "0s", callerIdMac: "", rxRate: "", txRate: "", rxTotal: "", txTotal: "", nasInterface: "", pingDetails: "", observedAtMs: 1_700_000_500_000 },
+      user_absent: { subscriberKey: "user_absent", subscriberId: "user.absent", activeOnline: true, monitoringStatus: "Connected", liveIp: "10.0.0.4", uptime: "2h", callerIdMac: "", rxRate: "", txRate: "", rxTotal: "", txTotal: "", nasInterface: "", pingDetails: "", observedAtMs: 1_700_000_500_000 },
+    };
+    for (const [k, st] of excludedStatuses) {
+      monitoringByKey[k] = {
+        subscriberKey: k,
+        subscriberId: `u.${k}`,
+        activeOnline: st === "Up" || st === "Running" || st === "Active" || st === "true" || st === "yes", // even if upstream boolean was wrong, syncEngine must trust strict monitoringStatus!
+        monitoringStatus: st,
+        liveIp: "",
+        uptime: "",
+        callerIdMac: "",
+        rxRate: "",
+        txRate: "",
+        rxTotal: "",
+        txTotal: "",
+        nasInterface: "",
+        pingDetails: "",
+        observedAtMs: 1_700_000_500_000,
+      };
+    }
+
     const mockPanel = {
       async verifyAndProbe(creds) {
         return {
           authenticated: true,
           normalizedBaseUrl: creds.panelUrl,
-          clientCount: 4,
-          onlineCount: 1,
-          offlineCount: 1,
+          clientCount: subscribers.length,
+          onlineCount: 2,
+          offlineCount: 2,
           message: "Probe ok",
         };
       },
@@ -1517,18 +1633,8 @@ test("Strict Monitoring Classification: 13 regression test cases including mixed
         return {
           normalizedBaseUrl: creds.panelUrl,
           fetchedAtMs: 1_700_000_500_000,
-          subscribers: [
-            { subscriberKey: "user_connected", subscriberId: "user.connected", customerName: "C1", phoneNumber: "017", packageName: "P", monthlyFeeBdt: 500, dueAmountBdt: 0, billingCycle: "M", connectionStatus: "ACTIVE", rawPanelStatus: "Active", zoneArea: "", subZoneBox: "", connectionType: "PPPoE", ipAddress: "", macAddress: "" },
-            { subscriberKey: "user_disconnected", subscriberId: "user.disconnected", customerName: "C2", phoneNumber: "017", packageName: "P", monthlyFeeBdt: 500, dueAmountBdt: 0, billingCycle: "M", connectionStatus: "ACTIVE", rawPanelStatus: "Active", zoneArea: "", subZoneBox: "", connectionType: "PPPoE", ipAddress: "", macAddress: "" },
-            { subscriberKey: "user_active", subscriberId: "user.active", customerName: "C3", phoneNumber: "017", packageName: "P", monthlyFeeBdt: 500, dueAmountBdt: 0, billingCycle: "M", connectionStatus: "SUSPENDED", rawPanelStatus: "Suspended", zoneArea: "", subZoneBox: "", connectionType: "PPPoE", ipAddress: "", macAddress: "" },
-            { subscriberKey: "user_missing_client", subscriberId: "user.absent", customerName: "C4", phoneNumber: "017", packageName: "P", monthlyFeeBdt: 500, dueAmountBdt: 0, billingCycle: "M", connectionStatus: "ACTIVE", rawPanelStatus: "Active", zoneArea: "", subZoneBox: "", connectionType: "PPPoE", ipAddress: "", macAddress: "" },
-          ],
-          monitoringByKey: {
-            user_connected: { subscriberKey: "user_connected", subscriberId: "user.connected", activeOnline: true, monitoringStatus: "Connected", liveIp: "10.0.0.1", uptime: "1h", callerIdMac: "", rxRate: "", txRate: "", rxTotal: "", txTotal: "", nasInterface: "", pingDetails: "", observedAtMs: 1_700_000_500_000 },
-            user_disconnected: { subscriberKey: "user_disconnected", subscriberId: "user.disconnected", activeOnline: false, monitoringStatus: "Disconnected", liveIp: "", uptime: "0s", callerIdMac: "", rxRate: "", txRate: "", rxTotal: "", txTotal: "", nasInterface: "", pingDetails: "", observedAtMs: 1_700_000_500_000 },
-            user_active: { subscriberKey: "user_active", subscriberId: "user.active", activeOnline: false, monitoringStatus: "Active", liveIp: "", uptime: "", callerIdMac: "", rxRate: "", txRate: "", rxTotal: "", txTotal: "", nasInterface: "", pingDetails: "", observedAtMs: 1_700_000_500_000 },
-            user_absent: { subscriberKey: "user_absent", subscriberId: "user.absent", activeOnline: true, monitoringStatus: "Connected", liveIp: "10.0.0.4", uptime: "2h", callerIdMac: "", rxRate: "", txRate: "", rxTotal: "", txTotal: "", nasInterface: "", pingDetails: "", observedAtMs: 1_700_000_500_000 },
-          },
+          subscribers,
+          monitoringByKey,
         };
       },
     };
@@ -1545,9 +1651,19 @@ test("Strict Monitoring Classification: 13 regression test cases including mixed
     });
 
     const panelDoc = await db.collection("cloud_accounts").doc("admin_13").collection("panels").doc(syncRes.panelId).get();
-    assert.equal(panelDoc.get("onlineCount"), 2); // user_connected + user_absent
-    assert.equal(panelDoc.get("offlineCount"), 1); // user_disconnected
-    // user_active (Active = UNKNOWN) is never counted as offline or online!
+    assert.equal(panelDoc.get("onlineCount"), 3); // user_connected + user_online + user_absent
+    assert.equal(panelDoc.get("offlineCount"), 2); // user_disconnected + user_offline
+
+    // Empty monitoringStatus must never fabricate "Offline"
+    const emptySubSnap = await db.collection("subscribers").doc("user_empty").get();
+    assert.equal(emptySubSnap.get("activeOnline"), false);
+    assert.equal(emptySubSnap.get("monitoringStatus"), "");
+
+    // Excluded statuses like Up, Running, Active, true, yes must have activeOnline=false
+    for (const [k] of excludedStatuses) {
+      const snap = await db.collection("subscribers").doc(k).get();
+      assert.equal(snap.get("activeOnline"), false, `Expected ${k} activeOnline=false`);
+    }
   } finally {
     if (prevKey === undefined) delete process.env.CLOUD_CONNECT_MASTER_KEY;
     else process.env.CLOUD_CONNECT_MASTER_KEY = prevKey;

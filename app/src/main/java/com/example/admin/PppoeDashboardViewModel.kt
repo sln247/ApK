@@ -129,6 +129,7 @@ class PppoeDashboardViewModel(
                     c.copy(
                         activeOnline = existing.activeOnline,
                         hasMonitoringSnapshot = true,
+                        monitoringStatus = existing.monitoringStatus,
                         liveIp = c.liveIp.ifBlank { existing.liveIp },
                         uptime = c.uptime.ifBlank { existing.uptime },
                         callerIdMac = c.callerIdMac.ifBlank { existing.callerIdMac },
@@ -531,6 +532,12 @@ class PppoeDashboardViewModel(
         }
     }
 
+    enum class MonitoringClassification {
+        ONLINE,
+        OFFLINE,
+        UNKNOWN
+    }
+
     companion object {
         private val EXPLICIT_EXPIRED_REGEX = Regex("\\bexpired\\b", RegexOption.IGNORE_CASE)
         private val NEGATIVE_DAYS_REGEX = Regex("(?:^|\\s)(-\\d+)\\s*(?:days?|d)?\\b", RegexOption.IGNORE_CASE)
@@ -613,6 +620,19 @@ class PppoeDashboardViewModel(
         fun isSubscriberSuspended(subscriber: SyncedSubscriber): Boolean =
             isSubscriberSuspendedRaw(subscriber.connectionStatus, subscriber.rawPanelStatus)
 
+        fun normalizeMonitoringStatus(rawStatus: String?): String =
+            (rawStatus ?: "")
+                .trim()
+                .lowercase(Locale.US)
+                .replace(Regex("\\s+"), " ")
+
+        fun classifyMonitoringStatus(rawStatus: String?): MonitoringClassification =
+            when (normalizeMonitoringStatus(rawStatus)) {
+                "online", "connected" -> MonitoringClassification.ONLINE
+                "offline", "disconnected" -> MonitoringClassification.OFFLINE
+                else -> MonitoringClassification.UNKNOWN
+            }
+
         fun isSubscriberActiveForDashboard(
             subscriber: SyncedSubscriber,
             hasMonitoringData: Boolean,
@@ -624,14 +644,10 @@ class PppoeDashboardViewModel(
             if (subscriber.monitoringUpdatedAtMs <= 0L || (nowMillis - subscriber.monitoringUpdatedAtMs) > 12 * 3600 * 1000L) {
                 return false
             }
-            // Online filter must accept only explicit Online/Connected monitoring statuses.
-            val rawStatus = subscriber.monitoringStatus.lowercase().trim()
-            val isExplicitOnline = rawStatus == "online" ||
-                rawStatus == "connected" ||
-                rawStatus == "up" ||
-                rawStatus.contains("connected") ||
-                rawStatus.contains("online")
-            if (!isExplicitOnline) return false
+            // Online filter must accept only exact normalized Online / Connected monitoring statuses.
+            if (classifyMonitoringStatus(subscriber.monitoringStatus) != MonitoringClassification.ONLINE) {
+                return false
+            }
 
             return subscriber.activeOnline
         }
@@ -649,18 +665,8 @@ class PppoeDashboardViewModel(
             }
             if (subscriber.activeOnline) return false
 
-            // Offline filter must accept only explicit Offline/Disconnected monitoring statuses.
-            val rawStatus = subscriber.monitoringStatus.lowercase().trim()
-            val isExplicitOffline = rawStatus == "offline" ||
-                rawStatus == "disconnected" ||
-                rawStatus == "down" ||
-                rawStatus == "inactive" ||
-                rawStatus.contains("offline") ||
-                rawStatus.contains("disconnected") ||
-                rawStatus.contains("down") ||
-                rawStatus.contains("inactive")
-
-            return isExplicitOffline
+            // Offline filter must accept only exact normalized Offline / Disconnected monitoring statuses.
+            return classifyMonitoringStatus(subscriber.monitoringStatus) == MonitoringClassification.OFFLINE
         }
 
         fun filterSubscribers(

@@ -84,6 +84,30 @@ export interface PanelSyncSnapshot {
   monitoringByKey: Record<string, PanelMonitoringRow>;
 }
 
+export type MonitoringClassification = "ONLINE" | "OFFLINE" | "UNKNOWN";
+
+export function normalizeMonitoringStatus(
+  rawStatus: string | undefined | null
+): string {
+  return String(rawStatus ?? "")
+    .trim()
+    .toLowerCase()
+    .replace(/\s+/g, " ");
+}
+
+export function classifyMonitoringStatus(
+  rawStatus: string | undefined | null
+): MonitoringClassification {
+  const normalized = normalizeMonitoringStatus(rawStatus);
+  if (normalized === "online" || normalized === "connected") {
+    return "ONLINE";
+  }
+  if (normalized === "offline" || normalized === "disconnected") {
+    return "OFFLINE";
+  }
+  return "UNKNOWN";
+}
+
 export class PanelDiagnosticError extends Error {
   constructor(
     public readonly code: Exclude<PanelAuthFailureCode, "AUTH_SUCCESS">,
@@ -629,14 +653,12 @@ export function extractMonitoringFromHtml(
       statusRaw = row[statusIdx].trim();
     } else {
       for (const cell of row) {
-        const lower = cell.toLowerCase().trim();
+        const normalized = normalizeMonitoringStatus(cell);
         if (
-          lower === "online" ||
-          lower === "connected" ||
-          lower === "offline" ||
-          lower === "disconnected" ||
-          lower === "down" ||
-          lower === "inactive"
+          normalized === "online" ||
+          normalized === "connected" ||
+          normalized === "offline" ||
+          normalized === "disconnected"
         ) {
           statusRaw = cell.trim();
           break;
@@ -644,45 +666,13 @@ export function extractMonitoringFromHtml(
       }
     }
 
-    const lowerStatus = statusRaw.toLowerCase().trim();
-    // Ensure "Disconnected" is classified as OFFLINE, never simultaneously ONLINE.
-    // Explicit Online/Connected only = ONLINE.
-    // Explicit Offline/Disconnected only = OFFLINE.
-    // Empty, Active, Unknown, unrecognized status = UNKNOWN.
-    const isExplicitOnline =
-      lowerStatus === "online" ||
-      lowerStatus === "connected" ||
-      lowerStatus === "up" ||
-      lowerStatus === "running" ||
-      lowerStatus === "true" ||
-      lowerStatus === "yes" ||
-      lowerStatus.includes("connected") ||
-      lowerStatus.includes("online");
-
-    const isExplicitOffline =
-      lowerStatus === "offline" ||
-      lowerStatus === "disconnected" ||
-      lowerStatus === "down" ||
-      lowerStatus === "inactive" ||
-      lowerStatus === "suspended" ||
-      lowerStatus === "false" ||
-      lowerStatus === "no" ||
-      lowerStatus.includes("offline") ||
-      lowerStatus.includes("disconnected") ||
-      lowerStatus.includes("not connect") ||
-      lowerStatus.includes("down") ||
-      lowerStatus.includes("inactive");
-
-    let activeOnline = false;
-    if (isExplicitOffline) {
-      activeOnline = false;
-    } else if (isExplicitOnline) {
-      activeOnline = true;
-    } else {
-      activeOnline = false;
-    }
-
-    const monitoringStatus = statusRaw || "Unknown";
+    // Strict exact normalized status matching:
+    // ONLINE: "Online", "Connected"
+    // OFFLINE: "Offline", "Disconnected"
+    // All other statuses (Suspended, Inactive, Down, Up, Running, Active, true, false, yes, no, empty, unknown): UNKNOWN
+    const classification = classifyMonitoringStatus(statusRaw);
+    const activeOnline = classification === "ONLINE";
+    const monitoringStatus = statusRaw;
 
     out[key] = {
       subscriberKey: key,
@@ -1024,8 +1014,12 @@ export class IspPanelClient {
     const subscribers = extractSubscribersFromHtml(clientsHtml);
     const monitoring = extractMonitoringFromHtml(monitoringHtml);
     const monRows = Object.values(monitoring);
-    const onlineCount = monRows.filter((r) => r.activeOnline).length;
-    const offlineCount = monRows.filter((r) => !r.activeOnline).length;
+    const onlineCount = monRows.filter(
+      (r) => classifyMonitoringStatus(r.monitoringStatus) === "ONLINE"
+    ).length;
+    const offlineCount = monRows.filter(
+      (r) => classifyMonitoringStatus(r.monitoringStatus) === "OFFLINE"
+    ).length;
 
     return {
       authenticated: true,

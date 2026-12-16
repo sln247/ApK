@@ -7,6 +7,7 @@ import {
   sha256Hex,
 } from "../crypto/vault";
 import {
+  classifyMonitoringStatus,
   IspPanelClient,
   PanelCredentials,
   PanelDiagnosticError,
@@ -385,46 +386,14 @@ export class CloudSyncEngine {
 
     for (const item of combinedRows) {
       const { row, mon } = item;
-      const rawStatus = (mon?.monitoringStatus || "").toLowerCase().trim();
-      const isExplicitOnline =
-        rawStatus === "online" ||
-        rawStatus === "connected" ||
-        rawStatus === "up" ||
-        rawStatus === "running" ||
-        rawStatus === "true" ||
-        rawStatus === "yes" ||
-        rawStatus.includes("connected") ||
-        rawStatus.includes("online");
-
-      const isExplicitOffline =
-        rawStatus === "offline" ||
-        rawStatus === "disconnected" ||
-        rawStatus === "down" ||
-        rawStatus === "inactive" ||
-        rawStatus === "suspended" ||
-        rawStatus === "false" ||
-        rawStatus === "no" ||
-        rawStatus.includes("offline") ||
-        rawStatus.includes("disconnected") ||
-        rawStatus.includes("not connect") ||
-        rawStatus.includes("down") ||
-        rawStatus.includes("inactive");
-
-      let isOnline = false;
-      let isExplicitOfflineRow = false;
-      if (mon) {
-        if (isExplicitOffline) {
-          isOnline = false;
-          isExplicitOfflineRow = true;
-          offlineCount += 1;
-        } else if (isExplicitOnline) {
-          isOnline = true;
-          onlineCount += 1;
-        } else {
-          // UNKNOWN status: empty, active, unknown, unrecognized, ambiguous
-          isOnline = false;
-          isExplicitOfflineRow = false;
-        }
+      const classification = mon
+        ? classifyMonitoringStatus(mon.monitoringStatus)
+        : "UNKNOWN";
+      const isOnline = classification === "ONLINE";
+      if (classification === "ONLINE") {
+        onlineCount += 1;
+      } else if (classification === "OFFLINE") {
+        offlineCount += 1;
       }
 
       const existingSubSnap = await panelSubsCol.doc(row.subscriberKey).get();
@@ -467,7 +436,7 @@ export class CloudSyncEngine {
         macAddress: row.macAddress,
         activeOnline: isOnline,
         hasMonitoringSnapshot: Boolean(mon),
-        monitoringStatus: mon?.monitoringStatus || (mon ? (isOnline ? "Online" : "Offline") : ""),
+        monitoringStatus: mon?.monitoringStatus?.trim() || "",
         updatedAt: FieldValue.serverTimestamp(),
       };
 

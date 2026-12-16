@@ -693,20 +693,9 @@ object MainPanelDomBridge {
                 }
               }
               var pingDetails = idxPing >= 0 && cells[idxPing] ? clean(cells[idxPing].innerText || cells[idxPing].textContent) : '';
-              var isConnected = false;
-              if (idxStatus >= 0) {
-                if (/not\s*connect|dis[\s-]*connect|offline|inactive|suspend|disable|expire|badge-danger|label-danger|text-danger|btn-danger|badge-warning|text-red|fa-times|fa-close|fa-ban|toggle-off|switch-off|\b(?:down|off|false|no)\b/.test(monStatusCombined)) {
-                  isConnected = false;
-                  if (!monStatusTxt) monStatusTxt = 'Disconnected';
-                } else if (/\b(?:connected|online|active|up|running|true|yes)\b|badge-success|label-success|text-success|btn-success|fa-check|fa-plug|fa-wifi|toggle-on|switch-on/.test(monStatusCombined)) {
-                  isConnected = true;
-                  if (!monStatusTxt) monStatusTxt = 'Connected';
-                } else {
-                  isConnected = false;
-                }
-              } else {
-                isConnected = !!(liveIp || uptime || rxRate || txRate);
-              }
+              var resolvedMonTxt = clean(monStatusTxt || monStatusAttr);
+              var normalizedMonStatus = resolvedMonTxt.toLowerCase();
+              var isConnected = (normalizedMonStatus === 'online' || normalizedMonStatus === 'connected');
               var rxTotal = idxRxTotal >= 0 && cells[idxRxTotal] ? clean(cells[idxRxTotal].innerText || cells[idxRxTotal].textContent) : '';
               var txTotal = idxTxTotal >= 0 && cells[idxTxTotal] ? clean(cells[idxTxTotal].innerText || cells[idxTxTotal].textContent) : '';
               var nas = idxNas >= 0 && cells[idxNas] ? clean(cells[idxNas].innerText || cells[idxNas].textContent) : '';
@@ -766,7 +755,7 @@ object MainPanelDomBridge {
                 txTotal: txTotal.slice(0, 32),
                 nasInterface: nas.slice(0, 60),
                 isConnected: isConnected,
-                monitoringStatus: (monStatusTxt || (isConnected ? 'Connected' : 'Disconnected')).slice(0, 32),
+                monitoringStatus: resolvedMonTxt.slice(0, 32),
                 pingDetails: pingDetails.slice(0, 120),
                 _pingUrl: rowPingUrl,
                 _trafficUrl: rowTrafficUrl
@@ -1475,6 +1464,13 @@ object MainPanelDomBridge {
             val subscriberId = extractCleanIdIpToken(obj.optString("subscriberId"))
             val key = normalizeSubscriberKey(subscriberId)
             if (subscriberId.length < 2 || key.length < 2 || isJunkSubscriberIdentifier(subscriberId)) continue
+            val monStatus = obj.optString("monitoringStatus").trim().take(32)
+            val resolvedConnected = if (monStatus.isNotBlank()) {
+                com.example.admin.PppoeDashboardViewModel.classifyMonitoringStatus(monStatus) ==
+                    com.example.admin.PppoeDashboardViewModel.MonitoringClassification.ONLINE
+            } else {
+                obj.optBoolean("isConnected", false)
+            }
             list += ActiveMonitoringEntry(
                 subscriberId = subscriberId.take(40),
                 customerName = obj.optString("customerName").trim().take(80),
@@ -1487,8 +1483,8 @@ object MainPanelDomBridge {
                 rxTotal = obj.optString("rxTotal").trim().take(32),
                 txTotal = obj.optString("txTotal").trim().take(32),
                 nasInterface = obj.optString("nasInterface").trim().take(60),
-                isConnected = obj.optBoolean("isConnected", true),
-                monitoringStatus = obj.optString("monitoringStatus").trim().take(32),
+                isConnected = resolvedConnected,
+                monitoringStatus = monStatus,
                 pingDetails = obj.optString("pingDetails").trim().take(120)
             )
         }

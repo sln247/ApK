@@ -1538,43 +1538,12 @@ class PppoeClientListSyncService(
 
         private fun resolveMonitoringConnectedState(
             rawStatus: String,
-            hasStatusColumn: Boolean,
-            liveIp: String,
-            uptime: String
+            @Suppress("UNUSED_PARAMETER") hasStatusColumn: Boolean,
+            @Suppress("UNUSED_PARAMETER") liveIp: String,
+            @Suppress("UNUSED_PARAMETER") uptime: String
         ): Boolean {
-            val lower = rawStatus.trim().lowercase(Locale.US)
-            val isExplicitNegative = lower.contains("not connect") ||
-                lower.contains("not-connect") ||
-                lower.contains("disconnect") ||
-                lower.contains("dis-connect") ||
-                lower.contains("offline") ||
-                lower.contains("off-line") ||
-                lower.contains("inactive") ||
-                lower.contains("suspend") ||
-                lower.contains("disable") ||
-                lower.contains("expire") ||
-                lower.contains("danger") ||
-                lower.contains("warning") ||
-                lower.contains("fa-times") ||
-                lower.contains("fa-ban") ||
-                lower.contains("fa-close") ||
-                lower.contains("toggle-off") ||
-                lower.contains("switch-off") ||
-                Regex("\\b(?:down|off|false|no)\\b").containsMatchIn(lower)
-            if (isExplicitNegative) return false
-
-            val isExplicitPositive = lower.contains("connect") ||
-                lower.contains("online") ||
-                lower.contains("running") ||
-                lower.contains("active") ||
-                lower.contains("success") ||
-                lower.contains("fa-check") ||
-                lower.contains("toggle-on") ||
-                lower.contains("switch-on") ||
-                Regex("\\b(?:up|on|true|yes)\\b").containsMatchIn(lower)
-            if (isExplicitPositive) return true
-
-            return !hasStatusColumn && (liveIp.isNotBlank() || uptime.isNotBlank())
+            return com.example.admin.PppoeDashboardViewModel.classifyMonitoringStatus(rawStatus) ==
+                com.example.admin.PppoeDashboardViewModel.MonitoringClassification.ONLINE
         }
 
         fun parseMonitoringJson(rawJson: String): List<ActiveMonitoringEntry> {
@@ -1621,13 +1590,14 @@ class PppoeClientListSyncService(
                     obj.optString("Status")
                 ).firstOrNull { it.isNotBlank() }.orEmpty().trim()
                 val isConnected = when {
-                    obj.has("isConnected") -> obj.optBoolean("isConnected", false)
-                    else -> resolveMonitoringConnectedState(
+                    monStatusRaw.isNotBlank() -> resolveMonitoringConnectedState(
                         rawStatus = monStatusRaw,
                         hasStatusColumn = obj.has("status") || obj.has("Status") || obj.has("monitoringStatus"),
                         liveIp = liveIp,
                         uptime = uptime
                     )
+                    obj.has("isConnected") -> obj.optBoolean("isConnected", false)
+                    else -> false
                 }
                 val mac = listOf(
                     obj.optString("callerIdMac"),
@@ -1659,7 +1629,7 @@ class PppoeClientListSyncService(
                         txTotal = obj.optString("txTotal").trim().take(32),
                         nasInterface = obj.optString("nasInterface").ifBlank { obj.optString("interface") }.trim().take(40),
                         isConnected = isConnected,
-                        monitoringStatus = monStatusRaw.ifBlank { if (isConnected) "Connected" else "Disconnected" }.take(32),
+                        monitoringStatus = monStatusRaw.take(32),
                         pingDetails = pingDetails
                     )
                 }
@@ -1798,7 +1768,7 @@ class PppoeClientListSyncService(
                             txTotal = cells.getOrNull(idxTxTotal)?.text.orEmpty().trim().take(32),
                             nasInterface = cells.getOrNull(idxNas)?.text.orEmpty().take(40),
                             isConnected = isConnected,
-                            monitoringStatus = statusText.ifBlank { if (isConnected) "Connected" else "Disconnected" }.take(32),
+                            monitoringStatus = statusText.take(32),
                             pingDetails = pingText
                         )
                     }
