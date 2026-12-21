@@ -112,6 +112,16 @@ jobs:
       - name: Assemble Android debug builds
         run: ./gradlew :app:assembleDebug :customerapp:assembleDebug
 
+      - name: Upload Android debug APK artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: rocket-isp-debug-apks
+          path: |
+            app/build/outputs/apk/debug/*.apk
+            customerapp/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+          retention-days: 7
+
       - name: Build & test cloud-backend
         run: |
           npm --prefix cloud-backend ci
