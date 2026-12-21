@@ -168,7 +168,7 @@ class AdminSyncRepository(
                             if (list.isNotEmpty()) localStore?.mirrorSyncedSubscribers(list)
                         }
                         .catch { error ->
-                            unwrapFirestoreFlowError(error, OperationType.LIST, colRef.path)
+                            unwrapFirestoreFlowError(error, OperationType.LIST, "subscribers")
                         }
                 )
             }
