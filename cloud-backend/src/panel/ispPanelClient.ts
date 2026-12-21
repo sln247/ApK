@@ -629,7 +629,7 @@ export function extractMonitoringFromHtml(
   // Resolve semantic column names only. Unknown layouts must not become fabricated monitoring data.
   const header = tableRows[0].map(normalizeTableHeader);
   const idIdx = findHeaderIndex(header, [
-    "userid", "useridip", "pppoeid", "username", "idip", "clientcode", "clientname", "name",
+    "userid", "useridip", "pppoeid", "username", "user", "idip", "clientcode", "clientname", "name",
   ]);
   if (idIdx < 0) return {};
 
