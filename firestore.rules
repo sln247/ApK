@@ -406,7 +406,7 @@ service cloud.firestore {
                          'connectionStatus', 'claimToken', 'linkedUserId', 'syncedByAdminUid',
                          'rawPanelStatus', 'zoneArea', 'subZoneBox', 'connectionType',
                          'ipAddress', 'macAddress', 'activeOnline', 'hasMonitoringSnapshot',
-                         'liveIp', 'uptime', 'callerIdMac', 'rxRate', 'txRate',
+                         'monitoringStatus', 'liveIp', 'uptime', 'callerIdMac', 'rxRate', 'txRate',
                          'rxTotal', 'txTotal', 'nasInterface', 'pingDetails',
                          'peakRxRate', 'peakTxRate', 'monitoringUpdatedAtMs', 'trafficSamplesCsv',
                          'createdAt', 'updatedAt'
@@ -429,7 +429,7 @@ service cloud.firestore {
                             'claimToken', 'linkedUserId', 'syncedByAdminUid',
                             'rawPanelStatus', 'zoneArea', 'subZoneBox', 'connectionType',
                             'ipAddress', 'macAddress', 'activeOnline', 'hasMonitoringSnapshot',
-                            'liveIp', 'uptime', 'callerIdMac', 'rxRate', 'txRate',
+                            'monitoringStatus', 'liveIp', 'uptime', 'callerIdMac', 'rxRate', 'txRate',
                             'rxTotal', 'txTotal', 'nasInterface', 'pingDetails',
                             'peakRxRate', 'peakTxRate', 'monitoringUpdatedAtMs', 'trafficSamplesCsv', 'updatedAt'
                           ])) ||
@@ -1113,7 +1113,7 @@ service cloud.firestore {
                              'connectionStatus', 'claimToken', 'linkedUserId', 'syncedByAdminUid',
                              'rawPanelStatus', 'zoneArea', 'subZoneBox', 'connectionType',
                              'ipAddress', 'macAddress', 'activeOnline', 'hasMonitoringSnapshot',
-                             'liveIp', 'uptime', 'callerIdMac', 'rxRate', 'txRate',
+                             'monitoringStatus', 'liveIp', 'uptime', 'callerIdMac', 'rxRate', 'txRate',
                              'rxTotal', 'txTotal', 'nasInterface', 'pingDetails',
                              'peakRxRate', 'peakTxRate', 'monitoringUpdatedAtMs', 'trafficSamplesCsv',
                              'createdAt', 'updatedAt'
@@ -1135,7 +1135,7 @@ service cloud.firestore {
                              'claimToken', 'linkedUserId', 'syncedByAdminUid',
                              'rawPanelStatus', 'zoneArea', 'subZoneBox', 'connectionType',
                              'ipAddress', 'macAddress', 'activeOnline', 'hasMonitoringSnapshot',
-                             'liveIp', 'uptime', 'callerIdMac', 'rxRate', 'txRate',
+                             'monitoringStatus', 'liveIp', 'uptime', 'callerIdMac', 'rxRate', 'txRate',
                              'rxTotal', 'txTotal', 'nasInterface', 'pingDetails',
                              'peakRxRate', 'peakTxRate', 'monitoringUpdatedAtMs', 'trafficSamplesCsv',
                              'updatedAt'

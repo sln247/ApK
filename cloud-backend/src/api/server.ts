@@ -529,7 +529,7 @@ export function createCloudConnectApp(deps: {
       res.json({
         ok: true,
         connectionStatus: "CONNECTED",
-        syncStatus: "SYNCED",
+        syncStatus: outcome.monitoringComplete ? "SYNCED" : "PARTIAL",
         ...outcome,
       });
     } catch (err) {

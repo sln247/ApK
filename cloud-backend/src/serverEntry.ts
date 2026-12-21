@@ -173,11 +173,15 @@ export function startServer(): void {
 
   // Background worker loop when hosted on Render / Cloud Run / VPS
   const intervalMs = Number.parseInt(process.env.CLOUD_SYNC_INTERVAL_MS || "180000", 10);
-  setInterval(() => {
+  const runScheduledCycle = () => {
     syncEngine.runScheduledSyncAll().catch((err) => {
       console.error("Scheduled cloud sync cycle error:", err);
     });
-  }, intervalMs);
+  };
+  const startupTimer = setTimeout(runScheduledCycle, 5_000);
+  startupTimer.unref();
+  const intervalTimer = setInterval(runScheduledCycle, intervalMs);
+  intervalTimer.unref();
 }
 
 if (require.main === module) {

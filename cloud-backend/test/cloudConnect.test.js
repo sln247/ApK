@@ -2019,6 +2019,230 @@ test("CloudSyncEngine tracks unknown/totalMonitored/unmonitored, guards stale up
   }
 });
 
+test("phase 3: header precedence, concurrent sync coalescing, monitoring-only preservation, and incomplete/empty snapshot guards", async () => {
+  const prevKey = process.env.CLOUD_CONNECT_MASTER_KEY;
+  process.env.CLOUD_CONNECT_MASTER_KEY = TEST_MASTER_KEY;
+  try {
+    // 1. Session ID column must not hijack statusIdx when an explicit Status column exists
+    const htmlWithSessionId = `
+      <table>
+        <thead>
+          <tr><th>Username</th><th>Session ID</th><th>Status</th><th>Uptime</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>alice</td><td>sess-online-fake</td><td>Offline</td><td>0s</td></tr>
+          <tr><td>bob</td><td>sess-9988</td><td>Online</td><td>1h 20m</td></tr>
+        </tbody>
+      </table>
+    `;
+    const parsedMon = extractMonitoringFromHtml(htmlWithSessionId, 1700000000000);
+    assert.equal(parsedMon.alice.monitoringStatus, "Offline");
+    assert.equal(parsedMon.alice.activeOnline, false);
+    assert.equal(parsedMon.bob.monitoringStatus, "Online");
+    assert.equal(parsedMon.bob.activeOnline, true);
+
+    // 2. Concurrent syncPanelWithRetry coalesces to a single fetchSnapshot call per panel
+    const { createCloudConnectApp } = require("../dist/api/server");
+    const db = createMemoryFirestore();
+    const t1 = 1700000100000;
+    const t2 = 1700000200000;
+    let fetchCalls = 0;
+    let mode = "initial";
+    let releaseSlowSync = null;
+
+    const mockClient = {
+      async verifyAndProbe(creds) {
+        return {
+          authenticated: true,
+          code: "AUTH_SUCCESS",
+          statusLabel: "Authentication Successful",
+          normalizedBaseUrl: creds.panelUrl,
+          clientCount: 1,
+          onlineCount: 1,
+          offlineCount: 0,
+          unknownCount: 0,
+          totalMonitored: 1,
+          monitoringComplete: true,
+          message: "ok",
+        };
+      },
+      async fetchFullSnapshot(creds) {
+        fetchCalls += 1;
+        if (mode === "initial") {
+          return {
+            normalizedBaseUrl: creds.panelUrl,
+            fetchedAtMs: t1,
+            monitoringComplete: true,
+            monitoringPagesFetched: 1,
+            subscribers: [
+              {
+                subscriberKey: "u_existing",
+                subscriberId: "u_existing",
+                customerName: "Existing Customer",
+                phoneNumber: "01700000001",
+                packageName: "20Mbps",
+                monthlyFeeBdt: 1000,
+                dueAmountBdt: 250,
+                billingCycle: "Monthly",
+                connectionStatus: "ACTIVE",
+                rawPanelStatus: "Active",
+                zoneArea: "Dhaka",
+                subZoneBox: "",
+                connectionType: "PPPoE",
+                ipAddress: "10.0.0.10",
+                macAddress: "AA:BB:CC:DD:EE:01",
+              },
+            ],
+            monitoringByKey: {
+              u_existing: {
+                subscriberKey: "u_existing",
+                subscriberId: "u_existing",
+                activeOnline: true,
+                monitoringStatus: "Online",
+                uptime: "2h",
+                liveIp: "10.0.0.10",
+                callerIdMac: "AA:BB:CC:DD:EE:01",
+                rxRate: "",
+                txRate: "",
+                rxTotal: "",
+                txTotal: "",
+                nasInterface: "",
+                pingDetails: "",
+                observedAtMs: t1,
+              },
+            },
+          };
+        }
+        if (mode === "slow") {
+          await new Promise((resolve) => {
+            releaseSlowSync = resolve;
+          });
+          return {
+            normalizedBaseUrl: creds.panelUrl,
+            fetchedAtMs: t2,
+            monitoringComplete: true,
+            monitoringPagesFetched: 1,
+            subscribers: [],
+            monitoringByKey: {
+              u_existing: {
+                subscriberKey: "u_existing",
+                subscriberId: "u_existing",
+                activeOnline: false,
+                monitoringStatus: "Offline",
+                uptime: "",
+                liveIp: "10.0.0.10",
+                callerIdMac: "AA:BB:CC:DD:EE:01",
+                rxRate: "",
+                txRate: "",
+                rxTotal: "",
+                txTotal: "",
+                nasInterface: "",
+                pingDetails: "",
+                observedAtMs: t2,
+              },
+            },
+          };
+        }
+        if (mode === "partial_empty") {
+          return {
+            normalizedBaseUrl: creds.panelUrl,
+            fetchedAtMs: t2 + 1000,
+            monitoringComplete: false,
+            monitoringPagesFetched: 0,
+            subscribers: [],
+            monitoringByKey: {},
+          };
+        }
+        return {
+          normalizedBaseUrl: creds.panelUrl,
+          fetchedAtMs: t2 + 2000,
+          monitoringComplete: true,
+          monitoringPagesFetched: 1,
+          subscribers: [],
+          monitoringByKey: {},
+        };
+      },
+    };
+
+    const engine = new CloudSyncEngine(db, null, mockClient);
+    const connected = await engine.connectOrReplacePanel({
+      userId: "admin_p3",
+      email: "sidratulmuntahahumaysha@gmail.com",
+      displayName: "Admin",
+      panelName: "Rocket",
+      panelUrl: "https://rocketinternet.ispdigital.cloud",
+      username: "u",
+      password: "p",
+    });
+
+    // Trigger two concurrent syncs -> should coalesce into 1 fetchFullSnapshot call
+    fetchCalls = 0;
+    mode = "slow";
+    const p1 = engine.syncPanelWithRetry("admin_p3", connected.panelId, "TEST_1", 1);
+    const p2 = engine.syncPanelWithRetry("admin_p3", connected.panelId, "TEST_2", 1);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.equal(fetchCalls, 1);
+    if (releaseSlowSync) releaseSlowSync();
+    await Promise.all([p1, p2]);
+    assert.equal(fetchCalls, 1);
+
+    // 3. Monitoring-only row preserved existing customer metadata & updated monitoring status
+    const subDoc = await db.collection("subscribers").doc("u_existing").get();
+    assert.equal(subDoc.get("customerName"), "Existing Customer");
+    assert.equal(subDoc.get("phoneNumber"), "01700000001");
+    assert.equal(subDoc.get("monthlyFeeBdt"), 1000);
+    assert.equal(subDoc.get("dueAmountBdt"), 250);
+    assert.equal(subDoc.get("connectionStatus"), "ACTIVE");
+    assert.equal(subDoc.get("rawPanelStatus"), "Active");
+    assert.equal(subDoc.get("monitoringStatus"), "Offline");
+    assert.equal(subDoc.get("activeOnline"), false);
+    assert.equal(subDoc.get("monitoringUpdatedAtMs"), t2);
+
+    // 4. Incomplete / empty snapshot preserves last valid panel counts & flags STALE
+    mode = "partial_empty";
+    const partialOutcome = await engine.syncPanelWithRetry("admin_p3", connected.panelId, "PARTIAL", 1);
+    assert.equal(partialOutcome.monitoringComplete, false);
+
+    const panelDoc = await db
+      .collection("cloud_accounts")
+      .doc("admin_p3")
+      .collection("panels")
+      .doc(connected.panelId)
+      .get();
+    assert.equal(panelDoc.get("offlineCount"), 1);
+    assert.equal(panelDoc.get("monitoringComplete"), false);
+    assert.equal(panelDoc.get("isStale"), true);
+    assert.equal(panelDoc.get("monitoringFreshness"), "STALE");
+
+    // 5. /v1/cloud/sync/trigger reports PARTIAL when monitoringComplete is false
+    const fakeAuth = {
+      async verifyIdToken() {
+        return { uid: "admin_p3", email: "sidratulmuntahahumaysha@gmail.com", email_verified: true, name: "Admin" };
+      },
+    };
+    const app = createCloudConnectApp({ db, auth: fakeAuth, panelClient: mockClient });
+    const server = await new Promise((resolve) => {
+      const s = app.listen(0, "127.0.0.1", () => resolve(s));
+    });
+    try {
+      const triggerRes = await fetch(`http://127.0.0.1:${server.address().port}/v1/cloud/sync/trigger`, {
+        method: "POST",
+        headers: { Authorization: "Bearer ok", "Content-Type": "application/json" },
+        body: JSON.stringify({ panelId: connected.panelId }),
+      });
+      const triggerJson = await triggerRes.json();
+      assert.equal(triggerRes.status, 200);
+      assert.equal(triggerJson.syncStatus, "PARTIAL");
+      assert.equal(triggerJson.monitoringComplete, false);
+    } finally {
+      server.close();
+    }
+  } finally {
+    if (prevKey === undefined) delete process.env.CLOUD_CONNECT_MASTER_KEY;
+    else process.env.CLOUD_CONNECT_MASTER_KEY = prevKey;
+  }
+});
+
 
 
 

@@ -2620,4 +2620,86 @@ class CustomerPortalLogicTest {
         assertFalse(parsedSnap.activeMonitoringEntries.first().isConnected)
         assertEquals("", parsedSnap.activeMonitoringEntries.first().monitoringStatus)
     }
+
+    @Test
+    fun phase3_preservesMonitoringStatusAcrossClientListRefreshAndBlocksOlderOverwrite() = runTest {
+        val tempFile = File.createTempFile("phase3_mon_preserve_", ".json")
+        tempFile.deleteOnExit()
+        val store = CustomerLocalBridgeStore(tempFile)
+
+        // Seed a Suspended subscriber who is explicitly Online in monitoring
+        store.applyAutoSyncSnapshot(
+            AutoSyncSnapshot(
+                subscribers = listOf(
+                    ExtractedMainPanelSubscriber("JT_P3", "Phase3 User", "01711", "30 Mbps", 900L, 0L, ConnectionStatus.SUSPENDED, rawPanelStatus = "Inactive")
+                ),
+                hasActiveMonitoringSnapshot = true,
+                activeMonitoringEntries = listOf(
+                    ActiveMonitoringEntry(
+                        subscriberId = "JT_P3",
+                        isConnected = true,
+                        monitoringStatus = "Online",
+                        liveIp = "10.9.9.9",
+                        rxRate = "12 Mbps"
+                    )
+                )
+            )
+        )
+        val seeded = store.getLocalSubscribersSnapshot().first { it.subscriberKey == "jt_p3" }
+        assertEquals("Online", seeded.monitoringStatus)
+        assertTrue(seeded.activeOnline)
+        assertTrue(seeded.hasMonitoringSnapshot)
+
+        // Client List refresh WITHOUT monitoring snapshot must preserve monitoringStatus & activeOnline even if Suspended
+        store.applyAutoSyncSnapshot(
+            AutoSyncSnapshot(
+                subscribers = listOf(
+                    ExtractedMainPanelSubscriber("JT_P3", "Phase3 User Updated", "01711", "30 Mbps", 900L, 0L, ConnectionStatus.SUSPENDED, rawPanelStatus = "Inactive")
+                ),
+                hasActiveMonitoringSnapshot = false
+            )
+        )
+        val afterClientList = store.getLocalSubscribersSnapshot().first { it.subscriberKey == "jt_p3" }
+        assertEquals("Phase3 User Updated", afterClientList.customerName)
+        assertEquals("Online", afterClientList.monitoringStatus)
+        assertTrue(afterClientList.activeOnline)
+        assertTrue(afterClientList.hasMonitoringSnapshot)
+
+        // saveAuthoritativeRetrievedSubscribers must also preserve monitoringStatus & keep Suspended independent
+        store.saveAuthoritativeRetrievedSubscribers(
+            rows = listOf(
+                ExtractedMainPanelSubscriber("JT_P3", "Auth User", "01711", "30 Mbps", 900L, 0L, ConnectionStatus.SUSPENDED, rawPanelStatus = "Inactive")
+            ),
+            preservedByKey = store.captureSubscriberMetadataSnapshot()
+        )
+        val afterAuthSave = store.getLocalSubscribersSnapshot().first { it.subscriberKey == "jt_p3" }
+        assertEquals("Online", afterAuthSave.monitoringStatus)
+        assertTrue(afterAuthSave.activeOnline)
+
+        // mirrorSyncedSubscribers must NOT let older monitoring overwrite newer monitoring OR clear suspended user's Online state
+        val newerTs = afterAuthSave.monitoringUpdatedAtMs + 60_000L
+        val olderTs = afterAuthSave.monitoringUpdatedAtMs - 60_000L
+        store.mirrorSyncedSubscribers(
+            listOf(
+                afterAuthSave.copy(monitoringUpdatedAtMs = newerTs, monitoringStatus = "Online", activeOnline = true, liveIp = "10.9.9.9", rxRate = "15 Mbps")
+            )
+        )
+        val afterNewerMirror = store.getLocalSubscribersSnapshot().first { it.subscriberKey == "jt_p3" }
+        assertEquals("Online", afterNewerMirror.monitoringStatus)
+        assertTrue(afterNewerMirror.activeOnline)
+        assertEquals("15 Mbps", afterNewerMirror.rxRate)
+        assertEquals(newerTs, afterNewerMirror.monitoringUpdatedAtMs)
+
+        store.mirrorSyncedSubscribers(
+            listOf(
+                afterNewerMirror.copy(monitoringUpdatedAtMs = olderTs, monitoringStatus = "Offline", activeOnline = false, liveIp = "", rxRate = "")
+            )
+        )
+        val afterOlderMirror = store.getLocalSubscribersSnapshot().first { it.subscriberKey == "jt_p3" }
+        assertEquals("Online", afterOlderMirror.monitoringStatus)
+        assertTrue(afterOlderMirror.activeOnline)
+        assertEquals("15 Mbps", afterOlderMirror.rxRate)
+        assertEquals(newerTs, afterOlderMirror.monitoringUpdatedAtMs)
+    }
 }
+

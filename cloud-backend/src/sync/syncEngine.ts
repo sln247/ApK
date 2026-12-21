@@ -60,6 +60,20 @@ export function buildPanelNamespaceId(panelUrl: string, username: string): strin
 }
 
 export class CloudSyncEngine {
+  private readonly inFlightPanelSyncs = new Map<
+    string,
+    Promise<{
+      syncedCount: number;
+      onlineCount: number;
+      offlineCount: number;
+      unknownCount: number;
+      totalMonitored: number;
+      unmonitoredCount: number;
+      monitoringComplete: boolean;
+    }>
+  >();
+  private scheduledSyncInFlight = false;
+
   constructor(
     private readonly db: Firestore,
     private readonly messaging: Messaging | null = null,
@@ -283,6 +297,37 @@ export class CloudSyncEngine {
     unmonitoredCount: number;
     monitoringComplete: boolean;
   }> {
+    const lockKey = `${userId}:${panelId}`;
+    const existingInFlight = this.inFlightPanelSyncs.get(lockKey);
+    if (existingInFlight) {
+      return existingInFlight;
+    }
+
+    const syncTask = this.executeSyncPanelWithRetry(userId, panelId, source, maxAttempts);
+    this.inFlightPanelSyncs.set(lockKey, syncTask);
+    try {
+      return await syncTask;
+    } finally {
+      if (this.inFlightPanelSyncs.get(lockKey) === syncTask) {
+        this.inFlightPanelSyncs.delete(lockKey);
+      }
+    }
+  }
+
+  private async executeSyncPanelWithRetry(
+    userId: string,
+    panelId: string,
+    source: string,
+    maxAttempts = 3
+  ): Promise<{
+    syncedCount: number;
+    onlineCount: number;
+    offlineCount: number;
+    unknownCount: number;
+    totalMonitored: number;
+    unmonitoredCount: number;
+    monitoringComplete: boolean;
+  }> {
     let lastError: unknown;
     for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
       try {
@@ -465,28 +510,36 @@ export class CloudSyncEngine {
         globalSubSnap.get("linkedUserId") || existingSubSnap.get("linkedUserId") || ""
       );
 
-      const payload: Record<string, unknown> = {
-        subscriberKey: row.subscriberKey,
-        subscriberId: row.subscriberId,
-        customerName: row.customerName,
-        phoneNumber: row.phoneNumber,
-        packageName: row.packageName,
-        monthlyFeeBdt: row.monthlyFeeBdt,
-        dueAmountBdt: row.dueAmountBdt,
-        billingCycle: row.billingCycle,
-        connectionStatus: row.connectionStatus,
-        claimToken: resolvedClaimToken,
-        linkedUserId: resolvedLinkedUserId,
-        syncedByAdminUid: userId,
-        rawPanelStatus: row.rawPanelStatus,
-        zoneArea: row.zoneArea,
-        subZoneBox: row.subZoneBox,
-        connectionType: row.connectionType,
-        ipAddress: row.ipAddress,
-        macAddress: row.macAddress,
-        isMonitoringOnly,
-        updatedAt: FieldValue.serverTimestamp(),
-      };
+      const existingExists = existingSubSnap.exists && globalSubSnap.exists;
+      const payload: Record<string, unknown> =
+        isMonitoringOnly && existingExists
+          ? {
+              subscriberKey: row.subscriberKey,
+              syncedByAdminUid: userId,
+              updatedAt: FieldValue.serverTimestamp(),
+            }
+          : {
+              subscriberKey: row.subscriberKey,
+              subscriberId: row.subscriberId,
+              customerName: row.customerName,
+              phoneNumber: row.phoneNumber,
+              packageName: row.packageName,
+              monthlyFeeBdt: row.monthlyFeeBdt,
+              dueAmountBdt: row.dueAmountBdt,
+              billingCycle: row.billingCycle,
+              connectionStatus: row.connectionStatus,
+              claimToken: resolvedClaimToken,
+              linkedUserId: resolvedLinkedUserId,
+              syncedByAdminUid: userId,
+              rawPanelStatus: row.rawPanelStatus,
+              zoneArea: row.zoneArea,
+              subZoneBox: row.subZoneBox,
+              connectionType: row.connectionType,
+              ipAddress: row.ipAddress,
+              macAddress: row.macAddress,
+              isMonitoringOnly,
+              updatedAt: FieldValue.serverTimestamp(),
+            };
 
       // Atomically update monitoring status, boolean, telemetry, and timestamp together ONLY
       // when a real monitoring record exists and is at least as fresh as the existing record.
@@ -560,34 +613,63 @@ export class CloudSyncEngine {
     await flushBatch();
 
     const totalMonitored = onlineCount + offlineCount + unknownCount;
-    const freshness = monitoringComplete ? "FRESH" : "STALE";
-    await panelRef.update({
-      status: "ACTIVE",
-      credentialStatus: "VAULT_ENCRYPTED",
-      lastSuccessfulConnectionMs: snapshot.fetchedAtMs,
-      lastSyncAtMs: snapshot.fetchedAtMs,
-      lastSyncError: snapshot.monitoringError ? snapshot.monitoringError.slice(0, 300) : "",
-      subscriberCount: snapshot.subscribers.length,
-      onlineCount,
-      offlineCount,
-      unknownCount,
-      totalMonitored,
-      unmonitoredCount,
-      monitoringComplete,
-      isStale: !monitoringComplete,
-      monitoringFreshness: freshness,
-      updatedAt: FieldValue.serverTimestamp(),
-    });
-    await accountRef.update({
-      syncStatus: "CONNECTED",
-      connectionStatus: "CONNECTED",
-      lastSyncStatus: monitoringComplete ? "SYNCED" : "PARTIAL",
-      syncErrorMessage: snapshot.monitoringError ? snapshot.monitoringError.slice(0, 300) : "",
-      lastSyncAtMs: snapshot.fetchedAtMs,
-      isStale: !monitoringComplete,
-      monitoringFreshness: freshness,
-      updatedAt: FieldValue.serverTimestamp(),
-    });
+    const isTransientEmpty =
+      snapshot.subscribers.length === 0 && Object.keys(snapshot.monitoringByKey).length === 0;
+    const effectiveMonitoringComplete = monitoringComplete && !isTransientEmpty;
+    const freshness = effectiveMonitoringComplete ? "FRESH" : "STALE";
+    const statusNote = isTransientEmpty
+      ? snapshot.monitoringError || "ISP Panel returned an empty snapshot; previous valid counts preserved."
+      : snapshot.monitoringError || "";
+
+    if (effectiveMonitoringComplete) {
+      await panelRef.update({
+        status: "ACTIVE",
+        credentialStatus: "VAULT_ENCRYPTED",
+        lastSuccessfulConnectionMs: snapshot.fetchedAtMs,
+        lastSyncAtMs: snapshot.fetchedAtMs,
+        lastSyncError: "",
+        subscriberCount: snapshot.subscribers.length,
+        onlineCount,
+        offlineCount,
+        unknownCount,
+        totalMonitored,
+        unmonitoredCount,
+        monitoringComplete: true,
+        isStale: false,
+        monitoringFreshness: freshness,
+        updatedAt: FieldValue.serverTimestamp(),
+      });
+      await accountRef.update({
+        syncStatus: "CONNECTED",
+        connectionStatus: "CONNECTED",
+        lastSyncStatus: "SYNCED",
+        syncErrorMessage: "",
+        lastSyncAtMs: snapshot.fetchedAtMs,
+        isStale: false,
+        monitoringFreshness: freshness,
+        updatedAt: FieldValue.serverTimestamp(),
+      });
+    } else {
+      // Preserve last valid counts & lastSyncAtMs when monitoring fetch is incomplete or transiently empty.
+      await panelRef.update({
+        status: "ACTIVE",
+        credentialStatus: "VAULT_ENCRYPTED",
+        lastSyncError: statusNote.slice(0, 300),
+        monitoringComplete: false,
+        isStale: true,
+        monitoringFreshness: "STALE",
+        updatedAt: FieldValue.serverTimestamp(),
+      });
+      await accountRef.update({
+        syncStatus: "CONNECTED",
+        connectionStatus: "CONNECTED",
+        lastSyncStatus: "PARTIAL",
+        syncErrorMessage: statusNote.slice(0, 300),
+        isStale: true,
+        monitoringFreshness: "STALE",
+        updatedAt: FieldValue.serverTimestamp(),
+      });
+    }
 
     const logId = `sync_${snapshot.fetchedAtMs}`;
     await accountRef.collection("sync_logs").doc(logId).set({
@@ -595,15 +677,17 @@ export class CloudSyncEngine {
       userId,
       panelId,
       eventType: "PANEL_SYNC",
-      status: monitoringComplete ? "SUCCESS" : "PARTIAL",
+      status: effectiveMonitoringComplete ? "SUCCESS" : "PARTIAL",
       syncedCount: snapshot.subscribers.length,
       onlineCount,
       offlineCount,
       unknownCount,
       totalMonitored,
       unmonitoredCount,
-      monitoringComplete,
-      message: `Server worker synced ${snapshot.subscribers.length} subscribers (${onlineCount} online, ${offlineCount} offline, ${unknownCount} unknown, ${unmonitoredCount} unmonitored).`,
+      monitoringComplete: effectiveMonitoringComplete,
+      message: statusNote
+        ? `Partial sync (${statusNote.slice(0, 180)}).`
+        : `Server worker synced ${snapshot.subscribers.length} subscribers (${onlineCount} online, ${offlineCount} offline, ${unknownCount} unknown, ${unmonitoredCount} unmonitored).`,
       source,
       timestampMs: snapshot.fetchedAtMs,
       createdAt: FieldValue.serverTimestamp(),
@@ -616,36 +700,44 @@ export class CloudSyncEngine {
       unknownCount,
       totalMonitored,
       unmonitoredCount,
-      monitoringComplete,
+      monitoringComplete: effectiveMonitoringComplete,
     };
   }
 
   async runScheduledSyncAll(): Promise<number> {
-    const accountsSnap = await this.db
-      .collection("cloud_accounts")
-      .where("role", "==", "ADMIN")
-      .get();
-    let syncedAccounts = 0;
-
-    for (const acc of accountsSnap.docs) {
-      const activePanelId = acc.get("activePanelId") as string;
-      if (!activePanelId) continue;
-      try {
-        await this.syncPanelWithRetry(acc.id, activePanelId, "CLOUD_SCHEDULER", 2);
-        if (acc.get("autoBackupEnabled") === true) {
-          await this.createBackupSnapshot({
-            userId: acc.id,
-            panelId: activePanelId,
-            backupType: "AUTO",
-            reason: "Automated scheduled backup",
-          });
-        }
-        syncedAccounts += 1;
-      } catch {
-        // Error already logged to sync_logs and account syncStatus.
-      }
+    if (this.scheduledSyncInFlight) {
+      return 0;
     }
-    return syncedAccounts;
+    this.scheduledSyncInFlight = true;
+    try {
+      const accountsSnap = await this.db
+        .collection("cloud_accounts")
+        .where("role", "==", "ADMIN")
+        .get();
+      let syncedAccounts = 0;
+
+      for (const acc of accountsSnap.docs) {
+        const activePanelId = acc.get("activePanelId") as string;
+        if (!activePanelId) continue;
+        try {
+          await this.syncPanelWithRetry(acc.id, activePanelId, "CLOUD_SCHEDULER", 2);
+          if (acc.get("autoBackupEnabled") === true) {
+            await this.createBackupSnapshot({
+              userId: acc.id,
+              panelId: activePanelId,
+              backupType: "AUTO",
+              reason: "Automated scheduled backup",
+            });
+          }
+          syncedAccounts += 1;
+        } catch {
+          // Error already logged to sync_logs and account syncStatus.
+        }
+      }
+      return syncedAccounts;
+    } finally {
+      this.scheduledSyncInFlight = false;
+    }
   }
 
   async createBackupSnapshot(params: {

@@ -656,14 +656,14 @@ export function extractMonitoringFromHtml(
   const rxTotalIdx = idx((h) => h.includes("rx total") || h.includes("down total"), -1);
   const txTotalIdx = idx((h) => h.includes("tx total") || h.includes("up total"), -1);
   const pingIdx = idx((h) => h.includes("ping") || h.includes("latency"), -1);
-  const statusIdx = idx(
-    (h) =>
-      h.includes("status") ||
-      h.includes("state") ||
-      h.includes("session") ||
-      h.includes("connect"),
+  const explicitStatusIdx = idx(
+    (h) => h.includes("status") || h.includes("state"),
     -1
   );
+  const statusIdx =
+    explicitStatusIdx >= 0
+      ? explicitStatusIdx
+      : idx((h) => h.includes("connect") || h.includes("session"), -1);
 
   const out: Record<string, PanelMonitoringRow> = {};
   for (const row of dataRows) {

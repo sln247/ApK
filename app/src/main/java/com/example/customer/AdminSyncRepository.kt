@@ -170,7 +170,11 @@ class AdminSyncRepository(
                 val cloudHasNoMonitoringRecord = !c.hasMonitoringSnapshot &&
                     c.monitoringStatus.isBlank() &&
                     c.monitoringUpdatedAtMs <= 0L
-                mergedByKey[c.subscriberKey] = if (existing != null && cloudHasNoMonitoringRecord && existing.hasMonitoringSnapshot) {
+                val cloudHasOlderMonitoring = existing != null &&
+                    existing.hasMonitoringSnapshot &&
+                    c.monitoringUpdatedAtMs > 0L &&
+                    existing.monitoringUpdatedAtMs > c.monitoringUpdatedAtMs
+                mergedByKey[c.subscriberKey] = if (existing != null && existing.hasMonitoringSnapshot && (cloudHasNoMonitoringRecord || cloudHasOlderMonitoring)) {
                     c.copy(
                         activeOnline = existing.activeOnline,
                         hasMonitoringSnapshot = true,
@@ -426,6 +430,7 @@ class AdminSyncRepository(
 
             val existingActiveOnline = existingSnap.getBoolean("activeOnline") ?: false
             val existingHasMon = existingSnap.getBoolean("hasMonitoringSnapshot") ?: false
+            val existingMonitoringStatus = existingSnap.getString("monitoringStatus").orEmpty().take(32)
             val existingLiveIp = existingSnap.getString("liveIp").orEmpty().take(64)
             val existingUptime = existingSnap.getString("uptime").orEmpty().take(40)
             val existingCallerIdMac = existingSnap.getString("callerIdMac").orEmpty().take(40)
@@ -497,6 +502,7 @@ class AdminSyncRepository(
                         "macAddress" to resolvedMac,
                         "activeOnline" to false,
                         "hasMonitoringSnapshot" to false,
+                        "monitoringStatus" to "",
                         "liveIp" to "",
                         "uptime" to "",
                         "callerIdMac" to "",
@@ -563,6 +569,7 @@ class AdminSyncRepository(
                     macAddress = resolvedMac,
                     activeOnline = existingActiveOnline,
                     hasMonitoringSnapshot = existingHasMon,
+                    monitoringStatus = existingMonitoringStatus,
                     liveIp = existingLiveIp,
                     uptime = existingUptime,
                     callerIdMac = existingCallerIdMac,
@@ -1066,8 +1073,9 @@ class AdminSyncRepository(
                                 "connectionType" to sub.connectionType.trim().take(30),
                                 "ipAddress" to sub.ipAddress.trim().take(64),
                                 "macAddress" to sub.macAddress.trim().take(32),
-                                "activeOnline" to sub.activeOnline,
+                                "activeOnline" to (com.example.admin.PppoeDashboardViewModel.classifyMonitoringStatus(sub.monitoringStatus) == com.example.admin.PppoeDashboardViewModel.MonitoringClassification.ONLINE),
                                 "hasMonitoringSnapshot" to sub.hasMonitoringSnapshot,
+                                "monitoringStatus" to sub.monitoringStatus.trim().take(32),
                                 "liveIp" to sub.liveIp.trim().take(64),
                                 "uptime" to sub.uptime.trim().take(40),
                                 "callerIdMac" to sub.callerIdMac.trim().take(40),
@@ -1098,11 +1106,13 @@ class AdminSyncRepository(
                     val localSeconds = sub.updatedAt?.seconds ?: 0L
                     val cloudSeconds = existingSnap.getTimestamp("updatedAt")?.seconds ?: 0L
                     val localIsNewer = localSeconds > cloudSeconds
-                    val isLocalSuspended = com.example.admin.PppoeDashboardViewModel.isSubscriberSuspendedRaw(
-                        connectionStatus = safeStatus.name,
-                        rawPanelStatus = sub.rawPanelStatus
-                    )
-                    val effectiveOnline = sub.activeOnline && !isLocalSuspended
+                    val localMonitoringStatus = sub.monitoringStatus.trim().take(32)
+                    val effectiveOnline = com.example.admin.PppoeDashboardViewModel.classifyMonitoringStatus(localMonitoringStatus) ==
+                        com.example.admin.PppoeDashboardViewModel.MonitoringClassification.ONLINE
+                    val existingMonTs = (existingSnap.getLong("monitoringUpdatedAtMs") ?: 0L).coerceAtLeast(0L)
+                    val canWriteLocalMonitoring = sub.hasMonitoringSnapshot &&
+                        sub.monitoringUpdatedAtMs > 0L &&
+                        sub.monitoringUpdatedAtMs >= existingMonTs
                     val fieldChanged = existingSnap.getString("customerName").orEmpty() != safeName ||
                         existingSnap.getString("packageName").orEmpty() != safePkg ||
                         (existingSnap.getLong("monthlyFeeBdt") ?: 0L) != safeMonthly ||
@@ -1111,9 +1121,10 @@ class AdminSyncRepository(
                         existingSnap.getString("phoneNumber").orEmpty() != safePhone ||
                         existingSnap.getString("billingCycle").orEmpty() != safeCycle ||
                         existingSnap.getString("rawPanelStatus").orEmpty() != sub.rawPanelStatus.trim().take(40) ||
-                        (sub.hasMonitoringSnapshot && (
+                        (canWriteLocalMonitoring && (
                             (existingSnap.getBoolean("hasMonitoringSnapshot") ?: false) != true ||
                                 (existingSnap.getBoolean("activeOnline") ?: false) != effectiveOnline ||
+                                existingSnap.getString("monitoringStatus").orEmpty() != localMonitoringStatus ||
                                 existingSnap.getString("liveIp").orEmpty() != (if (effectiveOnline) sub.liveIp.trim().take(64) else "") ||
                                 existingSnap.getString("uptime").orEmpty() != (if (effectiveOnline) sub.uptime.trim().take(40) else "") ||
                                 existingSnap.getString("rxRate").orEmpty() != (if (effectiveOnline) sub.rxRate.trim().take(32) else "") ||
@@ -1123,7 +1134,7 @@ class AdminSyncRepository(
                                 existingSnap.getString("pingDetails").orEmpty() != (if (effectiveOnline) sub.pingDetails.trim().take(120) else "") ||
                                 existingSnap.getString("peakRxRate").orEmpty() != sub.peakRxRate.trim().take(32) ||
                                 existingSnap.getString("peakTxRate").orEmpty() != sub.peakTxRate.trim().take(32) ||
-                                (existingSnap.getLong("monitoringUpdatedAtMs") ?: 0L) < sub.monitoringUpdatedAtMs ||
+                                existingMonTs < sub.monitoringUpdatedAtMs ||
                                 existingSnap.getString("trafficSamplesCsv").orEmpty() != sub.trafficSamplesCsv.trim().take(512)
                             ))
                     val shouldUpdateFields = localIsNewer || fieldChanged
@@ -1168,9 +1179,10 @@ class AdminSyncRepository(
                                 subUpdates["connectionType"] = sub.connectionType.trim().take(30)
                                 subUpdates["ipAddress"] = sub.ipAddress.trim().take(64)
                                 subUpdates["macAddress"] = sub.macAddress.trim().take(32)
-                                if (sub.hasMonitoringSnapshot) {
+                                if (canWriteLocalMonitoring) {
                                     subUpdates["hasMonitoringSnapshot"] = true
                                     subUpdates["activeOnline"] = effectiveOnline
+                                    subUpdates["monitoringStatus"] = localMonitoringStatus
                                     subUpdates["liveIp"] = if (effectiveOnline) sub.liveIp.trim().take(64) else ""
                                     subUpdates["uptime"] = if (effectiveOnline) sub.uptime.trim().take(40) else ""
                                     subUpdates["callerIdMac"] = sub.callerIdMac.trim().take(40)
@@ -1182,7 +1194,7 @@ class AdminSyncRepository(
                                     subUpdates["pingDetails"] = if (effectiveOnline) sub.pingDetails.trim().take(120) else ""
                                     subUpdates["peakRxRate"] = IspRateUtils.pickHigherRate(sub.peakRxRate, existingSnap.getString("peakRxRate").orEmpty()).take(32)
                                     subUpdates["peakTxRate"] = IspRateUtils.pickHigherRate(sub.peakTxRate, existingSnap.getString("peakTxRate").orEmpty()).take(32)
-                                    subUpdates["monitoringUpdatedAtMs"] = maxOf(sub.monitoringUpdatedAtMs.coerceAtLeast(0L), (existingSnap.getLong("monitoringUpdatedAtMs") ?: 0L).coerceAtLeast(0L))
+                                    subUpdates["monitoringUpdatedAtMs"] = sub.monitoringUpdatedAtMs.coerceAtLeast(0L)
                                     subUpdates["trafficSamplesCsv"] = sub.trafficSamplesCsv.trim().take(512).ifBlank { existingSnap.getString("trafficSamplesCsv").orEmpty().take(512) }
                                 }
                             }
@@ -1344,6 +1356,7 @@ class AdminSyncRepository(
                         "macAddress" to resolvedMac,
                         "activeOnline" to false,
                         "hasMonitoringSnapshot" to false,
+                        "monitoringStatus" to "",
                         "liveIp" to "",
                         "uptime" to "",
                         "callerIdMac" to "",
@@ -1411,6 +1424,7 @@ class AdminSyncRepository(
             macAddress = resolvedMac,
             activeOnline = existingSubSnap?.getBoolean("activeOnline") ?: false,
             hasMonitoringSnapshot = existingSubSnap?.getBoolean("hasMonitoringSnapshot") ?: false,
+            monitoringStatus = existingSubSnap?.getString("monitoringStatus").orEmpty().take(32),
             liveIp = existingSubSnap?.getString("liveIp").orEmpty(),
             uptime = existingSubSnap?.getString("uptime").orEmpty(),
             callerIdMac = existingSubSnap?.getString("callerIdMac").orEmpty(),

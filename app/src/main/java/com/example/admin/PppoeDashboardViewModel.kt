@@ -134,7 +134,11 @@ class PppoeDashboardViewModel(
                 val cloudHasNoMonitoringRecord = !c.hasMonitoringSnapshot &&
                     c.monitoringStatus.isBlank() &&
                     c.monitoringUpdatedAtMs <= 0L
-                mergedByKey[c.subscriberKey] = if (existing != null && cloudHasNoMonitoringRecord && existing.hasMonitoringSnapshot) {
+                val cloudHasOlderMonitoring = existing != null &&
+                    existing.hasMonitoringSnapshot &&
+                    c.monitoringUpdatedAtMs > 0L &&
+                    existing.monitoringUpdatedAtMs > c.monitoringUpdatedAtMs
+                mergedByKey[c.subscriberKey] = if (existing != null && existing.hasMonitoringSnapshot && (cloudHasNoMonitoringRecord || cloudHasOlderMonitoring)) {
                     c.copy(
                         activeOnline = existing.activeOnline,
                         hasMonitoringSnapshot = true,
