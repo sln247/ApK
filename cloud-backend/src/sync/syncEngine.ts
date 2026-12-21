@@ -526,7 +526,7 @@ export class CloudSyncEngine {
               subscriberKey: row.subscriberKey,
               subscriberId: row.subscriberId,
               clientCode: row.clientCode || "",
-              panelCustomerId: row.panelCustomerId || "",
+              ...(row.panelCustomerId ? { panelCustomerId: row.panelCustomerId } : {}),
               customerName: row.customerName,
               phoneNumber: row.phoneNumber,
               packageName: row.packageName,
