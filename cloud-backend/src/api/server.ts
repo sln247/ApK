@@ -277,7 +277,7 @@ export function createCloudConnectApp(deps: {
     }
 
     const rawLimit = req.query.limit === undefined ? "25" : String(req.query.limit);
-    if (!/^\\d+$/.test(rawLimit)) {
+    if (!/^\d+$/.test(rawLimit)) {
       res.status(400).json({ error: "limit must be an integer between 1 and 100." });
       return;
     }
