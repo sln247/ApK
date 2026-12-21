@@ -1012,7 +1012,8 @@ class CustomerPortalLogicTest {
                         txRate = "8M",
                         rxTotal = "4.2 GB",
                         txTotal = "1.1 GB",
-                        nasInterface = "ether1-pppoe"
+                        nasInterface = "ether1-pppoe",
+                        monitoringStatus = "Connected"
                     )
                 )
             ),
@@ -2445,5 +2446,66 @@ class CustomerPortalLogicTest {
         assertEquals("Offline", reloadedByKey.getValue("jt_off").monitoringStatus)
         assertEquals("Active", reloadedByKey.getValue("jt_act").monitoringStatus)
         assertEquals("", reloadedByKey.getValue("jt_blank").monitoringStatus)
+
+        // Regression: blank/missing monitoringStatus must never fall back to obj.isConnected / entry.isConnected
+        val jsonPayload = """
+            {
+              "data": [
+                {"subscriberId": "JT_BOOL", "isConnected": true},
+                {"subscriberId": "JT_BOOL_EMPTY", "status": "", "isConnected": true},
+                {"subscriberId": "JT_JSON_ON", "status": "Connected", "isConnected": false}
+              ]
+            }
+        """.trimIndent()
+        val parsedJson = PppoeClientListSyncService.parseMonitoringJson(jsonPayload).associateBy { it.subscriberId }
+        assertFalse(parsedJson.getValue("JT_BOOL").isConnected)
+        assertEquals("", parsedJson.getValue("JT_BOOL").monitoringStatus)
+        assertFalse(parsedJson.getValue("JT_BOOL_EMPTY").isConnected)
+        assertEquals("", parsedJson.getValue("JT_BOOL_EMPTY").monitoringStatus)
+        assertTrue(parsedJson.getValue("JT_JSON_ON").isConnected)
+        assertEquals("Connected", parsedJson.getValue("JT_JSON_ON").monitoringStatus)
+
+        val boolFallbackFile = File.createTempFile("strict_bool_fallback_", ".json")
+        boolFallbackFile.deleteOnExit()
+        val boolFallbackStore = CustomerLocalBridgeStore(boolFallbackFile)
+        val boolSnapResult = boolFallbackStore.applyAutoSyncSnapshot(
+            AutoSyncSnapshot(
+                subscribers = listOf(
+                    ExtractedMainPanelSubscriber("JT_BOOL", "Bool Only", "", "20M", 500L, 0L, ConnectionStatus.ACTIVE)
+                ),
+                hasActiveMonitoringSnapshot = true,
+                activeMonitoringEntries = listOf(
+                    ActiveMonitoringEntry(
+                        subscriberId = "JT_BOOL",
+                        customerName = "Bool Only",
+                        isConnected = true,
+                        monitoringStatus = ""
+                    )
+                )
+            )
+        )
+        assertEquals(0, boolSnapResult.activeMonitoringCount)
+        val boolSubs = boolFallbackStore.getLocalSubscribersSnapshot()
+        val boolSub = boolSubs.first { it.subscriberKey == "jt_bool" }
+        assertFalse(boolSub.activeOnline)
+        assertEquals("", boolSub.monitoringStatus)
+        assertTrue(
+            PppoeDashboardViewModel.filterSubscribers(
+                subscribers = boolSubs,
+                query = "",
+                filter = PppoeAccountFilter.ACTIVE,
+                nowMillis = System.currentTimeMillis(),
+                hasMonitoringData = true
+            ).isEmpty()
+        )
+        assertTrue(
+            PppoeDashboardViewModel.filterSubscribers(
+                subscribers = boolSubs,
+                query = "",
+                filter = PppoeAccountFilter.OFFLINE,
+                nowMillis = System.currentTimeMillis(),
+                hasMonitoringData = true
+            ).isEmpty()
+        )
     }
 }

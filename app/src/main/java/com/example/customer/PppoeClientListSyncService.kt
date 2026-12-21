@@ -1589,16 +1589,12 @@ class PppoeClientListSyncService(
                     obj.optString("status"),
                     obj.optString("Status")
                 ).firstOrNull { it.isNotBlank() }.orEmpty().trim()
-                val isConnected = when {
-                    monStatusRaw.isNotBlank() -> resolveMonitoringConnectedState(
-                        rawStatus = monStatusRaw,
-                        hasStatusColumn = obj.has("status") || obj.has("Status") || obj.has("monitoringStatus"),
-                        liveIp = liveIp,
-                        uptime = uptime
-                    )
-                    obj.has("isConnected") -> obj.optBoolean("isConnected", false)
-                    else -> false
-                }
+                val isConnected = resolveMonitoringConnectedState(
+                    rawStatus = monStatusRaw,
+                    hasStatusColumn = obj.has("status") || obj.has("Status") || obj.has("monitoringStatus"),
+                    liveIp = liveIp,
+                    uptime = uptime
+                )
                 val mac = listOf(
                     obj.optString("callerIdMac"),
                     obj.optString("callerId"),

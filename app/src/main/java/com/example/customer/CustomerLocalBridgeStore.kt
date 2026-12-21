@@ -617,12 +617,8 @@ class CustomerLocalBridgeStore(private val storageFile: File) {
                     }
                     .associateBy { MainPanelDomBridge.normalizeSubscriberKey(it.subscriberId) }
                 val isEntryOnline = { entry: ActiveMonitoringEntry ->
-                    if (entry.monitoringStatus.isNotBlank()) {
-                        com.example.admin.PppoeDashboardViewModel.classifyMonitoringStatus(entry.monitoringStatus) ==
-                            com.example.admin.PppoeDashboardViewModel.MonitoringClassification.ONLINE
-                    } else {
-                        entry.isConnected
-                    }
+                    com.example.admin.PppoeDashboardViewModel.classifyMonitoringStatus(entry.monitoringStatus) ==
+                        com.example.admin.PppoeDashboardViewModel.MonitoringClassification.ONLINE
                 }
                 activeMonitoringCount = monitoringByKey.values.count { isEntryOnline(it) }
 
