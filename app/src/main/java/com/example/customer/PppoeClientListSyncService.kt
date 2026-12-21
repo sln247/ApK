@@ -56,6 +56,15 @@ data class PppoeEndpointSyncResult(
     val errorMessage: String? = null
 )
 
+internal fun resolveCustomerCloudSyncError(
+    outcome: AdminSyncRepository.CloudAutoSyncOutcome?
+): String? = when {
+    outcome == null -> "Firebase Cloud Sync is unavailable; records were saved locally only."
+    outcome.needsAdminAuth -> "Admin Google authentication is required to sync customers to Firebase."
+    !outcome.errorMessage.isNullOrBlank() -> outcome.errorMessage
+    else -> null
+}
+
 /**
  * Synchronization service that fetches authoritative PPPoE user records from
  * [UrlPolicy.CLIENT_LIST_URL] (`https://rocketinternet.ispdigital.cloud/MACResellerClient/Index`),
@@ -198,14 +207,14 @@ class PppoeClientListSyncService(
             fallbackSnapshot != null &&
             fallbackSnapshot.hasActiveMonitoringSnapshot &&
             fallbackSnapshot.activeMonitoringEntries.isNotEmpty()
-        if (result.success && hasUsableFallbackMonitoring && fallbackSnapshot != null) {
+        if (result.syncedCount > 0 && hasUsableFallbackMonitoring && fallbackSnapshot != null) {
             val monOnly = fallbackSnapshot.copy(
                 subscribers = emptyList(),
                 isAuthoritativeClientList = false
             )
             localStore.applyAutoSyncSnapshot(monOnly, fallbackPortalPassword)
             adminSyncRepository?.syncAutoCapturedSnapshotToCloud(monOnly, fallbackPortalPassword)
-        } else if (result.success && monitoringEndpointUrl.isNotBlank()) {
+        } else if (result.syncedCount > 0 && monitoringEndpointUrl.isNotBlank()) {
             var monEntries = runCatching {
                 fetchMonitoringEntriesFromEndpoint(monitoringEndpointUrl)
             }.getOrElse { err ->
@@ -364,15 +373,18 @@ class PppoeClientListSyncService(
             includeAtomicPppoeUsers = syncPppoeUsersCollection
         )
 
+        val cloudSyncError = resolveCustomerCloudSyncError(cloudOutcome)
         return PppoeEndpointSyncResult(
-            success = true,
+            // A panel fetch is not a completed cloud sync. Keep this false on cloud failure
+            // so the dashboard refresh path retries/reloads Firestore instead of trusting stale data.
+            success = cloudSyncError == null,
             syncedCount = applyResult.totalSubscribersSynced,
             clearedFirestoreCache = firestoreClearResult.isSuccess,
             clearedLocalCache = true,
             cloudUploadedCount = cloudOutcome?.uploadedSubscribers ?: 0,
             needsAdminGoogleAuth = cloudOutcome?.needsAdminAuth ?: false,
             usedWebViewFallback = usedWebViewFallback,
-            errorMessage = cloudOutcome?.errorMessage
+            errorMessage = cloudSyncError
         )
     }
 

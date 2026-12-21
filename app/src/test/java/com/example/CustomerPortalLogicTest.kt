@@ -1333,7 +1333,7 @@ class CustomerPortalLogicTest {
         )
 
         val result = syncService.synchronizeFromEndpoint()
-        assertTrue(result.success)
+        assertFalse(result.success) // Local-only test: Cloud Sync is unavailable.
         assertTrue(result.clearedLocalCache)
         assertTrue(result.clearedFirestoreCache)
         assertEquals(1, cacheClearCalls)
@@ -1926,7 +1926,7 @@ class CustomerPortalLogicTest {
         )
 
         val result = syncService.synchronizeFromEndpoint()
-        assertTrue(result.success)
+        assertFalse(result.success) // Local-only test: Cloud Sync is unavailable.
         assertEquals(3, result.syncedCount)
 
         val subs = store.getLocalSubscribersSnapshot().associateBy { it.subscriberKey }
@@ -2064,7 +2064,7 @@ class CustomerPortalLogicTest {
                 )
             }
         )
-        assertTrue(fallbackRes.success)
+        assertFalse(fallbackRes.success) // Local-only test: Cloud Sync is unavailable.
         assertTrue(fallbackRes.usedWebViewFallback)
         assertEquals(1, fallbackRes.syncedCount)
         assertFalse(store.getLocalSubscribersSnapshot().first().activeOnline)
@@ -2131,7 +2131,7 @@ class CustomerPortalLogicTest {
             }
         )
 
-        assertTrue(result.success)
+        assertFalse(result.success) // Local-only test: Cloud Sync is unavailable.
         assertTrue(monFallbackCalled)
         assertEquals(53, result.syncedCount)
 
