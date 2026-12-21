@@ -512,7 +512,7 @@ class AdminSyncViewModel(
                     onSuccess = { diag ->
                         _cloudConnectivityDiagnostic.value = diag
                         refreshCloudStateFromBackendInternal(ccRepo, bootstrapIfNeeded = false)
-                        if (diag.healthReachable && diag.authVerified && diag.adminAuthorized && diag.vaultConfigured) {
+                        if (diag.healthReachable && diag.authVerified && diag.statusApiReachable && diag.adminAuthorized && diag.vaultConfigured) {
                             _feedback.tryEmit("Cloud Backend, Admin Auth & AES-256-GCM Vault verified.")
                         } else {
                             _feedback.tryEmit(
