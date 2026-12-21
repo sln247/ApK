@@ -97,6 +97,18 @@ jobs:
       - name: Run Android unit tests (:app & :customerapp)
         run: ./gradlew :app:testDebugUnitTest :customerapp:testDebugUnitTest
 
+      - name: Generate ephemeral Android debug keystore
+        run: |
+          keytool -genkeypair -v \
+            -keystore debug.keystore \
+            -storepass android \
+            -alias androiddebugkey \
+            -keypass android \
+            -keyalg RSA \
+            -keysize 2048 \
+            -validity 10000 \
+            -dname "CN=Android Debug,O=Android,C=US"
+
       - name: Assemble Android debug builds
         run: ./gradlew :app:assembleDebug :customerapp:assembleDebug
 
