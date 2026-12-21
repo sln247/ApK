@@ -139,6 +139,7 @@ service cloud.firestore {
              (!('macAddress' in data) || (data.macAddress is string && data.macAddress.size() <= 32)) &&
              (!('activeOnline' in data) || data.activeOnline is bool) &&
              (!('hasMonitoringSnapshot' in data) || data.hasMonitoringSnapshot is bool) &&
+             (!('monitoringStatus' in data) || (data.monitoringStatus is string && data.monitoringStatus.size() <= 32)) &&
              (!('liveIp' in data) || (data.liveIp is string && data.liveIp.size() <= 64)) &&
              (!('uptime' in data) || (data.uptime is string && data.uptime.size() <= 40)) &&
              (!('callerIdMac' in data) || (data.callerIdMac is string && data.callerIdMac.size() <= 40)) &&
