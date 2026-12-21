@@ -391,13 +391,25 @@ class AdminSyncViewModel(
             val ccRepo = cloudConnectRepository
             if (verified && user != null && ccRepo != null) {
                 _cloudBackendUrl.value = ccRepo.backendBaseUrl
-                ccRepo.bootstrapAccountAndRegisterDevice(user)
+                val fsBootstrapRes = ccRepo.bootstrapAccountAndRegisterDevice(user)
+                if (fsBootstrapRes.isFailure) {
+                    val errText = fsBootstrapRes.exceptionOrNull()?.message ?: "Firestore account setup failed."
+                    Log.w("AdminSyncViewModel", "Firestore bootstrapAccountAndRegisterDevice failed: $errText")
+                    if (!ccRepo.isBackendConfigured()) {
+                        _feedback.tryEmit("Cloud account setup failed: $errText")
+                    }
+                }
                 if (ccRepo.isBackendConfigured()) {
-                    refreshCloudStateFromBackendInternal(ccRepo, bootstrapIfNeeded = true)
+                    refreshCloudStateFromBackendInternal(
+                        ccRepo = ccRepo,
+                        bootstrapIfNeeded = true,
+                        surfaceFailure = true
+                    )
                 }
             } else {
                 _serverCloudAccount.value = TimestampedCloudAccount(null, 0L)
                 _serverCloudPanels.value = TimestampedCloudPanels(null, 0L)
+                _cloudConnectivityDiagnostic.value = null
             }
         }
     }
@@ -406,17 +418,47 @@ class AdminSyncViewModel(
         val ccRepo = cloudConnectRepository ?: return
         if (!ccRepo.isBackendConfigured()) return
         viewModelScope.launch {
-            refreshCloudStateFromBackendInternal(ccRepo, bootstrapIfNeeded = bootstrapIfNeeded)
+            refreshCloudStateFromBackendInternal(
+                ccRepo = ccRepo,
+                bootstrapIfNeeded = bootstrapIfNeeded,
+                surfaceFailure = true
+            )
         }
     }
 
     private suspend fun refreshCloudStateFromBackendInternal(
         ccRepo: CloudConnectRepository,
-        bootstrapIfNeeded: Boolean
+        bootstrapIfNeeded: Boolean,
+        surfaceFailure: Boolean = false
     ) {
-        ccRepo.fetchLiveBackendCloudState(bootstrapIfNeeded = bootstrapIfNeeded).onSuccess { snapshot ->
-            applyBackendStateSnapshot(snapshot)
-        }
+        ccRepo.fetchLiveBackendCloudState(bootstrapIfNeeded = bootstrapIfNeeded)
+            .onSuccess { snapshot ->
+                applyBackendStateSnapshot(snapshot)
+            }
+            .onFailure { err ->
+                val message = err.message?.takeIf { it.isNotBlank() }
+                    ?: "Cloud Connect status check failed."
+                Log.w("AdminSyncViewModel", "refreshCloudStateFromBackend failed: $message")
+                if (surfaceFailure) {
+                    val prev = _cloudConnectivityDiagnostic.value
+                    _cloudConnectivityDiagnostic.value = CloudConnectivityDiagnostic(
+                        urlConfigured = ccRepo.isBackendConfigured(),
+                        backendUrl = ccRepo.backendBaseUrl,
+                        healthReachable = prev?.healthReachable ?: false,
+                        vaultConfigured = prev?.vaultConfigured ?: false,
+                        authVerified = false,
+                        statusApiReachable = false,
+                        adminAuthorized = false,
+                        role = prev?.role.orEmpty(),
+                        activePanelId = prev?.activePanelId.orEmpty(),
+                        syncStatus = prev?.syncStatus ?: "DISCONNECTED",
+                        connectionStatus = prev?.connectionStatus ?: "DISCONNECTED",
+                        lastSyncStatus = prev?.lastSyncStatus ?: "IDLE",
+                        errorMessage = message
+                    )
+                    _feedback.tryEmit("Cloud Connect error: $message")
+                }
+            }
     }
 
     private fun applyBackendStateSnapshot(snapshot: CloudBackendStateSnapshot) {

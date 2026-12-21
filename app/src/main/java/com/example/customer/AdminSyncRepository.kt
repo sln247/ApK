@@ -66,13 +66,28 @@ class AdminSyncRepository(
 
     suspend fun verifyAdminStatus(user: FirebaseUser?): Boolean {
         if (user == null) return false
-        if (user.isEmailVerified && user.email.equals(BOOTSTRAP_ADMIN_EMAIL, ignoreCase = true)) {
+        if (isAllowlistedAdminEmail(user.email, user.isEmailVerified)) {
             return true
         }
         val firestore = currentDb() ?: return false
         return runCatching {
             firestore.collection("admins").document(user.uid).get().await().exists()
         }.getOrDefault(false)
+    }
+
+    internal fun isAllowlistedAdminEmail(
+        email: String?,
+        emailVerified: Boolean,
+        configuredAdminEmailsCsv: String = com.example.BuildConfig.ADMIN_EMAILS
+    ): Boolean {
+        if (!emailVerified || email.isNullOrBlank()) return false
+        val normalized = email.trim().lowercase()
+        if (normalized == BOOTSTRAP_ADMIN_EMAIL.lowercase()) return true
+        val configuredList = configuredAdminEmailsCsv
+            .split(",")
+            .map { it.trim().lowercase() }
+            .filter { it.isNotEmpty() }
+        return normalized in configuredList
     }
 
     private fun requireAdminUid(): String {

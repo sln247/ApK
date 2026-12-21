@@ -17,6 +17,7 @@ import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.example.admin.ui.AdminSyncDialog
 import com.example.admin.ui.CloudConnectTab
 import com.example.cloudconnect.CloudAccountProfile
 import com.example.cloudconnect.CloudBackupRecord
@@ -27,6 +28,8 @@ import com.example.cloudconnect.IspPanelConfig
 import com.example.cloudconnect.PanelTestOutcome
 import com.example.cloudconnect.PanelTestUiState
 import com.example.cloudconnect.resolveCloudStatuses
+import com.example.customer.AdminSyncRepository
+import com.example.customer.CustomerAuthHelper
 import com.example.ui.theme.RocketIspTheme
 import org.json.JSONObject
 import com.google.firebase.FirebaseApp
@@ -592,6 +595,108 @@ class CloudConnectTest {
         assertTrue(dismissed)
         composeRule.onNodeWithTag("cloud_connect_test_result_card").assertDoesNotExist()
     }
+
+    @Test
+    fun parseStatusSnapshot_setsDiagnosticStatusApiReachableFromOkFlag() {
+        val okSnapshot = CloudConnectRepository.parseStatusSnapshot(
+            "https://rocket-isp-cloud-backend.onrender.com",
+            JSONObject(
+                """
+                {
+                  "ok": true,
+                  "userId": "u1",
+                  "email": "sidratulmuntahahumaysha@gmail.com",
+                  "role": "ADMIN",
+                  "adminAuthorized": true,
+                  "vaultConfigured": true
+                }
+                """.trimIndent()
+            )
+        )
+        assertTrue(okSnapshot.diagnostic.healthReachable)
+        assertTrue(okSnapshot.diagnostic.authVerified)
+        assertTrue(okSnapshot.diagnostic.statusApiReachable)
+        assertTrue(okSnapshot.diagnostic.adminAuthorized)
+        assertTrue(okSnapshot.diagnostic.vaultConfigured)
+
+        val failSnapshot = CloudConnectRepository.parseStatusSnapshot(
+            "https://rocket-isp-cloud-backend.onrender.com",
+            JSONObject("""{"ok": false, "adminAuthorized": false, "vaultConfigured": false}""")
+        )
+        assertFalse(failSnapshot.diagnostic.healthReachable)
+        assertFalse(failSnapshot.diagnostic.authVerified)
+        assertFalse(failSnapshot.diagnostic.statusApiReachable)
+        assertFalse(failSnapshot.diagnostic.adminAuthorized)
+    }
+
+    @Test
+    fun tokenRefreshRetry_andBootstrapErrorCombination_behaveStrictly() {
+        assertTrue(CloudConnectRepository.shouldRetryWithRefreshedToken(401, alreadyRetried = false))
+        assertFalse(CloudConnectRepository.shouldRetryWithRefreshedToken(401, alreadyRetried = true))
+        assertFalse(CloudConnectRepository.shouldRetryWithRefreshedToken(403, alreadyRetried = false))
+        assertFalse(CloudConnectRepository.shouldRetryWithRefreshedToken(500, alreadyRetried = false))
+        assertFalse(CloudConnectRepository.shouldRetryWithRefreshedToken(200, alreadyRetried = false))
+
+        assertEquals(
+            "Bootstrap failed: Token expired | Status failed: Missing Bearer ID token.",
+            CloudConnectRepository.resolveBootstrapAndStatusFailureMessage(
+                "Token expired",
+                "Missing Bearer ID token."
+            )
+        )
+        assertEquals(
+            "Unauthorized",
+            CloudConnectRepository.resolveBootstrapAndStatusFailureMessage("Unauthorized", "Unauthorized")
+        )
+        assertEquals(
+            "Bootstrap failed: Network down",
+            CloudConnectRepository.resolveBootstrapAndStatusFailureMessage("Network down", "")
+        )
+        assertEquals(
+            "HTTP 503",
+            CloudConnectRepository.resolveBootstrapAndStatusFailureMessage(null, "HTTP 503")
+        )
+    }
+
+    @Test
+    fun customerAuthHelper_isDeveloperErrorMessage_avoidsSubstringFalsePositives() {
+        assertTrue(CustomerAuthHelper.isDeveloperErrorMessage("DEVELOPER_ERROR"))
+        assertTrue(CustomerAuthHelper.isDeveloperErrorMessage("10: Developer error occurred"))
+        assertTrue(CustomerAuthHelper.isDeveloperErrorMessage("Google API status code 10"))
+        assertTrue(CustomerAuthHelper.isDeveloperErrorMessage("10"))
+        assertFalse(CustomerAuthHelper.isDeveloperErrorMessage("Request failed with HTTP 510"))
+        assertFalse(CustomerAuthHelper.isDeveloperErrorMessage("Timed out after 10000ms"))
+        assertFalse(CustomerAuthHelper.isDeveloperErrorMessage("Network unavailable"))
+        assertFalse(CustomerAuthHelper.isDeveloperErrorMessage(""))
+    }
+
+    @Test
+    fun adminAllowlist_requiresEmailVerifiedAndSupportsConfiguredList() {
+        val ctx = ApplicationProvider.getApplicationContext<android.content.Context>()
+        val repo = AdminSyncRepository(ctx)
+
+        assertTrue(repo.isAllowlistedAdminEmail("sidratulmuntahahumaysha@gmail.com", emailVerified = true, configuredAdminEmailsCsv = ""))
+        assertTrue(repo.isAllowlistedAdminEmail("  SIDRATULMUNTAHAHUMAYSHA@GMAIL.COM  ", emailVerified = true, configuredAdminEmailsCsv = ""))
+        assertFalse(repo.isAllowlistedAdminEmail("sidratulmuntahahumaysha@gmail.com", emailVerified = false, configuredAdminEmailsCsv = ""))
+
+        assertTrue(repo.isAllowlistedAdminEmail("ops@example.com", emailVerified = true, configuredAdminEmailsCsv = "owner@example.com, ops@example.com"))
+        assertFalse(repo.isAllowlistedAdminEmail("ops@example.com", emailVerified = false, configuredAdminEmailsCsv = "ops@example.com"))
+        assertFalse(repo.isAllowlistedAdminEmail("random@example.com", emailVerified = true, configuredAdminEmailsCsv = "ops@example.com"))
+        assertFalse(repo.isAllowlistedAdminEmail("", emailVerified = true, configuredAdminEmailsCsv = "ops@example.com"))
+    }
+
+    @Test
+    fun adminSyncDialog_rendersSignInGateWhenUnauthenticated() {
+        composeRule.setContent {
+            RocketIspTheme {
+                AdminSyncDialog(
+                    onCaptureFromMainPanel = {},
+                    onShowMessage = {},
+                    onDismiss = {}
+                )
+            }
+        }
+        composeRule.onNodeWithTag("admin_header_subtitle").assertTextContains("Admin Google Sign-In Required")
+        composeRule.onNodeWithTag("admin_signin_google_button").assertIsDisplayed()
+    }
 }
-
-

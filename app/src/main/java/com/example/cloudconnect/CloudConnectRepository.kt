@@ -217,12 +217,23 @@ class CloudConnectRepository(
                     IllegalStateException("Cloud Connect Backend URL is not configured yet.")
                 )
             }
+            var bootstrapError: Throwable? = null
             if (bootstrapIfNeeded) {
-                postBackend("/v1/cloud/account/bootstrap", JSONObject())
+                val bootstrapRes = postBackend("/v1/cloud/account/bootstrap", JSONObject())
+                if (bootstrapRes.isFailure) {
+                    bootstrapError = bootstrapRes.exceptionOrNull()
+                    Log.w(TAG, "Cloud Connect bootstrap failed: ${bootstrapError?.message}")
+                }
             }
-            getBackend("/v1/cloud/status").map { json ->
+            val statusRes = getBackend("/v1/cloud/status").map { json ->
                 parseStatusSnapshot(url, json)
             }
+            if (statusRes.isFailure && bootstrapError != null) {
+                val statusMsg = statusRes.exceptionOrNull()?.message.orEmpty()
+                val combined = resolveBootstrapAndStatusFailureMessage(bootstrapError.message, statusMsg)
+                return@withContext Result.failure(IllegalStateException(combined))
+            }
+            statusRes
         }
 
     @SuppressLint("HardwareIds")
@@ -497,16 +508,6 @@ class CloudConnectRepository(
         )
         var conn: HttpURLConnection? = null
         try {
-            val idToken = user.getIdToken(false).await()?.token.orEmpty()
-            if (idToken.isBlank()) {
-                return@withContext PanelTestOutcome(
-                    authenticated = false,
-                    code = "BACKEND_API_ERROR",
-                    statusLabel = "Backend/API Error",
-                    failedStep = "FIREBASE_AUTH",
-                    message = "Unable to verify Firebase ID token."
-                )
-            }
             val url = URL("$backendBaseUrl/v1/cloud/panels/test")
             if (!url.protocol.equals("https", ignoreCase = true)) {
                 return@withContext PanelTestOutcome(
@@ -523,29 +524,54 @@ class CloudConnectRepository(
                 put("panelPassword", password)
                 if (apiKey.isNotBlank()) put("apiKey", apiKey.trim())
             }
-            conn = (url.openConnection() as HttpURLConnection).apply {
-                requestMethod = "POST"
-                connectTimeout = 25_000
-                readTimeout = 45_000
-                doOutput = true
-                instanceFollowRedirects = false
-                setRequestProperty("Authorization", "Bearer $idToken")
-                setRequestProperty("Content-Type", "application/json; charset=utf-8")
-                setRequestProperty("Accept", "application/json")
+            var forceRefresh = false
+            for (attempt in 1..2) {
+                val idToken = user.getIdToken(forceRefresh).await()?.token.orEmpty()
+                if (idToken.isBlank()) {
+                    return@withContext PanelTestOutcome(
+                        authenticated = false,
+                        code = "BACKEND_API_ERROR",
+                        statusLabel = "Backend/API Error",
+                        failedStep = "FIREBASE_AUTH",
+                        message = "Unable to verify Firebase ID token."
+                    )
+                }
+                conn?.disconnect()
+                conn = (url.openConnection() as HttpURLConnection).apply {
+                    requestMethod = "POST"
+                    connectTimeout = 25_000
+                    readTimeout = 45_000
+                    doOutput = true
+                    instanceFollowRedirects = false
+                    setRequestProperty("Authorization", "Bearer $idToken")
+                    setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                    setRequestProperty("Accept", "application/json")
+                }
+                OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { writer ->
+                    writer.write(payload.toString())
+                }
+                val code = conn.responseCode
+                val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+                val rawBody = stream?.let {
+                    BufferedReader(InputStreamReader(it, Charsets.UTF_8)).use { br -> br.readText() }
+                }.orEmpty()
+                if (shouldRetryWithRefreshedToken(code, attempt > 1)) {
+                    forceRefresh = true
+                    continue
+                }
+                return@withContext parsePanelTestResponse(code, rawBody)
             }
-            OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { writer ->
-                writer.write(payload.toString())
-            }
-            val code = conn.responseCode
-            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
-            val rawBody = stream?.let {
-                BufferedReader(InputStreamReader(it, Charsets.UTF_8)).use { br -> br.readText() }
-            }.orEmpty()
-            parsePanelTestResponse(code, rawBody)
+            return@withContext PanelTestOutcome(
+                authenticated = false,
+                code = "BACKEND_API_ERROR",
+                statusLabel = "Backend/API Error",
+                failedStep = "FIREBASE_AUTH",
+                message = "Authentication token refresh retry exhausted."
+            )
         } catch (e: CancellationException) {
             throw e
         } catch (e: SocketTimeoutException) {
-            PanelTestOutcome(
+            return@withContext PanelTestOutcome(
                 authenticated = false,
                 code = "CONNECTION_TIMEOUT",
                 statusLabel = "Connection Timeout",
@@ -553,7 +579,7 @@ class CloudConnectRepository(
                 message = e.message ?: "Request to Cloud Backend or ISP Panel timed out."
             )
         } catch (e: Exception) {
-            PanelTestOutcome(
+            return@withContext PanelTestOutcome(
                 authenticated = false,
                 code = "BACKEND_API_ERROR",
                 statusLabel = "Backend/API Error",
@@ -718,34 +744,46 @@ class CloudConnectRepository(
             )
             var conn: HttpURLConnection? = null
             try {
-                val idToken = user.getIdToken(false).await()?.token.orEmpty()
-                if (idToken.isBlank()) {
-                    return@withContext Result.failure(IllegalStateException("Unable to verify Firebase ID token."))
-                }
                 val url = URL("$base$path")
-                conn = (url.openConnection() as HttpURLConnection).apply {
-                    requestMethod = "GET"
-                    connectTimeout = 25_000
-                    readTimeout = 40_000
-                    instanceFollowRedirects = false
-                    setRequestProperty("Authorization", "Bearer $idToken")
-                    setRequestProperty("Accept", "application/json")
+                if (!url.protocol.equals("https", ignoreCase = true)) {
+                    return@withContext Result.failure(IllegalStateException("Cloud Connect backend must use HTTPS."))
                 }
-                val code = conn.responseCode
-                val stream = if (code in 200..299) conn.inputStream else conn.errorStream
-                val rawBody = stream?.let {
-                    BufferedReader(InputStreamReader(it, Charsets.UTF_8)).use { br -> br.readText() }
-                }.orEmpty()
-                val json = runCatching { JSONObject(rawBody) }.getOrElse { JSONObject() }
-                if (code !in 200..299) {
-                    val errMsg = json.optString("error").ifBlank { "Cloud Connect error (HTTP $code)" }
-                    return@withContext Result.failure(IllegalStateException(errMsg))
+                var forceRefresh = false
+                for (attempt in 1..2) {
+                    val idToken = user.getIdToken(forceRefresh).await()?.token.orEmpty()
+                    if (idToken.isBlank()) {
+                        return@withContext Result.failure(IllegalStateException("Unable to verify Firebase ID token."))
+                    }
+                    conn?.disconnect()
+                    conn = (url.openConnection() as HttpURLConnection).apply {
+                        requestMethod = "GET"
+                        connectTimeout = 25_000
+                        readTimeout = 40_000
+                        instanceFollowRedirects = false
+                        setRequestProperty("Authorization", "Bearer $idToken")
+                        setRequestProperty("Accept", "application/json")
+                    }
+                    val code = conn.responseCode
+                    val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+                    val rawBody = stream?.let {
+                        BufferedReader(InputStreamReader(it, Charsets.UTF_8)).use { br -> br.readText() }
+                    }.orEmpty()
+                    if (shouldRetryWithRefreshedToken(code, attempt > 1)) {
+                        forceRefresh = true
+                        continue
+                    }
+                    val json = runCatching { JSONObject(rawBody) }.getOrElse { JSONObject() }
+                    if (code !in 200..299) {
+                        val errMsg = json.optString("error").ifBlank { "Cloud Connect error (HTTP $code)" }
+                        return@withContext Result.failure(IllegalStateException(errMsg))
+                    }
+                    return@withContext Result.success(json)
                 }
-                Result.success(json)
+                return@withContext Result.failure(IllegalStateException("Authentication token refresh retry exhausted."))
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                Result.failure(e)
+                return@withContext Result.failure(e)
             } finally {
                 conn?.disconnect()
             }
@@ -765,42 +803,49 @@ class CloudConnectRepository(
             )
             var conn: HttpURLConnection? = null
             try {
-                val tokenResult = user.getIdToken(false).await()
-                val idToken = tokenResult?.token.orEmpty()
-                if (idToken.isBlank()) {
-                    return@withContext Result.failure(IllegalStateException("Unable to verify Firebase ID token."))
-                }
-
                 val url = URL("$backendBaseUrl$path")
                 if (!url.protocol.equals("https", ignoreCase = true)) {
                     return@withContext Result.failure(IllegalStateException("Cloud Connect backend must use HTTPS."))
                 }
-                conn = (url.openConnection() as HttpURLConnection).apply {
-                    requestMethod = "POST"
-                    connectTimeout = 25_000
-                    readTimeout = 45_000
-                    doOutput = true
-                    setRequestProperty("Authorization", "Bearer $idToken")
-                    setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                var forceRefresh = false
+                for (attempt in 1..2) {
+                    val idToken = user.getIdToken(forceRefresh).await()?.token.orEmpty()
+                    if (idToken.isBlank()) {
+                        return@withContext Result.failure(IllegalStateException("Unable to verify Firebase ID token."))
+                    }
+                    conn?.disconnect()
+                    conn = (url.openConnection() as HttpURLConnection).apply {
+                        requestMethod = "POST"
+                        connectTimeout = 25_000
+                        readTimeout = 45_000
+                        doOutput = true
+                        setRequestProperty("Authorization", "Bearer $idToken")
+                        setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                    }
+                    OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { writer ->
+                        writer.write(payload.toString())
+                    }
+                    val code = conn.responseCode
+                    val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+                    val rawBody = stream?.let {
+                        BufferedReader(InputStreamReader(it, Charsets.UTF_8)).use { br -> br.readText() }
+                    }.orEmpty()
+                    if (shouldRetryWithRefreshedToken(code, attempt > 1)) {
+                        forceRefresh = true
+                        continue
+                    }
+                    val json = runCatching { JSONObject(rawBody) }.getOrElse { JSONObject() }
+                    if (code !in 200..299) {
+                        val errMsg = json.optString("error").ifBlank { "Cloud Connect error (HTTP $code)" }
+                        return@withContext Result.failure(IllegalStateException(errMsg))
+                    }
+                    return@withContext Result.success(json)
                 }
-                OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { writer ->
-                    writer.write(payload.toString())
-                }
-                val code = conn.responseCode
-                val stream = if (code in 200..299) conn.inputStream else conn.errorStream
-                val rawBody = stream?.let {
-                    BufferedReader(InputStreamReader(it, Charsets.UTF_8)).use { br -> br.readText() }
-                }.orEmpty()
-                val json = runCatching { JSONObject(rawBody) }.getOrElse { JSONObject() }
-                if (code !in 200..299) {
-                    val errMsg = json.optString("error").ifBlank { "Cloud Connect error (HTTP $code)" }
-                    return@withContext Result.failure(IllegalStateException(errMsg))
-                }
-                Result.success(json)
+                return@withContext Result.failure(IllegalStateException("Authentication token refresh retry exhausted."))
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                Result.failure(e)
+                return@withContext Result.failure(e)
             } finally {
                 conn?.disconnect()
             }
@@ -826,6 +871,23 @@ class CloudConnectRepository(
         private const val TAG = "CloudConnectRepo"
         private const val PREFS_NAME = "rocket_cloud_connect_prefs"
         private const val KEY_VERIFIED_BACKEND_URL = "verified_cloud_connect_base_url"
+
+        internal fun shouldRetryWithRefreshedToken(httpCode: Int, alreadyRetried: Boolean): Boolean =
+            httpCode == HttpURLConnection.HTTP_UNAUTHORIZED && !alreadyRetried
+
+        internal fun resolveBootstrapAndStatusFailureMessage(
+            bootstrapError: String?,
+            statusError: String?
+        ): String {
+            val b = bootstrapError?.trim().orEmpty()
+            val s = statusError?.trim().orEmpty()
+            return when {
+                b.isNotBlank() && s.isNotBlank() && b != s -> "Bootstrap failed: $b | Status failed: $s"
+                s.isNotBlank() -> s
+                b.isNotBlank() -> "Bootstrap failed: $b"
+                else -> "Cloud Connect bootstrap and status check failed."
+            }
+        }
 
         const val DEFAULT_RENDER_BACKEND_URL =
             "https://rocket-isp-cloud-backend.onrender.com"
@@ -953,12 +1015,14 @@ class CloudConnectRepository(
                 lastSyncAtMs = json.optLong("lastSyncAtMs", 0L),
                 lastBackupAtMs = json.optLong("lastBackupAtMs", 0L)
             )
+            val responseOk = json.optBoolean("ok", false)
             val diagnostic = CloudConnectivityDiagnostic(
                 urlConfigured = true,
                 backendUrl = baseUrl.trimEnd('/'),
-                healthReachable = true,
+                healthReachable = responseOk,
                 vaultConfigured = json.optBoolean("vaultConfigured", false),
-                authVerified = json.optBoolean("ok", true),
+                authVerified = responseOk,
+                statusApiReachable = responseOk,
                 adminAuthorized = json.optBoolean("adminAuthorized", false),
                 role = account.role,
                 activePanelId = account.activePanelId,
