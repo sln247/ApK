@@ -282,7 +282,7 @@ test("ISP panel parsers fail closed on unknown layouts and map compact headers s
 
   // Exact live ISP panel Monitoring header shape.
   const liveMonitoringLayoutHtml = `
-    <table id="example">
+    <table id="adminOnlineClientMonitoringList">
       <thead><tr><th>Client Code</th><th>Name</th><th>Mobile</th><th>ID/IP</th><th>Zone</th><th>Sub Zone</th><th>Box</th><th>Connection Type</th><th>Server Name</th><th>Profile</th><th>Service</th><th>IP Address</th><th>Status</th><th>Duration</th><th>Logout Time</th><th>Action</th></tr></thead>
       <tbody><tr><td>CC-TEST</td><td>Test Subscriber</td><td>01700000000</td><td>test_user01</td><td>North Zone</td><td>Sub Area</td><td>BOX-1</td><td>UTP</td><td>ROCKET-ACESS</td><td>5MB</td><td>pppoe</td><td>10.0.0.10</td><td>Connected</td><td>0d:6h:15m:59s</td><td>21/12/2026 03:17:17 AM</td><td></td></tr></tbody>
     </table>
