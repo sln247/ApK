@@ -629,7 +629,7 @@ export function extractSubscribersFromHtml(html: string): PanelSubscriberRow[] {
       subscriberKey: key,
       subscriberId: rawId.slice(0, 40),
       clientCode: clientCodeIdx >= 0 ? (row[clientCodeIdx] || "").trim().slice(0, 40) : "",
-      panelCustomerId: detailsHref?.[2] || "",
+      ...(detailsHref?.[2] ? { panelCustomerId: detailsHref[2] } : {}),
       customerName: (row[nameIdx] || rawId).slice(0, 80) || rawId,
       phoneNumber: phoneIdx >= 0 ? (row[phoneIdx] || "").replace(/[^0-9+]/g, "").slice(0, 20) : "",
       packageName: pkgIdx >= 0 ? (row[pkgIdx] || "").slice(0, 60) : "",
