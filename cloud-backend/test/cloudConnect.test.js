@@ -219,6 +219,22 @@ test("ISP panel parsers fail closed on unknown layouts and map compact headers s
   assert.equal(clients[0].packageName, "20 Mbps");
   assert.equal(clients[0].monthlyFeeBdt, 650);
 
+  // Exact live ISP panel Client List header shape (including its leading checkbox column).
+  const liveClientLayoutHtml = `
+    <table id="tblMACResellerClients">
+      <thead><tr><th></th><th>C.Code</th><th>ID/IP</th><th>Password</th><th>Client Name</th><th>Mobile</th><th>Zone</th><th>Conn.Type</th><th>ClientType</th><th>Package/Speed</th><th>R.Days</th><th>M.Bill</th><th>MACAddress</th><th>Server</th><th>B.Status</th><th>M.Status</th><th>Action</th></tr></thead>
+      <tbody><tr><td></td><td>CC-TEST</td><td>test_user01</td><td></td><td>Test Subscriber</td><td>01700000000</td><td>North Zone</td><td>Optical Fiber</td><td>Home</td><td>10MB-INT/5MB</td><td>2</td><td>500</td><td>AA:BB:CC:DD:EE:FF</td><td>ROCKET-ACESS</td><td>Active</td><td></td><td>Details</td></tr></tbody>
+    </table>
+  `;
+  const liveClient = extractSubscribersFromHtml(liveClientLayoutHtml);
+  assert.equal(liveClient.length, 1);
+  assert.equal(liveClient[0].subscriberId, "test_user01");
+  assert.equal(liveClient[0].packageName, "10MB-INT/5MB");
+  assert.equal(liveClient[0].monthlyFeeBdt, 500);
+  assert.equal(liveClient[0].connectionType, "Optical Fiber");
+  assert.equal(liveClient[0].zoneArea, "North Zone");
+  assert.equal(liveClient[0].macAddress, "AA:BB:CC:DD:EE:FF");
+
   const missingStatusHtml = `
     <table>
       <tr><th>UserIDIP</th><th>ClientName</th><th>MBill</th></tr>
@@ -247,6 +263,20 @@ test("ISP panel parsers fail closed on unknown layouts and map compact headers s
   assert.equal(monitoring["rocket_user01"].monitoringStatus, "Connected");
   assert.equal(monitoring["rocket_user01"].activeOnline, true);
   assert.equal(monitoring["rocket_user01"].liveIp, "10.0.0.1");
+
+  // Exact live ISP panel Monitoring header shape.
+  const liveMonitoringLayoutHtml = `
+    <table id="example">
+      <thead><tr><th>Client Code</th><th>Name</th><th>Mobile</th><th>ID/IP</th><th>Zone</th><th>Sub Zone</th><th>Box</th><th>Connection Type</th><th>Server Name</th><th>Profile</th><th>Service</th><th>IP Address</th><th>Status</th><th>Duration</th><th>Logout Time</th><th>Action</th></tr></thead>
+      <tbody><tr><td>CC-TEST</td><td>Test Subscriber</td><td>01700000000</td><td>test_user01</td><td>North Zone</td><td>Sub Area</td><td>BOX-1</td><td>UTP</td><td>ROCKET-ACESS</td><td>5MB</td><td>pppoe</td><td>10.0.0.10</td><td>Connected</td><td>0d:6h:15m:59s</td><td>21/12/2026 03:17:17 AM</td><td></td></tr></tbody>
+    </table>
+  `;
+  const liveMonitoring = extractMonitoringFromHtml(liveMonitoringLayoutHtml, 123);
+  assert.equal(liveMonitoring["test_user01"].monitoringStatus, "Connected");
+  assert.equal(liveMonitoring["test_user01"].activeOnline, true);
+  assert.equal(liveMonitoring["test_user01"].liveIp, "10.0.0.10");
+  assert.equal(liveMonitoring["test_user01"].uptime, "0d:6h:15m:59s");
+  assert.equal(liveMonitoring["test_user01"].nasInterface, "ROCKET-ACESS");
 });
 
 test("Conflict resolution rejects stale monitoring timestamps and accepts newer ones", () => {
