@@ -1054,6 +1054,29 @@ class InAppUpdateTest {
         )
         assertTrue(resolvedErrorState is VersionCheckUiState.Error)
 
+        // A current release already published to the central registry must remain
+        // visible when GitHub's public API is rate-limited.
+        val centralCurrent = AppReleaseInfo(
+            appId = AppUpdateConstants.APP_ID_MANAGER,
+            packageName = "com.rocketisp.manager",
+            versionCode = 41,
+            versionName = "1.3.6",
+            releaseTag = "manager-v1.3.6",
+            apkDownloadUrl = "https://github.com/sln247/ApK/releases/download/manager-v1.3.6/RocketISPManager.apk"
+        )
+        val centralFallbackState = com.example.updater.GitHubReleaseUpdater.resolveVersionCheckUiState(
+            effectiveRepo = "sln247/ApK",
+            currentVersionCode = 41,
+            currentVersionName = "1.3.6",
+            expectedPackageName = "com.rocketisp.manager",
+            centralResult = Result.success(centralCurrent),
+            firestoreResult = null,
+            githubResult = apiFailResult,
+            initialKnownRelease = null
+        )
+        assertTrue(centralFallbackState is VersionCheckUiState.Loaded)
+        assertFalse((centralFallbackState as VersionCheckUiState.Loaded).summary.isUpdateAvailable)
+
         // 3. Invalid manifest JSON on sole release yields no valid Manager release -> Error state, never "Up to Date"
         val invalidManifestSnap = com.example.updater.GitHubReleaseUpdater.fetchLatestGitHubSnapshotWithFetcher(
             repo = "sln247/ApK",
