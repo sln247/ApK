@@ -364,15 +364,23 @@ class PppoeClientListSyncService(
             includeAtomicPppoeUsers = syncPppoeUsersCollection
         )
 
+        val cloudSyncError = when {
+            cloudOutcome == null -> "Firebase Cloud Sync is unavailable; records were saved locally only."
+            cloudOutcome.needsAdminAuth -> "Admin Google authentication is required to sync customers to Firebase."
+            !cloudOutcome.errorMessage.isNullOrBlank() -> cloudOutcome.errorMessage
+            else -> null
+        }
         return PppoeEndpointSyncResult(
-            success = true,
+            // A panel fetch is not a completed cloud sync. Keep this false on cloud failure
+            // so the dashboard refresh path retries/reloads Firestore instead of trusting stale data.
+            success = cloudSyncError == null,
             syncedCount = applyResult.totalSubscribersSynced,
             clearedFirestoreCache = firestoreClearResult.isSuccess,
             clearedLocalCache = true,
             cloudUploadedCount = cloudOutcome?.uploadedSubscribers ?: 0,
             needsAdminGoogleAuth = cloudOutcome?.needsAdminAuth ?: false,
             usedWebViewFallback = usedWebViewFallback,
-            errorMessage = cloudOutcome?.errorMessage
+            errorMessage = cloudSyncError
         )
     }
 
