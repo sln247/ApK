@@ -522,9 +522,9 @@ jobs:
           if [ -n "$AAPT2" ]; then
             BADGING=$("$AAPT2" dump badging release-assets/Rocket-ISP-Manager.apk | grep "^package:" | head -n 1)
             printf '%s\n' "$BADGING"
-            ACTUAL_PKG=$(printf '%s\n' "$BADGING" | sed -n "s/.*name='\([^']*\)'.*/\1/p" | head -n 1)
-            ACTUAL_VC=$(printf '%s\n' "$BADGING" | sed -n "s/.*versionCode='\([^']*\)'.*/\1/p" | head -n 1)
-            ACTUAL_VN=$(printf '%s\n' "$BADGING" | sed -n "s/.*versionName='\([^']*\)'.*/\1/p" | head -n 1)
+            ACTUAL_PKG=$(printf '%s\n' "$BADGING" | sed -n "s/^package: name='\([^']*\)'.*/\1/p" | head -n 1)
+            ACTUAL_VC=$(printf '%s\n' "$BADGING" | grep -oE "[[:space:]]versionCode='[^']*'([[:space:]]|\$)" | head -n 1 | sed -n "s/^[[:space:]]*versionCode='\([^']*\)'.*/\1/p" || true)
+            ACTUAL_VN=$(printf '%s\n' "$BADGING" | grep -oE "[[:space:]]versionName='[^']*'([[:space:]]|\$)" | head -n 1 | sed -n "s/^[[:space:]]*versionName='\([^']*\)'.*/\1/p" || true)
             if [ "$ACTUAL_PKG" != "com.rocketisp.manager" ] || [ "$ACTUAL_VC" != "$V_CODE" ] || [ "$ACTUAL_VN" != "$V_NAME" ]; then
               echo "::error::APK badging mismatch! Expected com.rocketisp.manager v${V_NAME} (${V_CODE}), got ${ACTUAL_PKG} v${ACTUAL_VN} (${ACTUAL_VC})."
               exit 1
