@@ -56,6 +56,15 @@ data class PppoeEndpointSyncResult(
     val errorMessage: String? = null
 )
 
+internal fun resolveCustomerCloudSyncError(
+    outcome: AdminSyncRepository.CloudAutoSyncOutcome?
+): String? = when {
+    outcome == null -> "Firebase Cloud Sync is unavailable; records were saved locally only."
+    outcome.needsAdminAuth -> "Admin Google authentication is required to sync customers to Firebase."
+    !outcome.errorMessage.isNullOrBlank() -> outcome.errorMessage
+    else -> null
+}
+
 /**
  * Synchronization service that fetches authoritative PPPoE user records from
  * [UrlPolicy.CLIENT_LIST_URL] (`https://rocketinternet.ispdigital.cloud/MACResellerClient/Index`),
@@ -364,12 +373,7 @@ class PppoeClientListSyncService(
             includeAtomicPppoeUsers = syncPppoeUsersCollection
         )
 
-        val cloudSyncError = when {
-            cloudOutcome == null -> "Firebase Cloud Sync is unavailable; records were saved locally only."
-            cloudOutcome.needsAdminAuth -> "Admin Google authentication is required to sync customers to Firebase."
-            !cloudOutcome.errorMessage.isNullOrBlank() -> cloudOutcome.errorMessage
-            else -> null
-        }
+        val cloudSyncError = resolveCustomerCloudSyncError(cloudOutcome)
         return PppoeEndpointSyncResult(
             // A panel fetch is not a completed cloud sync. Keep this false on cloud failure
             // so the dashboard refresh path retries/reloads Firestore instead of trusting stale data.
