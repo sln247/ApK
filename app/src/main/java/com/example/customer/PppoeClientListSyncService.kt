@@ -207,14 +207,14 @@ class PppoeClientListSyncService(
             fallbackSnapshot != null &&
             fallbackSnapshot.hasActiveMonitoringSnapshot &&
             fallbackSnapshot.activeMonitoringEntries.isNotEmpty()
-        if (result.success && hasUsableFallbackMonitoring && fallbackSnapshot != null) {
+        if (result.syncedCount > 0 && hasUsableFallbackMonitoring && fallbackSnapshot != null) {
             val monOnly = fallbackSnapshot.copy(
                 subscribers = emptyList(),
                 isAuthoritativeClientList = false
             )
             localStore.applyAutoSyncSnapshot(monOnly, fallbackPortalPassword)
             adminSyncRepository?.syncAutoCapturedSnapshotToCloud(monOnly, fallbackPortalPassword)
-        } else if (result.success && monitoringEndpointUrl.isNotBlank()) {
+        } else if (result.syncedCount > 0 && monitoringEndpointUrl.isNotBlank()) {
             var monEntries = runCatching {
                 fetchMonitoringEntriesFromEndpoint(monitoringEndpointUrl)
             }.getOrElse { err ->
