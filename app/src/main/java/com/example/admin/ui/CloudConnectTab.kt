@@ -380,6 +380,10 @@ fun CloudConnectTab(
                             )
                             if (diag != null) {
                                 DiagnosticChip(
+                                    label = "Cloud Status API",
+                                    ok = diag.statusApiReachable
+                                )
+                                DiagnosticChip(
                                     label = "Admin Auth",
                                     ok = diag.authVerified && diag.adminAuthorized
                                 )
