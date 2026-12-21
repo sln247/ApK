@@ -554,8 +554,23 @@ function findHeaderIndex(headers: string[], aliases: string[]): number {
   return -1;
 }
 
+function selectPanelTableHtml(html: string, expectedTableId: string): string {
+  const tables = Array.from(html.matchAll(/<table\\b([^>]*)>[\\s\\S]*?<\\/table>/gi));
+  if (tables.length === 0) return html;
+
+  for (const table of tables) {
+    const idMatch = table[1].match(/\\bid\\s*=\\s*(["'])(.*?)\\1/i);
+    if (idMatch?.[2] === expectedTableId) return table[0];
+  }
+
+  // Full panel pages contain multiple identified tables. If the expected table is
+  // missing, fail closed instead of parsing an unrelated navigation/filter table.
+  const hasIdentifiedTable = tables.some((table) => /\\bid\\s*=\\s*(["']).+?\\1/i.test(table[1]));
+  return hasIdentifiedTable ? "" : html;
+}
+
 export function extractSubscribersFromHtml(html: string): PanelSubscriberRow[] {
-  const tableRows = parseTableRows(html);
+  const tableRows = parseTableRows(selectPanelTableHtml(html, "tblMACResellerClients"));
   if (tableRows.length < 2) return [];
 
   // Fail closed: never guess column positions when the panel's table schema is unknown.
@@ -630,7 +645,7 @@ export function extractMonitoringFromHtml(
   html: string,
   observedAtMs: number = Date.now()
 ): Record<string, PanelMonitoringRow> {
-  const tableRows = parseTableRows(html);
+  const tableRows = parseTableRows(selectPanelTableHtml(html, "example"));
   if (tableRows.length < 2) return {};
 
   // Resolve semantic column names only. Unknown layouts must not become fabricated monitoring data.
