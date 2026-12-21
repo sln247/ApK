@@ -555,17 +555,17 @@ function findHeaderIndex(headers: string[], aliases: string[]): number {
 }
 
 function selectPanelTableHtml(html: string, expectedTableId: string): string {
-  const tables = Array.from(html.matchAll(/<table\\b([^>]*)>[\\s\\S]*?<\\/table>/gi));
+  const tables = Array.from(html.matchAll(/<table\b([^>]*)>[\s\S]*?<\/table>/gi));
   if (tables.length === 0) return html;
 
   for (const table of tables) {
-    const idMatch = table[1].match(/\\bid\\s*=\\s*(["'])(.*?)\\1/i);
+    const idMatch = table[1].match(/\bid\s*=\s*(["'])(.*?)\1/i);
     if (idMatch?.[2] === expectedTableId) return table[0];
   }
 
   // Full panel pages contain multiple identified tables. If the expected table is
   // missing, fail closed instead of parsing an unrelated navigation/filter table.
-  const hasIdentifiedTable = tables.some((table) => /\\bid\\s*=\\s*(["']).+?\\1/i.test(table[1]));
+  const hasIdentifiedTable = tables.some((table) => /\bid\s*=\s*(["']).+?\1/i.test(table[1]));
   return hasIdentifiedTable ? "" : html;
 }
 
