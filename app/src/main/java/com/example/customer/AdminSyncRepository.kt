@@ -136,7 +136,15 @@ class AdminSyncRepository(
                     emit(emptyList())
                     return@flow
                 }
+                val adminUid = currentAuth()?.currentUser?.uid.orEmpty()
+                if (adminUid.isBlank()) {
+                    emit(emptyList())
+                    return@flow
+                }
+                // The global collection is shared by the ecosystem. Scope admin
+                // dashboard reads to documents owned by the signed-in admin.
                 val colRef = firestore.collection("subscribers")
+                    .whereEqualTo("syncedByAdminUid", adminUid)
                 emitAll(
                     colRef.snapshots()
                         .map { snapshot ->
