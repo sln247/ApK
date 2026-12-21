@@ -137,6 +137,8 @@ internal fun PppoeUserAccountCard(
         else -> StatusSuccess
     }
 
+    var detailsExpanded by remember(subscriber.subscriberKey) { mutableStateOf(false) }
+
     Surface(
         color = MaterialTheme.colorScheme.surface,
         shape = RoundedCornerShape(20.dp),
@@ -336,491 +338,516 @@ internal fun PppoeUserAccountCard(
                 }
             }
 
-            val showMonitoringSection = selectedFilter == PppoeAccountFilter.ACTIVE ||
-                selectedFilter == PppoeAccountFilter.OFFLINE ||
-                subscriber.hasMonitoringSnapshot
-            if (showMonitoringSection) {
-                val cardMonState = remember(
-                    subscriber.hasMonitoringSnapshot,
-                    subscriber.monitoringStatus,
-                    subscriber.monitoringUpdatedAtMs
-                ) {
-                    PppoeDashboardViewModel.resolveCardMonitoringState(subscriber)
-                }
-                val monAccent = when (cardMonState) {
-                    PppoeDashboardViewModel.CardMonitoringState.ONLINE -> StatusSuccess
-                    PppoeDashboardViewModel.CardMonitoringState.OFFLINE -> StatusError
-                    PppoeDashboardViewModel.CardMonitoringState.STALE -> StatusWarning
-                    PppoeDashboardViewModel.CardMonitoringState.UNKNOWN,
-                    PppoeDashboardViewModel.CardMonitoringState.UNMONITORED -> MaterialTheme.colorScheme.onSurfaceVariant
-                }
-                Surface(
-                    color = monAccent.copy(alpha = 0.08f),
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .border(1.dp, monAccent.copy(alpha = 0.35f), RoundedCornerShape(14.dp))
-                        .testTag("dashboard_card_monitoring_${subscriber.subscriberKey}")
-                ) {
-                    Column(
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                        modifier = Modifier.padding(10.dp)
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Lan,
-                                    contentDescription = null,
-                                    tint = monAccent,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text(
-                                    text = "Active Client Monitoring",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = monAccent,
-                                    fontWeight = FontWeight.Bold
-                                )
-                            }
-                            val (badgeText, badgeColor) = when (cardMonState) {
-                                PppoeDashboardViewModel.CardMonitoringState.ONLINE -> "ONLINE" to StatusSuccess
-                                PppoeDashboardViewModel.CardMonitoringState.OFFLINE -> "OFFLINE" to StatusError
-                                PppoeDashboardViewModel.CardMonitoringState.UNKNOWN -> "UNKNOWN" to MaterialTheme.colorScheme.onSurfaceVariant
-                                PppoeDashboardViewModel.CardMonitoringState.STALE -> "STALE" to StatusWarning
-                                PppoeDashboardViewModel.CardMonitoringState.UNMONITORED -> "UNMONITORED" to MaterialTheme.colorScheme.onSurfaceVariant
-                            }
-                            Surface(
-                                color = badgeColor.copy(alpha = 0.18f),
-                                shape = CircleShape
-                            ) {
-                                Text(
-                                    text = badgeText,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = badgeColor,
-                                    fontWeight = FontWeight.Bold,
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
-                                )
-                            }
-                        }
-
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            if (subscriber.liveIp.isNotBlank()) {
-                                Surface(
-                                    color = MaterialTheme.colorScheme.surface,
-                                    shape = RoundedCornerShape(6.dp),
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(6.dp))
-                                        .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(6.dp))
-                                        .clickable { onCopyLiveIp(subscriber.liveIp) }
-                                ) {
-                                    Text(
-                                        text = "Live IP: ${subscriber.liveIp} (Copy)",
-                                        fontFamily = JetBrainsMonoFontFamily,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = RoyalBlue,
-                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
-                                    )
-                                }
-                            }
-                            if (subscriber.uptime.isNotBlank()) {
-                                Text(
-                                    text = "Uptime: ${subscriber.uptime}",
-                                    fontFamily = JetBrainsMonoFontFamily,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
-                            }
-                            if (subscriber.callerIdMac.isNotBlank()) {
-                                Text(
-                                    text = "MAC/Caller: ${subscriber.callerIdMac}",
-                                    fontFamily = JetBrainsMonoFontFamily,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                            if (subscriber.rxRate.isNotBlank() || subscriber.txRate.isNotBlank()) {
-                                Text(
-                                    text = "Rate: ↓${subscriber.rxRate.ifBlank { "—" }} / ↑${subscriber.txRate.ifBlank { "—" }}",
-                                    fontFamily = JetBrainsMonoFontFamily,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = RoyalBlue
-                                )
-                            }
-                            if (subscriber.peakRxRate.isNotBlank() || subscriber.peakTxRate.isNotBlank()) {
-                                Text(
-                                    text = "Peak: ↓${subscriber.peakRxRate.ifBlank { "—" }} / ↑${subscriber.peakTxRate.ifBlank { "—" }}",
-                                    fontFamily = JetBrainsMonoFontFamily,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = StatusSuccess
-                                )
-                            }
-                            if (subscriber.rxTotal.isNotBlank() || subscriber.txTotal.isNotBlank()) {
-                                Text(
-                                    text = "Traffic: ↓${subscriber.rxTotal.ifBlank { "—" }} / ↑${subscriber.txTotal.ifBlank { "—" }}",
-                                    fontFamily = JetBrainsMonoFontFamily,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                            if (subscriber.pingDetails.isNotBlank()) {
-                                Text(
-                                    text = "ISP Ping: ${subscriber.pingDetails}",
-                                    fontFamily = JetBrainsMonoFontFamily,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = RoyalBlue
-                                )
-                            }
-                            if (subscriber.nasInterface.isNotBlank()) {
-                                Text(
-                                    text = "NAS/Iface: ${subscriber.nasInterface}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                            if (subscriber.liveIp.isBlank() &&
-                                subscriber.uptime.isBlank() &&
-                                subscriber.callerIdMac.isBlank() &&
-                                subscriber.rxRate.isBlank() &&
-                                subscriber.txRate.isBlank()
-                            ) {
-                                Text(
-                                    text = when (cardMonState) {
-                                        PppoeDashboardViewModel.CardMonitoringState.ONLINE ->
-                                            "Online / Connected in Active Client Monitoring"
-                                        PppoeDashboardViewModel.CardMonitoringState.OFFLINE ->
-                                            "Offline / Disconnected in Active Client Monitoring"
-                                        PppoeDashboardViewModel.CardMonitoringState.UNKNOWN ->
-                                            "Monitoring status unrecognized (${subscriber.monitoringStatus.ifBlank { "empty" }})"
-                                        PppoeDashboardViewModel.CardMonitoringState.STALE ->
-                                            "Monitoring snapshot is stale (>12h) or missing timestamp"
-                                        PppoeDashboardViewModel.CardMonitoringState.UNMONITORED ->
-                                            "Not present in Active Client Monitoring snapshot"
-                                    },
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-
-            val hasClientListMeta = subscriber.rawPanelStatus.isNotBlank() ||
-                subscriber.zoneArea.isNotBlank() ||
-                subscriber.subZoneBox.isNotBlank() ||
-                subscriber.connectionType.isNotBlank() ||
-                subscriber.ipAddress.isNotBlank() ||
-                subscriber.macAddress.isNotBlank()
-            val showClientListSection = selectedFilter == PppoeAccountFilter.SUSPENDED || hasClientListMeta
-            if (showClientListSection) {
-                Surface(
-                    color = if (selectedFilter == PppoeAccountFilter.SUSPENDED) {
-                        StatusError.copy(alpha = 0.08f)
-                    } else {
-                        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
-                    },
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .border(
-                            1.dp,
-                            if (selectedFilter == PppoeAccountFilter.SUSPENDED) {
-                                StatusError.copy(alpha = 0.35f)
-                            } else {
-                                MaterialTheme.colorScheme.outline
-                            },
-                            RoundedCornerShape(14.dp)
-                        )
-                        .testTag("dashboard_card_client_meta_${subscriber.subscriberKey}")
-                ) {
-                    Column(
-                        verticalArrangement = Arrangement.spacedBy(5.dp),
-                        modifier = Modifier.padding(10.dp)
-                    ) {
-                        Text(
-                            text = "Client List Details",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = if (selectedFilter == PppoeAccountFilter.SUSPENDED) StatusError else RoyalBlue,
-                            fontWeight = FontWeight.Bold
-                        )
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            if (subscriber.rawPanelStatus.isNotBlank()) {
-                                Text(
-                                    text = "Panel Status: ${subscriber.rawPanelStatus}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = if (isSuspended) StatusError else MaterialTheme.colorScheme.onSurface,
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                            }
-                            if (subscriber.zoneArea.isNotBlank()) {
-                                Text(
-                                    text = "Zone: ${subscriber.zoneArea}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                            if (subscriber.subZoneBox.isNotBlank()) {
-                                Text(
-                                    text = "Box/Sub-zone: ${subscriber.subZoneBox}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                            if (subscriber.connectionType.isNotBlank()) {
-                                Text(
-                                    text = "Type: ${subscriber.connectionType}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                            if (subscriber.ipAddress.isNotBlank()) {
-                                Surface(
-                                    color = MaterialTheme.colorScheme.surface,
-                                    shape = RoundedCornerShape(6.dp),
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(6.dp))
-                                        .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(6.dp))
-                                        .clickable { onCopyLiveIp(subscriber.ipAddress) }
-                                ) {
-                                    Text(
-                                        text = "IP: ${subscriber.ipAddress} (Copy)",
-                                        fontFamily = JetBrainsMonoFontFamily,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = RoyalBlue,
-                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                                    )
-                                }
-                            }
-                            if (subscriber.macAddress.isNotBlank()) {
-                                Text(
-                                    text = "MAC: ${subscriber.macAddress}",
-                                    fontFamily = JetBrainsMonoFontFamily,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-
             Surface(
-                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
-                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+                shape = RoundedCornerShape(10.dp),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(12.dp))
+                    .clip(RoundedCornerShape(10.dp))
+                    .clickable { detailsExpanded = !detailsExpanded }
+                    .testTag("dashboard_details_toggle_${subscriber.subscriberKey}")
             ) {
                 Row(
+                    horizontalArrangement = Arrangement.Center,
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+                ) {
+                    Text(
+                        text = if (detailsExpanded) "Hide customer details" else "View full customer details",
+                        color = MaterialTheme.colorScheme.primary,
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
+
+            if (detailsExpanded) {
+                val showMonitoringSection = selectedFilter == PppoeAccountFilter.ACTIVE ||
+                    selectedFilter == PppoeAccountFilter.OFFLINE ||
+                    subscriber.hasMonitoringSnapshot
+                if (showMonitoringSection) {
+                    val cardMonState = remember(
+                        subscriber.hasMonitoringSnapshot,
+                        subscriber.monitoringStatus,
+                        subscriber.monitoringUpdatedAtMs
+                    ) {
+                        PppoeDashboardViewModel.resolveCardMonitoringState(subscriber)
+                    }
+                    val monAccent = when (cardMonState) {
+                        PppoeDashboardViewModel.CardMonitoringState.ONLINE -> StatusSuccess
+                        PppoeDashboardViewModel.CardMonitoringState.OFFLINE -> StatusError
+                        PppoeDashboardViewModel.CardMonitoringState.STALE -> StatusWarning
+                        PppoeDashboardViewModel.CardMonitoringState.UNKNOWN,
+                        PppoeDashboardViewModel.CardMonitoringState.UNMONITORED -> MaterialTheme.colorScheme.onSurfaceVariant
+                    }
+                    Surface(
+                        color = monAccent.copy(alpha = 0.08f),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(1.dp, monAccent.copy(alpha = 0.35f), RoundedCornerShape(14.dp))
+                            .testTag("dashboard_card_monitoring_${subscriber.subscriberKey}")
+                    ) {
+                        Column(
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.padding(10.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Lan,
+                                        contentDescription = null,
+                                        tint = monAccent,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = "Active Client Monitoring",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = monAccent,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                                val (badgeText, badgeColor) = when (cardMonState) {
+                                    PppoeDashboardViewModel.CardMonitoringState.ONLINE -> "ONLINE" to StatusSuccess
+                                    PppoeDashboardViewModel.CardMonitoringState.OFFLINE -> "OFFLINE" to StatusError
+                                    PppoeDashboardViewModel.CardMonitoringState.UNKNOWN -> "UNKNOWN" to MaterialTheme.colorScheme.onSurfaceVariant
+                                    PppoeDashboardViewModel.CardMonitoringState.STALE -> "STALE" to StatusWarning
+                                    PppoeDashboardViewModel.CardMonitoringState.UNMONITORED -> "UNMONITORED" to MaterialTheme.colorScheme.onSurfaceVariant
+                                }
+                                Surface(
+                                    color = badgeColor.copy(alpha = 0.18f),
+                                    shape = CircleShape
+                                ) {
+                                    Text(
+                                        text = badgeText,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = badgeColor,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                    )
+                                }
+                            }
+    
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                if (subscriber.liveIp.isNotBlank()) {
+                                    Surface(
+                                        color = MaterialTheme.colorScheme.surface,
+                                        shape = RoundedCornerShape(6.dp),
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(6.dp))
+                                            .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(6.dp))
+                                            .clickable { onCopyLiveIp(subscriber.liveIp) }
+                                    ) {
+                                        Text(
+                                            text = "Live IP: ${subscriber.liveIp} (Copy)",
+                                            fontFamily = JetBrainsMonoFontFamily,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = RoyalBlue,
+                                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                                        )
+                                    }
+                                }
+                                if (subscriber.uptime.isNotBlank()) {
+                                    Text(
+                                        text = "Uptime: ${subscriber.uptime}",
+                                        fontFamily = JetBrainsMonoFontFamily,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                }
+                                if (subscriber.callerIdMac.isNotBlank()) {
+                                    Text(
+                                        text = "MAC/Caller: ${subscriber.callerIdMac}",
+                                        fontFamily = JetBrainsMonoFontFamily,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                if (subscriber.rxRate.isNotBlank() || subscriber.txRate.isNotBlank()) {
+                                    Text(
+                                        text = "Rate: ↓${subscriber.rxRate.ifBlank { "—" }} / ↑${subscriber.txRate.ifBlank { "—" }}",
+                                        fontFamily = JetBrainsMonoFontFamily,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = RoyalBlue
+                                    )
+                                }
+                                if (subscriber.peakRxRate.isNotBlank() || subscriber.peakTxRate.isNotBlank()) {
+                                    Text(
+                                        text = "Peak: ↓${subscriber.peakRxRate.ifBlank { "—" }} / ↑${subscriber.peakTxRate.ifBlank { "—" }}",
+                                        fontFamily = JetBrainsMonoFontFamily,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = StatusSuccess
+                                    )
+                                }
+                                if (subscriber.rxTotal.isNotBlank() || subscriber.txTotal.isNotBlank()) {
+                                    Text(
+                                        text = "Traffic: ↓${subscriber.rxTotal.ifBlank { "—" }} / ↑${subscriber.txTotal.ifBlank { "—" }}",
+                                        fontFamily = JetBrainsMonoFontFamily,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                if (subscriber.pingDetails.isNotBlank()) {
+                                    Text(
+                                        text = "ISP Ping: ${subscriber.pingDetails}",
+                                        fontFamily = JetBrainsMonoFontFamily,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = RoyalBlue
+                                    )
+                                }
+                                if (subscriber.nasInterface.isNotBlank()) {
+                                    Text(
+                                        text = "NAS/Iface: ${subscriber.nasInterface}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                if (subscriber.liveIp.isBlank() &&
+                                    subscriber.uptime.isBlank() &&
+                                    subscriber.callerIdMac.isBlank() &&
+                                    subscriber.rxRate.isBlank() &&
+                                    subscriber.txRate.isBlank()
+                                ) {
+                                    Text(
+                                        text = when (cardMonState) {
+                                            PppoeDashboardViewModel.CardMonitoringState.ONLINE ->
+                                                "Online / Connected in Active Client Monitoring"
+                                            PppoeDashboardViewModel.CardMonitoringState.OFFLINE ->
+                                                "Offline / Disconnected in Active Client Monitoring"
+                                            PppoeDashboardViewModel.CardMonitoringState.UNKNOWN ->
+                                                "Monitoring status unrecognized (${subscriber.monitoringStatus.ifBlank { "empty" }})"
+                                            PppoeDashboardViewModel.CardMonitoringState.STALE ->
+                                                "Monitoring snapshot is stale (>12h) or missing timestamp"
+                                            PppoeDashboardViewModel.CardMonitoringState.UNMONITORED ->
+                                                "Not present in Active Client Monitoring snapshot"
+                                        },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+    
+                val hasClientListMeta = subscriber.rawPanelStatus.isNotBlank() ||
+                    subscriber.zoneArea.isNotBlank() ||
+                    subscriber.subZoneBox.isNotBlank() ||
+                    subscriber.connectionType.isNotBlank() ||
+                    subscriber.ipAddress.isNotBlank() ||
+                    subscriber.macAddress.isNotBlank()
+                val showClientListSection = selectedFilter == PppoeAccountFilter.SUSPENDED || hasClientListMeta
+                if (showClientListSection) {
+                    Surface(
+                        color = if (selectedFilter == PppoeAccountFilter.SUSPENDED) {
+                            StatusError.copy(alpha = 0.08f)
+                        } else {
+                            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+                        },
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(
+                                1.dp,
+                                if (selectedFilter == PppoeAccountFilter.SUSPENDED) {
+                                    StatusError.copy(alpha = 0.35f)
+                                } else {
+                                    MaterialTheme.colorScheme.outline
+                                },
+                                RoundedCornerShape(14.dp)
+                            )
+                            .testTag("dashboard_card_client_meta_${subscriber.subscriberKey}")
+                    ) {
+                        Column(
+                            verticalArrangement = Arrangement.spacedBy(5.dp),
+                            modifier = Modifier.padding(10.dp)
+                        ) {
+                            Text(
+                                text = "Client List Details",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = if (selectedFilter == PppoeAccountFilter.SUSPENDED) StatusError else RoyalBlue,
+                                fontWeight = FontWeight.Bold
+                            )
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                if (subscriber.rawPanelStatus.isNotBlank()) {
+                                    Text(
+                                        text = "Panel Status: ${subscriber.rawPanelStatus}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (isSuspended) StatusError else MaterialTheme.colorScheme.onSurface,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                                if (subscriber.zoneArea.isNotBlank()) {
+                                    Text(
+                                        text = "Zone: ${subscriber.zoneArea}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                if (subscriber.subZoneBox.isNotBlank()) {
+                                    Text(
+                                        text = "Box/Sub-zone: ${subscriber.subZoneBox}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                if (subscriber.connectionType.isNotBlank()) {
+                                    Text(
+                                        text = "Type: ${subscriber.connectionType}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                if (subscriber.ipAddress.isNotBlank()) {
+                                    Surface(
+                                        color = MaterialTheme.colorScheme.surface,
+                                        shape = RoundedCornerShape(6.dp),
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(6.dp))
+                                            .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(6.dp))
+                                            .clickable { onCopyLiveIp(subscriber.ipAddress) }
+                                    ) {
+                                        Text(
+                                            text = "IP: ${subscriber.ipAddress} (Copy)",
+                                            fontFamily = JetBrainsMonoFontFamily,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = RoyalBlue,
+                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                        )
+                                    }
+                                }
+                                if (subscriber.macAddress.isNotBlank()) {
+                                    Text(
+                                        text = "MAC: ${subscriber.macAddress}",
+                                        fontFamily = JetBrainsMonoFontFamily,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+    
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                    shape = RoundedCornerShape(12.dp),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(start = 12.dp, end = 4.dp, top = 2.dp, bottom = 2.dp)
+                        .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(12.dp))
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.weight(1f)
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 12.dp, end = 4.dp, top = 2.dp, bottom = 2.dp)
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Key,
-                            contentDescription = null,
-                            tint = if (usesDefaultPassword) RoyalBlue else StatusSuccess,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Column {
-                            Text(
-                                text = if (usesDefaultPassword) {
-                                    stringResource(R.string.dashboard_card_default_pass_label)
-                                } else {
-                                    stringResource(R.string.dashboard_card_custom_pass_label)
-                                },
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Key,
+                                contentDescription = null,
+                                tint = if (usesDefaultPassword) RoyalBlue else StatusSuccess,
+                                modifier = Modifier.size(16.dp)
                             )
-                            AnimatedVisibility(visible = usesDefaultPassword) {
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Column {
                                 Text(
-                                    text = if (isPasswordVisible) defaultPassword else "•".repeat(defaultPassword.length.coerceAtLeast(4)),
-                                    fontFamily = JetBrainsMonoFontFamily,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = RoyalBlue,
-                                    fontWeight = FontWeight.Bold,
-                                    modifier = Modifier.testTag("dashboard_card_password_${subscriber.subscriberKey}")
+                                    text = if (usesDefaultPassword) {
+                                        stringResource(R.string.dashboard_card_default_pass_label)
+                                    } else {
+                                        stringResource(R.string.dashboard_card_custom_pass_label)
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
-                            }
-                            if (!usesDefaultPassword) {
-                                Text(
-                                    text = stringResource(R.string.dashboard_card_custom_pass_value),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = StatusSuccess,
-                                    fontWeight = FontWeight.Medium
-                                )
+                                AnimatedVisibility(visible = usesDefaultPassword) {
+                                    Text(
+                                        text = if (isPasswordVisible) defaultPassword else "•".repeat(defaultPassword.length.coerceAtLeast(4)),
+                                        fontFamily = JetBrainsMonoFontFamily,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = RoyalBlue,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.testTag("dashboard_card_password_${subscriber.subscriberKey}")
+                                    )
+                                }
+                                if (!usesDefaultPassword) {
+                                    Text(
+                                        text = stringResource(R.string.dashboard_card_custom_pass_value),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = StatusSuccess,
+                                        fontWeight = FontWeight.Medium
+                                    )
+                                }
                             }
                         }
-                    }
-
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        if (usesDefaultPassword) {
+    
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            if (usesDefaultPassword) {
+                                IconButton(
+                                    onClick = onTogglePasswordVisibility,
+                                    modifier = Modifier
+                                        .size(48.dp)
+                                        .testTag("dashboard_card_toggle_pass_${subscriber.subscriberKey}")
+                                ) {
+                                    Icon(
+                                        imageVector = if (isPasswordVisible) {
+                                            Icons.Rounded.VisibilityOff
+                                        } else {
+                                            Icons.Rounded.Visibility
+                                        },
+                                        contentDescription = stringResource(
+                                            if (isPasswordVisible) R.string.cd_hide_password else R.string.cd_show_password
+                                        ),
+                                        tint = MaterialTheme.colorScheme.onSurface,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
                             IconButton(
-                                onClick = onTogglePasswordVisibility,
+                                onClick = onCopyCredentials,
                                 modifier = Modifier
                                     .size(48.dp)
-                                    .testTag("dashboard_card_toggle_pass_${subscriber.subscriberKey}")
+                                    .testTag("dashboard_card_copy_${subscriber.subscriberKey}")
                             ) {
                                 Icon(
-                                    imageVector = if (isPasswordVisible) {
-                                        Icons.Rounded.VisibilityOff
-                                    } else {
-                                        Icons.Rounded.Visibility
-                                    },
-                                    contentDescription = stringResource(
-                                        if (isPasswordVisible) R.string.cd_hide_password else R.string.cd_show_password
-                                    ),
-                                    tint = MaterialTheme.colorScheme.onSurface,
+                                    imageVector = Icons.Rounded.ContentCopy,
+                                    contentDescription = stringResource(R.string.cd_copy_credentials),
+                                    tint = RoyalBlue,
                                     modifier = Modifier.size(18.dp)
                                 )
                             }
                         }
-                        IconButton(
-                            onClick = onCopyCredentials,
-                            modifier = Modifier
-                                .size(48.dp)
-                                .testTag("dashboard_card_copy_${subscriber.subscriberKey}")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.ContentCopy,
-                                contentDescription = stringResource(R.string.cd_copy_credentials),
-                                tint = RoyalBlue,
-                                modifier = Modifier.size(18.dp)
-                            )
-                        }
                     }
                 }
-            }
-
-            HorizontalDivider(color = MaterialTheme.colorScheme.outline)
-
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                if (subscriber.dueAmountBdt > 0L) {
+    
+                HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+    
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    if (subscriber.dueAmountBdt > 0L) {
+                        DashboardCardActionChip(
+                            label = stringResource(R.string.dashboard_action_mark_paid),
+                            icon = Icons.Rounded.CheckCircle,
+                            accentColor = StatusSuccess,
+                            enabled = !isBusy,
+                            onClick = onMarkPaid,
+                            testTag = "dashboard_mark_paid_${subscriber.subscriberKey}"
+                        )
+                    }
+    
                     DashboardCardActionChip(
-                        label = stringResource(R.string.dashboard_action_mark_paid),
-                        icon = Icons.Rounded.CheckCircle,
-                        accentColor = StatusSuccess,
+                        label = if (isSuspended) {
+                            stringResource(R.string.dashboard_action_activate)
+                        } else {
+                            stringResource(R.string.dashboard_action_suspend)
+                        },
+                        icon = if (isSuspended) {
+                            Icons.Rounded.PlayCircle
+                        } else {
+                            Icons.Rounded.PauseCircle
+                        },
+                        accentColor = if (isSuspended) StatusSuccess else StatusError,
                         enabled = !isBusy,
-                        onClick = onMarkPaid,
-                        testTag = "dashboard_mark_paid_${subscriber.subscriberKey}"
+                        onClick = onToggleSuspend,
+                        testTag = "dashboard_toggle_status_${subscriber.subscriberKey}"
                     )
-                }
-
-                DashboardCardActionChip(
-                    label = if (isSuspended) {
-                        stringResource(R.string.dashboard_action_activate)
-                    } else {
-                        stringResource(R.string.dashboard_action_suspend)
-                    },
-                    icon = if (isSuspended) {
-                        Icons.Rounded.PlayCircle
-                    } else {
-                        Icons.Rounded.PauseCircle
-                    },
-                    accentColor = if (isSuspended) StatusSuccess else StatusError,
-                    enabled = !isBusy,
-                    onClick = onToggleSuspend,
-                    testTag = "dashboard_toggle_status_${subscriber.subscriberKey}"
-                )
-
-                DashboardCardActionChip(
-                    label = if (unreadChatCount > 0) "Live Chat ($unreadChatCount)" else "Live Chat",
-                    icon = Icons.AutoMirrored.Rounded.Chat,
-                    accentColor = if (unreadChatCount > 0) StatusWarning else RoyalBlue,
-                    enabled = true,
-                    onClick = onOpenChat,
-                    testTag = "dashboard_chat_${subscriber.subscriberKey}"
-                )
-
-                val isSharing = screenSession?.status == "SHARING"
-                val isRequested = screenSession?.status == "REQUESTED"
-                DashboardCardActionChip(
-                    label = when {
-                        isSharing -> "View Live Screen"
-                        isRequested -> "Screen Requested"
-                        else -> "Screen Share"
-                    },
-                    icon = if (isSharing) Icons.Rounded.CastConnected else Icons.Rounded.ScreenShare,
-                    accentColor = when {
-                        isSharing -> StatusSuccess
-                        isRequested -> StatusWarning
-                        else -> RoyalBlue
-                    },
-                    enabled = true,
-                    onClick = onScreenShareAction,
-                    testTag = "dashboard_screen_share_${subscriber.subscriberKey}"
-                )
-
-                DashboardCardActionChip(
-                    label = "Open Panel",
-                    icon = Icons.Rounded.Language,
-                    accentColor = RoyalBlue,
-                    enabled = true,
-                    onClick = onOpenPanelPage,
-                    testTag = "dashboard_open_panel_${subscriber.subscriberKey}"
-                )
-
-                if (subscriber.phoneNumber.isNotBlank()) {
+    
                     DashboardCardActionChip(
-                        label = stringResource(R.string.dashboard_action_call),
-                        icon = Icons.Rounded.Phone,
+                        label = if (unreadChatCount > 0) "Live Chat ($unreadChatCount)" else "Live Chat",
+                        icon = Icons.AutoMirrored.Rounded.Chat,
+                        accentColor = if (unreadChatCount > 0) StatusWarning else RoyalBlue,
+                        enabled = true,
+                        onClick = onOpenChat,
+                        testTag = "dashboard_chat_${subscriber.subscriberKey}"
+                    )
+    
+                    val isSharing = screenSession?.status == "SHARING"
+                    val isRequested = screenSession?.status == "REQUESTED"
+                    DashboardCardActionChip(
+                        label = when {
+                            isSharing -> "View Live Screen"
+                            isRequested -> "Screen Requested"
+                            else -> "Screen Share"
+                        },
+                        icon = if (isSharing) Icons.Rounded.CastConnected else Icons.Rounded.ScreenShare,
+                        accentColor = when {
+                            isSharing -> StatusSuccess
+                            isRequested -> StatusWarning
+                            else -> RoyalBlue
+                        },
+                        enabled = true,
+                        onClick = onScreenShareAction,
+                        testTag = "dashboard_screen_share_${subscriber.subscriberKey}"
+                    )
+    
+                    DashboardCardActionChip(
+                        label = "Open Panel",
+                        icon = Icons.Rounded.Language,
                         accentColor = RoyalBlue,
                         enabled = true,
-                        onClick = onCallSubscriber,
-                        testTag = "dashboard_call_${subscriber.subscriberKey}"
+                        onClick = onOpenPanelPage,
+                        testTag = "dashboard_open_panel_${subscriber.subscriberKey}"
                     )
-                }
-
-                DashboardCardActionChip(
-                    label = stringResource(R.string.dashboard_action_share),
-                    icon = Icons.Rounded.Share,
-                    accentColor = RoyalBlue,
-                    enabled = true,
-                    onClick = onShareSubscriber,
-                    testTag = "dashboard_share_${subscriber.subscriberKey}"
-                )
-
-                DashboardCardActionChip(
-                    label = stringResource(R.string.dashboard_action_edit),
-                    icon = Icons.Rounded.Edit,
-                    accentColor = MaterialTheme.colorScheme.onSurface,
-                    enabled = !isBusy,
-                    onClick = onEditSubscriber,
-                    testTag = "dashboard_edit_${subscriber.subscriberKey}"
-                )
-
-                if (subscriber.linkedUserId.isNotBlank()) {
+    
+                    if (subscriber.phoneNumber.isNotBlank()) {
+                        DashboardCardActionChip(
+                            label = stringResource(R.string.dashboard_action_call),
+                            icon = Icons.Rounded.Phone,
+                            accentColor = RoyalBlue,
+                            enabled = true,
+                            onClick = onCallSubscriber,
+                            testTag = "dashboard_call_${subscriber.subscriberKey}"
+                        )
+                    }
+    
                     DashboardCardActionChip(
-                        label = stringResource(R.string.dashboard_action_reset_link),
-                        icon = Icons.Rounded.LinkOff,
-                        accentColor = StatusWarning,
-                        enabled = !isBusy,
-                        onClick = onUnlinkCustomer,
-                        testTag = "dashboard_reset_link_${subscriber.subscriberKey}"
+                        label = stringResource(R.string.dashboard_action_share),
+                        icon = Icons.Rounded.Share,
+                        accentColor = RoyalBlue,
+                        enabled = true,
+                        onClick = onShareSubscriber,
+                        testTag = "dashboard_share_${subscriber.subscriberKey}"
                     )
+    
+                    DashboardCardActionChip(
+                        label = stringResource(R.string.dashboard_action_edit),
+                        icon = Icons.Rounded.Edit,
+                        accentColor = MaterialTheme.colorScheme.onSurface,
+                        enabled = !isBusy,
+                        onClick = onEditSubscriber,
+                        testTag = "dashboard_edit_${subscriber.subscriberKey}"
+                    )
+    
+                    if (subscriber.linkedUserId.isNotBlank()) {
+                        DashboardCardActionChip(
+                            label = stringResource(R.string.dashboard_action_reset_link),
+                            icon = Icons.Rounded.LinkOff,
+                            accentColor = StatusWarning,
+                            enabled = !isBusy,
+                            onClick = onUnlinkCustomer,
+                            testTag = "dashboard_reset_link_${subscriber.subscriberKey}"
+                        )
+                    }
                 }
             }
         }
