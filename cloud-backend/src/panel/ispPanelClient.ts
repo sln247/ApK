@@ -10,6 +10,8 @@ export interface PanelCredentials {
 export interface PanelSubscriberRow {
   subscriberKey: string;
   subscriberId: string;
+  clientCode?: string;
+  panelCustomerId?: string;
   customerName: string;
   phoneNumber: string;
   packageName: string;
@@ -571,14 +573,16 @@ function selectPanelTableHtml(html: string, expectedTableId: string | string[]):
 }
 
 export function extractSubscribersFromHtml(html: string): PanelSubscriberRow[] {
-  const tableRows = parseTableRows(selectPanelTableHtml(html, "tblMACResellerClients"));
+  const selectedTableHtml = selectPanelTableHtml(html, "tblMACResellerClients");
+  const tableRows = parseTableRows(selectedTableHtml);
   if (tableRows.length < 2) return [];
 
   // Fail closed: never guess column positions when the panel's table schema is unknown.
   const header = tableRows[0].map(normalizeTableHeader);
   const idIdx = findHeaderIndex(header, [
-    "useridip", "pppoeid", "username", "userid", "idip", "clientcode", "ccode",
+    "useridip", "pppoeid", "username", "userid", "idip",
   ]);
+  const clientCodeIdx = findHeaderIndex(header, ["ccode", "clientcode"]);
   const nameIdx = findHeaderIndex(header, ["customername", "clientname", "name"]);
   if (idIdx < 0 || nameIdx < 0) return [];
 
@@ -593,10 +597,12 @@ export function extractSubscribersFromHtml(html: string): PanelSubscriberRow[] {
   const statusIdx = findHeaderIndex(header, ["clientstatus", "bstatus", "status", "state"]);
   const zoneIdx = findHeaderIndex(header, ["zone", "area"]);
 
+  const rawTableRows = Array.from(selectedTableHtml.matchAll(/<tr\b[^>]*>([\s\S]*?)<\/tr>/gi));
   const seen = new Set<string>();
   const out: PanelSubscriberRow[] = [];
 
-  for (const row of tableRows.slice(1)) {
+  for (let rowIndex = 1; rowIndex < tableRows.length; rowIndex += 1) {
+    const row = tableRows[rowIndex];
     const rawId = (row[idIdx] || "").trim();
     const key = normalizeSubscriberKey(rawId);
     if (!key || key.length < 2 || seen.has(key)) continue;
@@ -617,9 +623,13 @@ export function extractSubscribersFromHtml(html: string): PanelSubscriberRow[] {
         ? "ACTIVE"
         : "UNKNOWN";
 
+    const rawRowHtml = rawTableRows[rowIndex]?.[1] || "";
+    const detailsHref = rawRowHtml.match(/href\s*=\s*["\']([^"\']*\/MACResellerClient\/Details\/(\d+)[^"\']*)["\']/i);
     out.push({
       subscriberKey: key,
       subscriberId: rawId.slice(0, 40),
+      clientCode: clientCodeIdx >= 0 ? (row[clientCodeIdx] || "").trim().slice(0, 40) : "",
+      panelCustomerId: detailsHref?.[2] || "",
       customerName: (row[nameIdx] || rawId).slice(0, 80) || rawId,
       phoneNumber: phoneIdx >= 0 ? (row[phoneIdx] || "").replace(/[^0-9+]/g, "").slice(0, 20) : "",
       packageName: pkgIdx >= 0 ? (row[pkgIdx] || "").slice(0, 60) : "",
