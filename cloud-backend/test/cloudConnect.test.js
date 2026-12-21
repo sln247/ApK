@@ -197,6 +197,48 @@ test("HTML parsers extract real subscriber and monitoring rows cleanly", () => {
   assert.equal(raihanMon.pingDetails, "11 ms • 0% loss");
 });
 
+test("ISP panel parsers fail closed on unknown layouts and map compact headers semantically", () => {
+  const unknownClientHtml = `
+    <table>
+      <tr><th>SL</th><th>Column A</th><th>Column B</th><th>Column C</th><th>Column D</th></tr>
+      <tr><td>1</td><td>wrong-id</td><td>wrong-name</td><td>wrong-package</td><td>wrong-status</td></tr>
+    </table>
+  `;
+  assert.deepEqual(extractSubscribersFromHtml(unknownClientHtml), []);
+
+  const compactClientHtml = `
+    <table>
+      <tr><th>SL</th><th>C_Code</th><th>UserIDIP</th><th>ClientName</th><th>Mobile</th><th>Package</th><th>MBill</th><th>BStatus</th></tr>
+      <tr><td>1</td><td>CC-01</td><td>rocket.user01</td><td>Test Customer</td><td>01700000000</td><td>20 Mbps</td><td>650</td><td>Active</td></tr>
+    </table>
+  `;
+  const clients = extractSubscribersFromHtml(compactClientHtml);
+  assert.equal(clients.length, 1);
+  assert.equal(clients[0].subscriberId, "rocket.user01");
+  assert.equal(clients[0].customerName, "Test Customer");
+  assert.equal(clients[0].packageName, "20 Mbps");
+  assert.equal(clients[0].monthlyFeeBdt, 650);
+
+  const unknownMonitoringHtml = `
+    <table>
+      <tr><th>Column A</th><th>Column B</th><th>Column C</th></tr>
+      <tr><td>not-an-id</td><td>Online</td><td>10 Mbps</td></tr>
+    </table>
+  `;
+  assert.deepEqual(extractMonitoringFromHtml(unknownMonitoringHtml, 123), {});
+
+  const compactMonitoringHtml = `
+    <table>
+      <tr><th>clientCode</th><th>clientName</th><th>userID</th><th>ipAddress</th><th>status</th><th>duration</th></tr>
+      <tr><td>CC-01</td><td>Test Customer</td><td>rocket.user01</td><td>10.0.0.1</td><td>Connected</td><td>01:02:03</td></tr>
+    </table>
+  `;
+  const monitoring = extractMonitoringFromHtml(compactMonitoringHtml, 123);
+  assert.equal(monitoring["rocket_user01"].monitoringStatus, "Connected");
+  assert.equal(monitoring["rocket_user01"].activeOnline, true);
+  assert.equal(monitoring["rocket_user01"].liveIp, "10.0.0.1");
+});
+
 test("Conflict resolution rejects stale monitoring timestamps and accepts newer ones", () => {
   assert.equal(
     shouldAcceptMonitoringUpdate({
