@@ -16,7 +16,7 @@ export interface PanelSubscriberRow {
   monthlyFeeBdt: number;
   dueAmountBdt: number;
   billingCycle: string;
-  connectionStatus: "ACTIVE" | "DUE" | "SUSPENDED";
+  connectionStatus: "ACTIVE" | "DUE" | "SUSPENDED" | "UNKNOWN";
   rawPanelStatus: string;
   zoneArea: string;
   subZoneBox: string;
@@ -561,7 +561,7 @@ export function extractSubscribersFromHtml(html: string): PanelSubscriberRow[] {
   // Fail closed: never guess column positions when the panel's table schema is unknown.
   const header = tableRows[0].map(normalizeTableHeader);
   const idIdx = findHeaderIndex(header, [
-    "useridip", "pppoeid", "username", "userid", "idip", "clientcode",
+    "useridip", "pppoeid", "username", "userid", "idip", "clientcode", "ccode",
   ]);
   const nameIdx = findHeaderIndex(header, ["customername", "clientname", "name"]);
   if (idIdx < 0 || nameIdx < 0) return [];
@@ -585,7 +585,7 @@ export function extractSubscribersFromHtml(html: string): PanelSubscriberRow[] {
     const rawStatus = statusIdx >= 0 ? (row[statusIdx] || "").trim() : "";
     const statusLower = rawStatus.toLowerCase();
     const dueBdt = dueIdx >= 0 ? parseMoneyBdt(row[dueIdx] || "0") : 0;
-    const connStatus: "ACTIVE" | "DUE" | "SUSPENDED" =
+    const connStatus: "ACTIVE" | "DUE" | "SUSPENDED" | "UNKNOWN" =
       statusLower.includes("suspend") ||
       statusLower.includes("inactive") ||
       statusLower.includes("disable") ||
@@ -593,7 +593,9 @@ export function extractSubscribersFromHtml(html: string): PanelSubscriberRow[] {
         ? "SUSPENDED"
         : dueBdt > 0
         ? "DUE"
-        : "ACTIVE";
+        : /^(active|enabled|connected)$/i.test(rawStatus)
+        ? "ACTIVE"
+        : "UNKNOWN";
 
     out.push({
       subscriberKey: key,
