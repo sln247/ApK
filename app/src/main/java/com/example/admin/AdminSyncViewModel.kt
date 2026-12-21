@@ -476,12 +476,23 @@ class AdminSyncViewModel(
                         val diag = ccRepo.runLiveConnectivityDiagnostic().getOrNull()
                         if (diag != null) _cloudConnectivityDiagnostic.value = diag
                         refreshCloudStateFromBackendInternal(ccRepo, bootstrapIfNeeded = true)
-                        val vaultNote = if (report.vaultConfigured) {
-                            "AES-256-GCM Vault active."
+                        val fullyVerified = diag != null &&
+                            diag.healthReachable &&
+                            diag.authVerified &&
+                            diag.statusApiReachable &&
+                            diag.adminAuthorized &&
+                            diag.vaultConfigured
+                        if (fullyVerified) {
+                            _feedback.tryEmit(
+                                "Cloud Backend, Status API, Admin Auth & AES-256-GCM Vault verified (${report.region})."
+                            )
                         } else {
-                            "Warning: CLOUD_CONNECT_MASTER_KEY missing on server."
+                            val detail = diag?.errorMessage?.takeIf { it.isNotBlank() }
+                                ?: "Health=${diag?.healthReachable ?: report.ok}, Status API=${diag?.statusApiReachable ?: false}, Admin=${diag?.adminAuthorized ?: false}, Vault=${diag?.vaultConfigured ?: report.vaultConfigured}"
+                            _feedback.tryEmit(
+                                "Backend health checked, but full Cloud Connect verification is incomplete. $detail"
+                            )
                         }
-                        _feedback.tryEmit("Verified & activated Cloud Backend (${report.region}). $vaultNote")
                     },
                     onFailure = { err ->
                         _cloudBackendHealth.value = null
@@ -512,7 +523,7 @@ class AdminSyncViewModel(
                     onSuccess = { diag ->
                         _cloudConnectivityDiagnostic.value = diag
                         refreshCloudStateFromBackendInternal(ccRepo, bootstrapIfNeeded = false)
-                        if (diag.healthReachable && diag.authVerified && diag.adminAuthorized && diag.vaultConfigured) {
+                        if (diag.healthReachable && diag.authVerified && diag.statusApiReachable && diag.adminAuthorized && diag.vaultConfigured) {
                             _feedback.tryEmit("Cloud Backend, Admin Auth & AES-256-GCM Vault verified.")
                         } else {
                             _feedback.tryEmit(
