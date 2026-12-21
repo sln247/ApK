@@ -93,6 +93,22 @@ function createMemoryFirestore(initialDocs = {}) {
           return queryDocs([[field, op, val]]);
         },
       }),
+      orderBy: (field, direction = "asc") => ({
+        limit: (max) => ({
+          async get() {
+            const result = queryDocs([]);
+            result.docs.sort((a, b) => {
+              const av = Number(a.get(field) || 0);
+              const bv = Number(b.get(field) || 0);
+              return direction === "desc" ? bv - av : av - bv;
+            });
+            result.docs = result.docs.slice(0, max);
+            result.size = result.docs.length;
+            result.empty = result.size === 0;
+            return result;
+          },
+        }),
+      }),
       async get() {
         return queryDocs([]);
       },
@@ -459,6 +475,19 @@ test("Express Update API enforces public read safety, CI publish token, and Admi
   process.env.CLOUD_CONNECT_CI_TOKEN = "ci-super-secret-token-for-unit-test-only";
   const db = createMemoryFirestore({
     "admins/admin_uid": { uid: "admin_uid", email: "sidratulmuntahahumaysha@gmail.com" },
+    "cloud_accounts/admin_uid/sync_logs/log_old": {
+      logId: "log_old", panelId: "panel_a", eventType: "PANEL_SYNC", status: "PARTIAL",
+      syncedCount: 10, onlineCount: 7, offlineCount: 2, unknownCount: 1,
+      totalMonitored: 10, unmonitoredCount: 0, monitoringComplete: false,
+      message: "Older partial sync", source: "CLOUD_SCHEDULER", timestampMs: 100,
+      secretPanelPassword: "must-not-be-returned",
+    },
+    "cloud_accounts/admin_uid/sync_logs/log_new": {
+      logId: "log_new", panelId: "panel_a", eventType: "PANEL_SYNC", status: "SUCCESS",
+      syncedCount: 12, onlineCount: 9, offlineCount: 3, unknownCount: 0,
+      totalMonitored: 12, unmonitoredCount: 0, monitoringComplete: true,
+      message: "Latest successful sync", source: "CLOUD_SCHEDULER", timestampMs: 200,
+    },
   });
   const fakeAuth = {
     async verifyIdToken(token) {
@@ -557,6 +586,33 @@ test("Express Update API enforces public read safety, CI publish token, and Admi
     assert.equal(adminStatusJson.ok, true);
     assert.equal(adminStatusJson.adminAuthorized, true);
     assert.equal(adminStatusJson.role, "ADMIN");
+
+    const unauthLogs = await fetch(`${base}/v1/cloud/sync-logs`);
+    assert.equal(unauthLogs.status, 401);
+
+    const customerLogs = await fetch(`${base}/v1/cloud/sync-logs`, {
+      headers: { Authorization: "Bearer customer-token" },
+    });
+    assert.equal(customerLogs.status, 403);
+
+    const adminLogs = await fetch(`${base}/v1/cloud/sync-logs?limit=2`, {
+      headers: { Authorization: "Bearer admin-token" },
+    });
+    assert.equal(adminLogs.status, 200);
+    const adminLogsJson = await adminLogs.json();
+    assert.equal(adminLogsJson.ok, true);
+    assert.equal(adminLogsJson.count, 2);
+    assert.equal(adminLogsJson.logs[0].logId, "log_new");
+    assert.equal(adminLogsJson.logs[0].status, "SUCCESS");
+    assert.equal(adminLogsJson.logs[0].source, "CLOUD_SCHEDULER");
+    assert.equal(adminLogsJson.logs[1].logId, "log_old");
+    assert.equal(adminLogsJson.logs[1].status, "PARTIAL");
+    assert.equal(JSON.stringify(adminLogsJson).includes("must-not-be-returned"), false);
+
+    const invalidLimit = await fetch(`${base}/v1/cloud/sync-logs?limit=101`, {
+      headers: { Authorization: "Bearer admin-token" },
+    });
+    assert.equal(invalidLimit.status, 400);
   } finally {
     server.close();
     if (prevCiToken === undefined) delete process.env.CLOUD_CONNECT_CI_TOKEN;

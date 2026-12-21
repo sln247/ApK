@@ -268,6 +268,61 @@ export function createCloudConnectApp(deps: {
     });
   });
 
+  // Read-only admin audit endpoint for the existing per-account Firestore sync_logs collection.
+  app.get("/v1/cloud/sync-logs", requireAuth, async (req: AuthenticatedRequest, res: Response) => {
+    const user = req.authUser!;
+    if (!(await isVerifiedAdmin(user))) {
+      res.status(403).json({ error: "Admin authorization required." });
+      return;
+    }
+
+    const rawLimit = req.query.limit === undefined ? "25" : String(req.query.limit);
+    if (!/^\d+$/.test(rawLimit)) {
+      res.status(400).json({ error: "limit must be an integer between 1 and 100." });
+      return;
+    }
+    const requestedLimit = Number(rawLimit);
+    if (!Number.isSafeInteger(requestedLimit) || requestedLimit < 1 || requestedLimit > 100) {
+      res.status(400).json({ error: "limit must be an integer between 1 and 100." });
+      return;
+    }
+
+    try {
+      const snapshot = await deps.db
+        .collection("cloud_accounts")
+        .doc(user.uid)
+        .collection("sync_logs")
+        .orderBy("timestampMs", "desc")
+        .limit(requestedLimit)
+        .get();
+
+      const logs = snapshot.docs.map((doc) => {
+        const data = doc.data() || {};
+        return {
+          logId: String(data.logId || doc.id),
+          panelId: String(data.panelId || ""),
+          eventType: String(data.eventType || ""),
+          status: String(data.status || "UNKNOWN"),
+          syncedCount: Number(data.syncedCount || 0),
+          onlineCount: Number(data.onlineCount || 0),
+          offlineCount: Number(data.offlineCount || 0),
+          unknownCount: Number(data.unknownCount || 0),
+          totalMonitored: Number(data.totalMonitored || 0),
+          unmonitoredCount: Number(data.unmonitoredCount || 0),
+          monitoringComplete: data.monitoringComplete === true,
+          message: String(data.message || "").slice(0, 400),
+          source: String(data.source || ""),
+          timestampMs: Number(data.timestampMs || 0),
+        };
+      });
+
+      res.set("Cache-Control", "no-store");
+      res.json({ ok: true, count: logs.length, logs });
+    } catch {
+      res.status(500).json({ ok: false, error: "Failed to load sync history." });
+    }
+  });
+
   app.post("/v1/cloud/account/bootstrap", requireAuth, async (req: AuthenticatedRequest, res: Response) => {
     const user = req.authUser!;
     const admin = await isVerifiedAdmin(user);
