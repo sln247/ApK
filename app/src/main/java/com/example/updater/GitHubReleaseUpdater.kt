@@ -187,7 +187,11 @@ object GitHubReleaseUpdater {
 
         // Never report "You're Up to Date" when GitHub API failed unless another authoritative
         // source already verified a newer downloadable update.
-        if (!isActiveDownloadableUpdate && githubResult?.isFailure == true) {
+        // A successful central registry/Firestore release record is authoritative even
+        // when GitHub's public API is rate-limited (HTTP 403). Do not block the
+        // Version Check screen for an already-installed release in that case.
+        val hasAuthoritativeRelease = centralRel != null || fsRel != null
+        if (!isActiveDownloadableUpdate && githubResult?.isFailure == true && !hasAuthoritativeRelease) {
             return VersionCheckUiState.Error(
                 repo = effectiveRepo,
                 message = githubResult.exceptionOrNull()?.message
