@@ -567,8 +567,12 @@ export function extractSubscribersFromHtml(html: string): PanelSubscriberRow[] {
   if (idIdx < 0 || nameIdx < 0) return [];
 
   const phoneIdx = findHeaderIndex(header, ["phone", "mobile", "mobilenumber", "contact"]);
-  const pkgIdx = findHeaderIndex(header, ["package", "packagename", "plan"]);
+  const pkgIdx = findHeaderIndex(header, ["package", "packagename", "packagespeed", "plan"]);
   const billIdx = findHeaderIndex(header, ["monthlybill", "mbill", "bill", "fee"]);
+  const connectionTypeIdx = findHeaderIndex(header, ["connectiontype", "conntype"]);
+  const subZoneIdx = findHeaderIndex(header, ["subzone", "subarea"]);
+  const boxIdx = findHeaderIndex(header, ["box", "boxname"]);
+  const macAddressIdx = findHeaderIndex(header, ["macaddress", "macadrs", "mac"]);
   const dueIdx = findHeaderIndex(header, ["due", "dueamount", "balance", "outstanding"]);
   const statusIdx = findHeaderIndex(header, ["clientstatus", "bstatus", "status", "state"]);
   const zoneIdx = findHeaderIndex(header, ["zone", "area"]);
@@ -609,10 +613,13 @@ export function extractSubscribersFromHtml(html: string): PanelSubscriberRow[] {
       connectionStatus: connStatus,
       rawPanelStatus: rawStatus.slice(0, 40),
       zoneArea: zoneIdx >= 0 ? (row[zoneIdx] || "").slice(0, 60) : "",
-      subZoneBox: "",
-      connectionType: "PPPoE",
+      subZoneBox: [
+        subZoneIdx >= 0 ? (row[subZoneIdx] || "").trim() : "",
+        boxIdx >= 0 ? (row[boxIdx] || "").trim() : "",
+      ].filter(Boolean).join(" / ").slice(0, 120),
+      connectionType: connectionTypeIdx >= 0 ? (row[connectionTypeIdx] || "").slice(0, 40) : "",
       ipAddress: "",
-      macAddress: "",
+      macAddress: macAddressIdx >= 0 ? (row[macAddressIdx] || "").slice(0, 40) : "",
     });
   }
 
@@ -642,6 +649,7 @@ export function extractMonitoringFromHtml(
   const txTotalIdx = findHeaderIndex(header, ["txtotal", "uptotal"]);
   const pingIdx = findHeaderIndex(header, ["ping", "latency"]);
   const statusIdx = findHeaderIndex(header, ["monitoringstatus", "connectionstatus", "status", "state"]);
+  const serverIdx = findHeaderIndex(header, ["servername", "server"]);
 
   const out: Record<string, PanelMonitoringRow> = {};
   for (const row of tableRows.slice(1)) {
@@ -664,7 +672,7 @@ export function extractMonitoringFromHtml(
       txRate: txIdx >= 0 ? (row[txIdx] || "").slice(0, 32) : "",
       rxTotal: rxTotalIdx >= 0 ? (row[rxTotalIdx] || "").slice(0, 32) : "",
       txTotal: txTotalIdx >= 0 ? (row[txTotalIdx] || "").slice(0, 32) : "",
-      nasInterface: "",
+      nasInterface: serverIdx >= 0 ? (row[serverIdx] || "").slice(0, 80) : "",
       pingDetails: pingIdx >= 0 ? (row[pingIdx] || "").slice(0, 120) : "",
       observedAtMs,
     };
