@@ -97,8 +97,30 @@ jobs:
       - name: Run Android unit tests (:app & :customerapp)
         run: ./gradlew :app:testDebugUnitTest :customerapp:testDebugUnitTest
 
+      - name: Generate ephemeral Android debug keystore
+        run: |
+          keytool -genkeypair -v \
+            -keystore debug.keystore \
+            -storepass android \
+            -alias androiddebugkey \
+            -keypass android \
+            -keyalg RSA \
+            -keysize 2048 \
+            -validity 10000 \
+            -dname "CN=Android Debug,O=Android,C=US"
+
       - name: Assemble Android debug builds
         run: ./gradlew :app:assembleDebug :customerapp:assembleDebug
+
+      - name: Upload Android debug APK artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: rocket-isp-debug-apks
+          path: |
+            app/build/outputs/apk/debug/*.apk
+            customerapp/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+          retention-days: 7
 
       - name: Build & test cloud-backend
         run: |

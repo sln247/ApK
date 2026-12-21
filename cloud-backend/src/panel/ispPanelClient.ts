@@ -16,7 +16,7 @@ export interface PanelSubscriberRow {
   monthlyFeeBdt: number;
   dueAmountBdt: number;
   billingCycle: string;
-  connectionStatus: "ACTIVE" | "DUE" | "SUSPENDED";
+  connectionStatus: "ACTIVE" | "DUE" | "SUSPENDED" | "UNKNOWN";
   rawPanelStatus: string;
   zoneArea: string;
   subZoneBox: string;
@@ -542,44 +542,69 @@ export function parseMoneyBdt(raw: string): number {
   return Number.isFinite(num) && num >= 0 ? Math.round(num) : 0;
 }
 
+function normalizeTableHeader(value: string): string {
+  return value.toLowerCase().replace(/[^a-z0-9]/g, "");
+}
+
+function findHeaderIndex(headers: string[], aliases: string[]): number {
+  for (const alias of aliases) {
+    const index = headers.findIndex((header) => header === alias);
+    if (index >= 0) return index;
+  }
+  return -1;
+}
+
+function selectPanelTableHtml(html: string, expectedTableId: string): string {
+  const tables = Array.from(html.matchAll(/<table\b([^>]*)>[\s\S]*?<\/table>/gi));
+  if (tables.length === 0) return html;
+
+  for (const table of tables) {
+    const idMatch = table[1].match(/\bid\s*=\s*(["'])(.*?)\1/i);
+    if (idMatch?.[2] === expectedTableId) return table[0];
+  }
+
+  // Full panel pages contain multiple identified tables. If the expected table is
+  // missing, fail closed instead of parsing an unrelated navigation/filter table.
+  const hasIdentifiedTable = tables.some((table) => /\bid\s*=\s*(["']).+?\1/i.test(table[1]));
+  return hasIdentifiedTable ? "" : html;
+}
+
 export function extractSubscribersFromHtml(html: string): PanelSubscriberRow[] {
-  const tableRows = parseTableRows(html);
-  if (tableRows.length === 0) return [];
+  const tableRows = parseTableRows(selectPanelTableHtml(html, "tblMACResellerClients"));
+  if (tableRows.length < 2) return [];
 
-  const header = tableRows[0].map((h) => h.toLowerCase());
-  const hasHeader =
-    header.some((h) => h.includes("id") || h.includes("pppoe") || h.includes("client")) &&
-    header.some((h) => h.includes("name") || h.includes("package") || h.includes("status"));
+  // Fail closed: never guess column positions when the panel's table schema is unknown.
+  const header = tableRows[0].map(normalizeTableHeader);
+  const idIdx = findHeaderIndex(header, [
+    "useridip", "pppoeid", "username", "userid", "idip", "clientcode", "ccode",
+  ]);
+  const nameIdx = findHeaderIndex(header, ["customername", "clientname", "name"]);
+  if (idIdx < 0 || nameIdx < 0) return [];
 
-  const dataRows = hasHeader ? tableRows.slice(1) : tableRows;
-  const idx = (pred: (h: string) => boolean, fallback: number): number => {
-    if (!hasHeader) return fallback;
-    const found = header.findIndex(pred);
-    return found >= 0 ? found : fallback;
-  };
-
-  const idIdx = idx((h) => h.includes("id/ip") || h.includes("pppoe") || h.includes("username"), 1);
-  const nameIdx = idx((h) => h.includes("customer") || h.includes("client name") || h === "name", 2);
-  const phoneIdx = idx((h) => h.includes("phone") || h.includes("mobile") || h.includes("contact"), 3);
-  const pkgIdx = idx((h) => h.includes("package") || h.includes("plan"), 4);
-  const billIdx = idx((h) => h.includes("monthly") || h.includes("bill") || h.includes("fee"), 5);
-  const dueIdx = idx((h) => h.includes("due") || h.includes("balance"), 6);
-  const statusIdx = idx((h) => h.includes("status") || h.includes("state"), 7);
-  const zoneIdx = idx((h) => h === "zone" || h.includes("area"), -1);
+  const phoneIdx = findHeaderIndex(header, ["phone", "mobile", "mobilenumber", "contact"]);
+  const pkgIdx = findHeaderIndex(header, ["package", "packagename", "packagespeed", "plan"]);
+  const billIdx = findHeaderIndex(header, ["monthlybill", "mbill", "bill", "fee"]);
+  const connectionTypeIdx = findHeaderIndex(header, ["connectiontype", "conntype"]);
+  const subZoneIdx = findHeaderIndex(header, ["subzone", "subarea"]);
+  const boxIdx = findHeaderIndex(header, ["box", "boxname"]);
+  const macAddressIdx = findHeaderIndex(header, ["macaddress", "macadrs", "mac"]);
+  const dueIdx = findHeaderIndex(header, ["due", "dueamount", "balance", "outstanding"]);
+  const statusIdx = findHeaderIndex(header, ["clientstatus", "bstatus", "status", "state"]);
+  const zoneIdx = findHeaderIndex(header, ["zone", "area"]);
 
   const seen = new Set<string>();
   const out: PanelSubscriberRow[] = [];
 
-  for (const row of dataRows) {
-    const rawId = (row[idIdx] || row[0] || "").trim();
+  for (const row of tableRows.slice(1)) {
+    const rawId = (row[idIdx] || "").trim();
     const key = normalizeSubscriberKey(rawId);
     if (!key || key.length < 2 || seen.has(key)) continue;
     seen.add(key);
 
-    const rawStatus = (row[statusIdx] || "Active").trim();
+    const rawStatus = statusIdx >= 0 ? (row[statusIdx] || "").trim() : "";
     const statusLower = rawStatus.toLowerCase();
-    const dueBdt = parseMoneyBdt(row[dueIdx] || "0");
-    const connStatus: "ACTIVE" | "DUE" | "SUSPENDED" =
+    const dueBdt = dueIdx >= 0 ? parseMoneyBdt(row[dueIdx] || "0") : 0;
+    const connStatus: "ACTIVE" | "DUE" | "SUSPENDED" | "UNKNOWN" =
       statusLower.includes("suspend") ||
       statusLower.includes("inactive") ||
       statusLower.includes("disable") ||
@@ -587,24 +612,29 @@ export function extractSubscribersFromHtml(html: string): PanelSubscriberRow[] {
         ? "SUSPENDED"
         : dueBdt > 0
         ? "DUE"
-        : "ACTIVE";
+        : /^(active|enabled|connected)$/i.test(rawStatus)
+        ? "ACTIVE"
+        : "UNKNOWN";
 
     out.push({
       subscriberKey: key,
       subscriberId: rawId.slice(0, 40),
       customerName: (row[nameIdx] || rawId).slice(0, 80) || rawId,
-      phoneNumber: (row[phoneIdx] || "").replace(/[^0-9+]/g, "").slice(0, 20),
-      packageName: (row[pkgIdx] || "Rocket Fiber Broadband").slice(0, 60) || "Rocket Fiber Broadband",
-      monthlyFeeBdt: parseMoneyBdt(row[billIdx] || "0"),
+      phoneNumber: phoneIdx >= 0 ? (row[phoneIdx] || "").replace(/[^0-9+]/g, "").slice(0, 20) : "",
+      packageName: pkgIdx >= 0 ? (row[pkgIdx] || "").slice(0, 60) : "",
+      monthlyFeeBdt: billIdx >= 0 ? parseMoneyBdt(row[billIdx] || "0") : 0,
       dueAmountBdt: dueBdt,
-      billingCycle: "Monthly • Due 10th",
+      billingCycle: "",
       connectionStatus: connStatus,
       rawPanelStatus: rawStatus.slice(0, 40),
       zoneArea: zoneIdx >= 0 ? (row[zoneIdx] || "").slice(0, 60) : "",
-      subZoneBox: "",
-      connectionType: "PPPoE",
+      subZoneBox: [
+        subZoneIdx >= 0 ? (row[subZoneIdx] || "").trim() : "",
+        boxIdx >= 0 ? (row[boxIdx] || "").trim() : "",
+      ].filter(Boolean).join(" / ").slice(0, 120),
+      connectionType: connectionTypeIdx >= 0 ? (row[connectionTypeIdx] || "").slice(0, 40) : "",
       ipAddress: "",
-      macAddress: "",
+      macAddress: macAddressIdx >= 0 ? (row[macAddressIdx] || "").slice(0, 40) : "",
     });
   }
 
@@ -615,86 +645,49 @@ export function extractMonitoringFromHtml(
   html: string,
   observedAtMs: number = Date.now()
 ): Record<string, PanelMonitoringRow> {
-  const tableRows = parseTableRows(html);
-  if (tableRows.length === 0) return {};
+  const tableRows = parseTableRows(selectPanelTableHtml(html, "example"));
+  if (tableRows.length < 2) return {};
 
-  const header = tableRows[0].map((h) => h.toLowerCase());
-  const hasHeader =
-    header.some((h) => h.includes("user") || h.includes("pppoe") || h.includes("client") || h.includes("id")) &&
-    header.some(
-      (h) =>
-        h.includes("uptime") ||
-        h.includes("rx") ||
-        h.includes("traffic") ||
-        h.includes("ip") ||
-        h.includes("status") ||
-        h.includes("state")
-    );
+  // Resolve semantic column names only. Unknown layouts must not become fabricated monitoring data.
+  const header = tableRows[0].map(normalizeTableHeader);
+  const idIdx = findHeaderIndex(header, [
+    "userid", "useridip", "pppoeid", "username", "user", "idip", "clientcode", "clientname", "name",
+  ]);
+  if (idIdx < 0) return {};
 
-  const dataRows = hasHeader ? tableRows.slice(1) : tableRows;
-  const idx = (pred: (h: string) => boolean, fallback: number): number => {
-    if (!hasHeader) return fallback;
-    const found = header.findIndex(pred);
-    return found >= 0 ? found : fallback;
-  };
-
-  const idIdx = idx(
-    (h) =>
-      h.includes("id/ip") ||
-      h.includes("pppoe") ||
-      h.includes("username") ||
-      h === "user" ||
-      h.includes("user id") ||
-      h.includes("name"),
-    1
-  );
-  const ipIdx = idx((h) => h.includes("ip address") || h === "ip" || h.includes("address"), 2);
-  const macIdx = idx((h) => h.includes("caller") || h.includes("mac"), 3);
-  const uptimeIdx = idx((h) => h.includes("uptime") || h.includes("duration"), 4);
-  const rxIdx = idx((h) => h.includes("rx rate") || h.includes("download"), 5);
-  const txIdx = idx((h) => h.includes("tx rate") || h.includes("upload"), 6);
-  const rxTotalIdx = idx((h) => h.includes("rx total") || h.includes("down total"), -1);
-  const txTotalIdx = idx((h) => h.includes("tx total") || h.includes("up total"), -1);
-  const pingIdx = idx((h) => h.includes("ping") || h.includes("latency"), -1);
-  const explicitStatusIdx = idx(
-    (h) => h.includes("status") || h.includes("state"),
-    -1
-  );
-  const statusIdx =
-    explicitStatusIdx >= 0
-      ? explicitStatusIdx
-      : idx((h) => h.includes("connect") || h.includes("session"), -1);
+  const ipIdx = findHeaderIndex(header, ["ipaddress", "ip", "address"]);
+  const macIdx = findHeaderIndex(header, ["callerid", "mac", "macaddress"]);
+  const uptimeIdx = findHeaderIndex(header, ["uptime", "duration"]);
+  const rxIdx = findHeaderIndex(header, ["rxrate", "download", "downloadrate"]);
+  const txIdx = findHeaderIndex(header, ["txrate", "upload", "uploadrate"]);
+  const rxTotalIdx = findHeaderIndex(header, ["rxtotal", "downtotal"]);
+  const txTotalIdx = findHeaderIndex(header, ["txtotal", "uptotal"]);
+  const pingIdx = findHeaderIndex(header, ["ping", "latency"]);
+  const statusIdx = findHeaderIndex(header, ["monitoringstatus", "connectionstatus", "status", "state"]);
+  const serverIdx = findHeaderIndex(header, ["servername", "server"]);
 
   const out: Record<string, PanelMonitoringRow> = {};
-  for (const row of dataRows) {
+  for (const row of tableRows.slice(1)) {
     const rawId = (row[idIdx] || "").trim();
     const key = normalizeSubscriberKey(rawId);
     if (!key || key.length < 2) continue;
 
-    // Only read the explicit status column cell. Never scan unrelated columns for status keywords.
     const statusRaw = statusIdx >= 0 && row[statusIdx] ? row[statusIdx].trim() : "";
-
-    // Strict exact normalized status matching:
-    // ONLINE: "Online", "Connected"
-    // OFFLINE: "Offline", "Disconnected"
-    // All other statuses (Suspended, Inactive, Down, Up, Running, Active, true, false, yes, no, empty, unknown): UNKNOWN
     const classification = classifyMonitoringStatus(statusRaw);
-    const activeOnline = classification === "ONLINE";
-    const monitoringStatus = statusRaw;
 
     out[key] = {
       subscriberKey: key,
       subscriberId: rawId.slice(0, 40),
-      activeOnline,
-      monitoringStatus,
-      liveIp: (row[ipIdx] || "").slice(0, 64),
-      uptime: (row[uptimeIdx] || "").slice(0, 40),
-      callerIdMac: (row[macIdx] || "").slice(0, 40),
-      rxRate: (row[rxIdx] || "").slice(0, 32),
-      txRate: (row[txIdx] || "").slice(0, 32),
+      activeOnline: classification === "ONLINE",
+      monitoringStatus: statusRaw,
+      liveIp: ipIdx >= 0 ? (row[ipIdx] || "").slice(0, 64) : "",
+      uptime: uptimeIdx >= 0 ? (row[uptimeIdx] || "").slice(0, 40) : "",
+      callerIdMac: macIdx >= 0 ? (row[macIdx] || "").slice(0, 40) : "",
+      rxRate: rxIdx >= 0 ? (row[rxIdx] || "").slice(0, 32) : "",
+      txRate: txIdx >= 0 ? (row[txIdx] || "").slice(0, 32) : "",
       rxTotal: rxTotalIdx >= 0 ? (row[rxTotalIdx] || "").slice(0, 32) : "",
       txTotal: txTotalIdx >= 0 ? (row[txTotalIdx] || "").slice(0, 32) : "",
-      nasInterface: "",
+      nasInterface: serverIdx >= 0 ? (row[serverIdx] || "").slice(0, 80) : "",
       pingDetails: pingIdx >= 0 ? (row[pingIdx] || "").slice(0, 120) : "",
       observedAtMs,
     };

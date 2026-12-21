@@ -197,6 +197,88 @@ test("HTML parsers extract real subscriber and monitoring rows cleanly", () => {
   assert.equal(raihanMon.pingDetails, "11 ms • 0% loss");
 });
 
+test("ISP panel parsers fail closed on unknown layouts and map compact headers semantically", () => {
+  const unknownClientHtml = `
+    <table>
+      <tr><th>SL</th><th>Column A</th><th>Column B</th><th>Column C</th><th>Column D</th></tr>
+      <tr><td>1</td><td>wrong-id</td><td>wrong-name</td><td>wrong-package</td><td>wrong-status</td></tr>
+    </table>
+  `;
+  assert.deepEqual(extractSubscribersFromHtml(unknownClientHtml), []);
+
+  const compactClientHtml = `
+    <table>
+      <tr><th>SL</th><th>C_Code</th><th>UserIDIP</th><th>ClientName</th><th>Mobile</th><th>Package</th><th>MBill</th><th>BStatus</th></tr>
+      <tr><td>1</td><td>CC-01</td><td>rocket.user01</td><td>Test Customer</td><td>01700000000</td><td>20 Mbps</td><td>650</td><td>Active</td></tr>
+    </table>
+  `;
+  const clients = extractSubscribersFromHtml(compactClientHtml);
+  assert.equal(clients.length, 1);
+  assert.equal(clients[0].subscriberId, "rocket.user01");
+  assert.equal(clients[0].customerName, "Test Customer");
+  assert.equal(clients[0].packageName, "20 Mbps");
+  assert.equal(clients[0].monthlyFeeBdt, 650);
+
+  // Exact live ISP panel Client List header shape (including its leading checkbox column).
+  const liveClientLayoutHtml = `
+    <table id="tblMACResellerClients">
+      <thead><tr><th></th><th>C.Code</th><th>ID/IP</th><th>Password</th><th>Client Name</th><th>Mobile</th><th>Zone</th><th>Conn.Type</th><th>ClientType</th><th>Package/Speed</th><th>R.Days</th><th>M.Bill</th><th>MACAddress</th><th>Server</th><th>B.Status</th><th>M.Status</th><th>Action</th></tr></thead>
+      <tbody><tr><td></td><td>CC-TEST</td><td>test_user01</td><td></td><td>Test Subscriber</td><td>01700000000</td><td>North Zone</td><td>Optical Fiber</td><td>Home</td><td>10MB-INT/5MB</td><td>2</td><td>500</td><td>AA:BB:CC:DD:EE:FF</td><td>ROCKET-ACESS</td><td>Active</td><td></td><td>Details</td></tr></tbody>
+    </table>
+  `;
+  const liveClient = extractSubscribersFromHtml(liveClientLayoutHtml);
+  assert.equal(liveClient.length, 1);
+  assert.equal(liveClient[0].subscriberId, "test_user01");
+  assert.equal(liveClient[0].packageName, "10MB-INT/5MB");
+  assert.equal(liveClient[0].monthlyFeeBdt, 500);
+  assert.equal(liveClient[0].connectionType, "Optical Fiber");
+  assert.equal(liveClient[0].zoneArea, "North Zone");
+  assert.equal(liveClient[0].macAddress, "AA:BB:CC:DD:EE:FF");
+
+  const missingStatusHtml = `
+    <table>
+      <tr><th>UserIDIP</th><th>ClientName</th><th>MBill</th></tr>
+      <tr><td>rocket.unknown01</td><td>Status Missing</td><td>500</td></tr>
+    </table>
+  `;
+  const missingStatus = extractSubscribersFromHtml(missingStatusHtml);
+  assert.equal(missingStatus.length, 1);
+  assert.equal(missingStatus[0].connectionStatus, "UNKNOWN");
+
+  const unknownMonitoringHtml = `
+    <table>
+      <tr><th>Column A</th><th>Column B</th><th>Column C</th></tr>
+      <tr><td>not-an-id</td><td>Online</td><td>10 Mbps</td></tr>
+    </table>
+  `;
+  assert.deepEqual(extractMonitoringFromHtml(unknownMonitoringHtml, 123), {});
+
+  const compactMonitoringHtml = `
+    <table>
+      <tr><th>clientCode</th><th>clientName</th><th>userID</th><th>ipAddress</th><th>status</th><th>duration</th></tr>
+      <tr><td>CC-01</td><td>Test Customer</td><td>rocket.user01</td><td>10.0.0.1</td><td>Connected</td><td>01:02:03</td></tr>
+    </table>
+  `;
+  const monitoring = extractMonitoringFromHtml(compactMonitoringHtml, 123);
+  assert.equal(monitoring["rocket_user01"].monitoringStatus, "Connected");
+  assert.equal(monitoring["rocket_user01"].activeOnline, true);
+  assert.equal(monitoring["rocket_user01"].liveIp, "10.0.0.1");
+
+  // Exact live ISP panel Monitoring header shape.
+  const liveMonitoringLayoutHtml = `
+    <table id="example">
+      <thead><tr><th>Client Code</th><th>Name</th><th>Mobile</th><th>ID/IP</th><th>Zone</th><th>Sub Zone</th><th>Box</th><th>Connection Type</th><th>Server Name</th><th>Profile</th><th>Service</th><th>IP Address</th><th>Status</th><th>Duration</th><th>Logout Time</th><th>Action</th></tr></thead>
+      <tbody><tr><td>CC-TEST</td><td>Test Subscriber</td><td>01700000000</td><td>test_user01</td><td>North Zone</td><td>Sub Area</td><td>BOX-1</td><td>UTP</td><td>ROCKET-ACESS</td><td>5MB</td><td>pppoe</td><td>10.0.0.10</td><td>Connected</td><td>0d:6h:15m:59s</td><td>21/12/2026 03:17:17 AM</td><td></td></tr></tbody>
+    </table>
+  `;
+  const liveMonitoring = extractMonitoringFromHtml(liveMonitoringLayoutHtml, 123);
+  assert.equal(liveMonitoring["test_user01"].monitoringStatus, "Connected");
+  assert.equal(liveMonitoring["test_user01"].activeOnline, true);
+  assert.equal(liveMonitoring["test_user01"].liveIp, "10.0.0.10");
+  assert.equal(liveMonitoring["test_user01"].uptime, "0d:6h:15m:59s");
+  assert.equal(liveMonitoring["test_user01"].nasInterface, "ROCKET-ACESS");
+});
+
 test("Conflict resolution rejects stale monitoring timestamps and accepts newer ones", () => {
   assert.equal(
     shouldAcceptMonitoringUpdate({
@@ -1979,12 +2061,18 @@ test("CloudSyncEngine tracks unknown/totalMonitored/unmonitored, guards stale up
     assert.equal(unmonDoc.get("monitoringStatus"), "");
     assert.equal(unmonDoc.get("monitoringUpdatedAtMs"), undefined);
 
-    // Monitoring-only row does not fabricate connectionStatus ACTIVE or copy monitoringStatus into rawPanelStatus
+    // A monitoring-only row for an unknown subscriber must not create a synthetic customer profile.
     const monOnlyDoc = await db.collection("subscribers").doc("u_mon_only").get();
-    assert.equal(monOnlyDoc.get("connectionStatus"), "");
-    assert.equal(monOnlyDoc.get("rawPanelStatus"), "");
-    assert.equal(monOnlyDoc.get("isMonitoringOnly"), true);
-    assert.equal(monOnlyDoc.get("activeOnline"), false);
+    assert.equal(monOnlyDoc.exists, false);
+    const monOnlyPanelDoc = await db
+      .collection("cloud_accounts")
+      .doc("admin_fresh")
+      .collection("panels")
+      .doc(connected.panelId)
+      .collection("subscribers")
+      .doc("u_mon_only")
+      .get();
+    assert.equal(monOnlyPanelDoc.exists, false);
 
     // Simulate sync failure -> preserves last valid counts & flags stale on /v1/cloud/status
     failSync = true;
@@ -2246,3 +2334,47 @@ test("phase 3: header precedence, concurrent sync coalescing, monitoring-only pr
 
 
 
+
+
+test("ISP parsers select the exact source table and ignore unrelated page tables", () => {
+  const pageHtml = `
+    <table id="navigation">
+      <tr><th>Menu</th><th>Link</th><th>Label</th></tr>
+      <tr><td>Clients</td><td>/clients</td><td>Navigation</td></tr>
+    </table>
+    <table id="tblMACResellerClients">
+      <thead><tr><th></th><th>C.Code</th><th>ID/IP</th><th>Client Name</th><th>Package/Speed</th><th>M.Bill</th><th>Conn.Type</th></tr></thead>
+      <tbody><tr><td></td><td>CC-77</td><td>right_user</td><td>Right Customer</td><td>25 Mbps</td><td>700</td><td>Fiber</td></tr></tbody>
+    </table>
+  `;
+  const subscribers = extractSubscribersFromHtml(pageHtml);
+  assert.equal(subscribers.length, 1);
+  assert.equal(subscribers[0].subscriberId, "right_user");
+  assert.equal(subscribers[0].customerName, "Right Customer");
+  assert.equal(subscribers[0].packageName, "25 Mbps");
+
+  const monitoringPageHtml = `
+    <table id="navigation">
+      <tr><th>Menu</th><th>Link</th><th>Label</th></tr>
+      <tr><td>Clients</td><td>/clients</td><td>Navigation</td></tr>
+    </table>
+    <table id="example">
+      <thead><tr><th>Client Code</th><th>Name</th><th>ID/IP</th><th>IP Address</th><th>Status</th><th>Duration</th></tr></thead>
+      <tbody><tr><td>CC-77</td><td>Right Customer</td><td>right_user</td><td>10.0.0.77</td><td>Online</td><td>01:20:00</td></tr></tbody>
+    </table>
+  `;
+  const monitoring = extractMonitoringFromHtml(monitoringPageHtml, 123);
+  assert.equal(Object.keys(monitoring).length, 1);
+  assert.equal(monitoring.right_user.monitoringStatus, "Online");
+  assert.equal(monitoring.right_user.liveIp, "10.0.0.77");
+
+  // When an identified full page does not contain the expected source table,
+  // parsing must fail closed rather than falling back to an unrelated table.
+  assert.deepEqual(extractSubscribersFromHtml(
+    '<table id="navigation"><tr><th>ID/IP</th><th>Client Name</th></tr><tr><td>wrong</td><td>Wrong</td></tr></table>'
+  ), []);
+  assert.deepEqual(extractMonitoringFromHtml(
+    '<table id="navigation"><tr><th>ID/IP</th><th>Status</th></tr><tr><td>wrong</td><td>Online</td></tr></table>',
+    123
+  ), {});
+});

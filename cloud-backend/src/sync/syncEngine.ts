@@ -457,17 +457,18 @@ export class CloudSyncEngine {
         row: {
           subscriberKey: mon.subscriberKey,
           subscriberId: mon.subscriberId,
-          customerName: mon.subscriberId,
+          // Monitoring-only rows contain telemetry, not authoritative subscriber profile data.
+          customerName: "",
           phoneNumber: "",
-          packageName: "Rocket Fiber Broadband",
+          packageName: "",
           monthlyFeeBdt: 0,
           dueAmountBdt: 0,
-          billingCycle: "Monthly • Due 10th",
+          billingCycle: "",
           connectionStatus: "" as const,
           rawPanelStatus: "",
           zoneArea: "",
           subZoneBox: "",
-          connectionType: "PPPoE",
+          connectionType: "",
           ipAddress: mon.liveIp,
           macAddress: mon.callerIdMac,
         },
@@ -510,9 +511,12 @@ export class CloudSyncEngine {
         globalSubSnap.get("linkedUserId") || existingSubSnap.get("linkedUserId") || ""
       );
 
-      const existingExists = existingSubSnap.exists && globalSubSnap.exists;
+      // A monitoring-only key must never create a synthetic customer profile.
+      if (isMonitoringOnly && !existingSubSnap.exists && !globalSubSnap.exists) {
+        continue;
+      }
       const payload: Record<string, unknown> =
-        isMonitoringOnly && existingExists
+        isMonitoringOnly
           ? {
               subscriberKey: row.subscriberKey,
               syncedByAdminUid: userId,
@@ -591,20 +595,22 @@ export class CloudSyncEngine {
       batch.set(globalSubRef, globalPayload, { merge: true });
       ops += 1;
 
-      const claimRef = this.db.collection("subscriber_claims").doc(resolvedClaimToken);
-      const claimSnap = await claimRef.get();
-      const claimPayload: Record<string, unknown> = {
-        subscriberKey: row.subscriberKey,
-        subscriberId: row.subscriberId,
-        linkedUserId: resolvedLinkedUserId,
-        syncedByAdminUid: userId,
-        updatedAt: FieldValue.serverTimestamp(),
-      };
-      if (!claimSnap.exists) {
-        claimPayload.createdAt = FieldValue.serverTimestamp();
+      if (!isMonitoringOnly) {
+        const claimRef = this.db.collection("subscriber_claims").doc(resolvedClaimToken);
+        const claimSnap = await claimRef.get();
+        const claimPayload: Record<string, unknown> = {
+          subscriberKey: row.subscriberKey,
+          subscriberId: row.subscriberId,
+          linkedUserId: resolvedLinkedUserId,
+          syncedByAdminUid: userId,
+          updatedAt: FieldValue.serverTimestamp(),
+        };
+        if (!claimSnap.exists) {
+          claimPayload.createdAt = FieldValue.serverTimestamp();
+        }
+        batch.set(claimRef, claimPayload, { merge: true });
+        ops += 1;
       }
-      batch.set(claimRef, claimPayload, { merge: true });
-      ops += 1;
 
       if (ops >= 390) {
         await flushBatch();
