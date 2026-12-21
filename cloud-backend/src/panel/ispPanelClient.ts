@@ -554,17 +554,18 @@ function findHeaderIndex(headers: string[], aliases: string[]): number {
   return -1;
 }
 
-function selectPanelTableHtml(html: string, expectedTableId: string): string {
+function selectPanelTableHtml(html: string, expectedTableId: string | string[]): string {
+  const expectedIds = new Set(Array.isArray(expectedTableId) ? expectedTableId : [expectedTableId]);
   const tables = Array.from(html.matchAll(/<table\b([^>]*)>[\s\S]*?<\/table>/gi));
   if (tables.length === 0) return html;
 
   for (const table of tables) {
     const idMatch = table[1].match(/\bid\s*=\s*(["'])(.*?)\1/i);
-    if (idMatch?.[2] === expectedTableId) return table[0];
+    if (idMatch?.[2] && expectedIds.has(idMatch[2])) return table[0];
   }
 
-  // Full panel pages contain multiple identified tables. If the expected table is
-  // missing, fail closed instead of parsing an unrelated navigation/filter table.
+  // Full panel pages contain multiple identified tables. If none of the expected
+  // source tables exists, fail closed instead of parsing navigation/filter tables.
   const hasIdentifiedTable = tables.some((table) => /\bid\s*=\s*(["']).+?\1/i.test(table[1]));
   return hasIdentifiedTable ? "" : html;
 }
@@ -645,7 +646,7 @@ export function extractMonitoringFromHtml(
   html: string,
   observedAtMs: number = Date.now()
 ): Record<string, PanelMonitoringRow> {
-  const tableRows = parseTableRows(selectPanelTableHtml(html, "example"));
+  const tableRows = parseTableRows(selectPanelTableHtml(html, ["adminOnlineClientMonitoringList", "example"]));
   if (tableRows.length < 2) return {};
 
   // Resolve semantic column names only. Unknown layouts must not become fabricated monitoring data.
