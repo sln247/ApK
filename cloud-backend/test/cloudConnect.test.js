@@ -219,6 +219,16 @@ test("ISP panel parsers fail closed on unknown layouts and map compact headers s
   assert.equal(clients[0].packageName, "20 Mbps");
   assert.equal(clients[0].monthlyFeeBdt, 650);
 
+  const missingStatusHtml = `
+    <table>
+      <tr><th>UserIDIP</th><th>ClientName</th><th>MBill</th></tr>
+      <tr><td>rocket.unknown01</td><td>Status Missing</td><td>500</td></tr>
+    </table>
+  `;
+  const missingStatus = extractSubscribersFromHtml(missingStatusHtml);
+  assert.equal(missingStatus.length, 1);
+  assert.equal(missingStatus[0].connectionStatus, "UNKNOWN");
+
   const unknownMonitoringHtml = `
     <table>
       <tr><th>Column A</th><th>Column B</th><th>Column C</th></tr>
