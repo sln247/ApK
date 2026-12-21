@@ -2328,3 +2328,47 @@ test("phase 3: header precedence, concurrent sync coalescing, monitoring-only pr
 
 
 
+
+
+test("ISP parsers select the exact source table and ignore unrelated page tables", () => {
+  const pageHtml = `
+    <table id="navigation">
+      <tr><th>Menu</th><th>Link</th><th>Label</th></tr>
+      <tr><td>Clients</td><td>/clients</td><td>Navigation</td></tr>
+    </table>
+    <table id="tblMACResellerClients">
+      <thead><tr><th></th><th>C.Code</th><th>ID/IP</th><th>Client Name</th><th>Package/Speed</th><th>M.Bill</th><th>Conn.Type</th></tr></thead>
+      <tbody><tr><td></td><td>CC-77</td><td>right_user</td><td>Right Customer</td><td>25 Mbps</td><td>700</td><td>Fiber</td></tr></tbody>
+    </table>
+  `;
+  const subscribers = extractSubscribersFromHtml(pageHtml);
+  assert.equal(subscribers.length, 1);
+  assert.equal(subscribers[0].subscriberId, "right_user");
+  assert.equal(subscribers[0].customerName, "Right Customer");
+  assert.equal(subscribers[0].packageName, "25 Mbps");
+
+  const monitoringPageHtml = `
+    <table id="navigation">
+      <tr><th>Menu</th><th>Link</th><th>Label</th></tr>
+      <tr><td>Clients</td><td>/clients</td><td>Navigation</td></tr>
+    </table>
+    <table id="example">
+      <thead><tr><th>Client Code</th><th>Name</th><th>ID/IP</th><th>IP Address</th><th>Status</th><th>Duration</th></tr></thead>
+      <tbody><tr><td>CC-77</td><td>Right Customer</td><td>right_user</td><td>10.0.0.77</td><td>Online</td><td>01:20:00</td></tr></tbody>
+    </table>
+  `;
+  const monitoring = extractMonitoringFromHtml(monitoringPageHtml, 123);
+  assert.equal(Object.keys(monitoring).length, 1);
+  assert.equal(monitoring.right_user.monitoringStatus, "Online");
+  assert.equal(monitoring.right_user.liveIp, "10.0.0.77");
+
+  // When an identified full page does not contain the expected source table,
+  // parsing must fail closed rather than falling back to an unrelated table.
+  assert.deepEqual(extractSubscribersFromHtml(
+    '<table id="navigation"><tr><th>ID/IP</th><th>Client Name</th></tr><tr><td>wrong</td><td>Wrong</td></tr></table>'
+  ), []);
+  assert.deepEqual(extractMonitoringFromHtml(
+    '<table id="navigation"><tr><th>ID/IP</th><th>Status</th></tr><tr><td>wrong</td><td>Online</td></tr></table>',
+    123
+  ), {});
+});
