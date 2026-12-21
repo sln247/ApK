@@ -2061,13 +2061,18 @@ test("CloudSyncEngine tracks unknown/totalMonitored/unmonitored, guards stale up
     assert.equal(unmonDoc.get("monitoringStatus"), "");
     assert.equal(unmonDoc.get("monitoringUpdatedAtMs"), undefined);
 
-    // Monitoring-only row does not fabricate connectionStatus ACTIVE or copy monitoringStatus into rawPanelStatus
+    // A monitoring-only row for an unknown subscriber must not create a synthetic customer profile.
     const monOnlyDoc = await db.collection("subscribers").doc("u_mon_only").get();
-    // Monitoring-only telemetry must not create subscriber profile fields.
-    assert.equal(monOnlyDoc.get("connectionStatus"), undefined);
-    assert.equal(monOnlyDoc.get("rawPanelStatus"), undefined);
-    assert.equal(monOnlyDoc.get("isMonitoringOnly"), true);
-    assert.equal(monOnlyDoc.get("activeOnline"), false);
+    assert.equal(monOnlyDoc.exists, false);
+    const monOnlyPanelDoc = await db
+      .collection("cloud_accounts")
+      .doc("admin_fresh")
+      .collection("panels")
+      .doc(connected.panelId)
+      .collection("subscribers")
+      .doc("u_mon_only")
+      .get();
+    assert.equal(monOnlyPanelDoc.exists, false);
 
     // Simulate sync failure -> preserves last valid counts & flags stale on /v1/cloud/status
     failSync = true;
