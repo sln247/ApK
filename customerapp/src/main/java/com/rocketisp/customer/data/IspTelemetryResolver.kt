@@ -10,7 +10,14 @@ enum class IspTelemetrySourceStatus {
     LIVE_ISP_PANEL,
     STALE_DATA,
     DISCONNECTED,
+    UNKNOWN,
     UNAVAILABLE
+}
+
+enum class MonitoringClassification {
+    ONLINE,
+    OFFLINE,
+    UNKNOWN
 }
 
 data class IspTrafficGraphPoint(
@@ -84,6 +91,19 @@ object IspTelemetryResolver {
         """^\s*([0-9]+(?:\.[0-9]+)?)\s*([kKmMgGtT]?(?:bps|b/s|B/s|Bps|bit/s|bits/s)|[kKmMgG])\s*$""",
         RegexOption.IGNORE_CASE
     )
+
+    fun normalizeMonitoringStatus(rawStatus: String?): String =
+        (rawStatus ?: "")
+            .trim()
+            .lowercase(Locale.US)
+            .replace(Regex("\\s+"), " ")
+
+    fun classifyMonitoringStatus(rawStatus: String?): MonitoringClassification =
+        when (normalizeMonitoringStatus(rawStatus)) {
+            "online", "connected" -> MonitoringClassification.ONLINE
+            "offline", "disconnected" -> MonitoringClassification.OFFLINE
+            else -> MonitoringClassification.UNKNOWN
+        }
 
     fun parseRateToBps(raw: String): Long? {
         val trimmed = raw.trim()
@@ -187,9 +207,10 @@ object IspTelemetryResolver {
         fallbackNowMs: Long = System.currentTimeMillis()
     ): CachedIspTelemetrySnapshot? {
         if (!synced.hasMonitoringSnapshot) return existing
-        val ts = synced.monitoringUpdatedAtMs.takeIf { it > 0L }
-            ?: synced.updatedAt?.toDate()?.time
-            ?: fallbackNowMs
+        if (classifyMonitoringStatus(synced.monitoringStatus) != MonitoringClassification.ONLINE) {
+            return existing
+        }
+        val ts = synced.monitoringUpdatedAtMs.takeIf { it > 0L } ?: return existing
 
         val cleanRx = synced.rxRate.trim().take(32)
         val cleanTx = synced.txRate.trim().take(32)
@@ -296,9 +317,7 @@ object IspTelemetryResolver {
             )
         }
 
-        val snapshotTs = synced.monitoringUpdatedAtMs.takeIf { it > 0L }
-            ?: synced.updatedAt?.toDate()?.time
-            ?: 0L
+        val snapshotTs = synced.monitoringUpdatedAtMs.takeIf { it > 0L } ?: 0L
         val ageMs = if (snapshotTs > 0L) (nowMs - snapshotTs).coerceAtLeast(0L) else Long.MAX_VALUE
         val isFresh = snapshotTs > 0L && ageMs <= STALE_THRESHOLD_MS
 
@@ -320,31 +339,61 @@ object IspTelemetryResolver {
             validCache?.peakTxRate.orEmpty()
         )
 
-        if (!synced.activeOnline) {
-            return IspTelemetrySnapshot(
-                status = if (isFresh || snapshotTs == 0L) IspTelemetrySourceStatus.DISCONNECTED else IspTelemetrySourceStatus.STALE_DATA,
-                isPppoeOnline = false,
-                hasMonitoringSnapshot = true,
-                isRatesStale = true,
-                liveRxRate = validCache?.rxRate.orEmpty(),
-                liveTxRate = validCache?.txRate.orEmpty(),
-                liveRxBps = validCache?.rxRate?.let { parseRateToBps(it) },
-                liveTxBps = validCache?.txRate?.let { parseRateToBps(it) },
-                totalRxData = synced.rxTotal.trim().ifBlank { validCache?.rxTotal.orEmpty() },
-                totalTxData = synced.txTotal.trim().ifBlank { validCache?.txTotal.orEmpty() },
-                peakRxRate = resolvedPeakRx,
-                peakTxRate = resolvedPeakTx,
-                ispPing = "",
-                uptime = "",
-                liveIp = "",
-                nasInterface = synced.nasInterface.trim().ifBlank { validCache?.nasInterface.orEmpty() },
-                graphSamples = mergedSamples,
-                measurementTimestampMs = snapshotTs,
-                lastValidRateTimestampMs = validCache?.lastValidTimestampMs ?: snapshotTs
-            )
+        when (classifyMonitoringStatus(synced.monitoringStatus)) {
+            MonitoringClassification.OFFLINE -> {
+                return IspTelemetrySnapshot(
+                    status = if (isFresh) IspTelemetrySourceStatus.DISCONNECTED else IspTelemetrySourceStatus.STALE_DATA,
+                    isPppoeOnline = false,
+                    hasMonitoringSnapshot = true,
+                    isRatesStale = true,
+                    liveRxRate = validCache?.rxRate.orEmpty(),
+                    liveTxRate = validCache?.txRate.orEmpty(),
+                    liveRxBps = validCache?.rxRate?.let { parseRateToBps(it) },
+                    liveTxBps = validCache?.txRate?.let { parseRateToBps(it) },
+                    totalRxData = synced.rxTotal.trim().ifBlank { validCache?.rxTotal.orEmpty() },
+                    totalTxData = synced.txTotal.trim().ifBlank { validCache?.txTotal.orEmpty() },
+                    peakRxRate = resolvedPeakRx,
+                    peakTxRate = resolvedPeakTx,
+                    ispPing = "",
+                    uptime = "",
+                    liveIp = "",
+                    nasInterface = synced.nasInterface.trim().ifBlank { validCache?.nasInterface.orEmpty() },
+                    graphSamples = mergedSamples,
+                    measurementTimestampMs = snapshotTs,
+                    lastValidRateTimestampMs = validCache?.lastValidTimestampMs ?: snapshotTs
+                )
+            }
+            MonitoringClassification.UNKNOWN -> {
+                return IspTelemetrySnapshot(
+                    status = if (snapshotTs > 0L && !isFresh) {
+                        IspTelemetrySourceStatus.STALE_DATA
+                    } else {
+                        IspTelemetrySourceStatus.UNKNOWN
+                    },
+                    isPppoeOnline = false,
+                    hasMonitoringSnapshot = true,
+                    isRatesStale = true,
+                    liveRxRate = validCache?.rxRate.orEmpty(),
+                    liveTxRate = validCache?.txRate.orEmpty(),
+                    liveRxBps = validCache?.rxRate?.let { parseRateToBps(it) },
+                    liveTxBps = validCache?.txRate?.let { parseRateToBps(it) },
+                    totalRxData = synced.rxTotal.trim().ifBlank { validCache?.rxTotal.orEmpty() },
+                    totalTxData = synced.txTotal.trim().ifBlank { validCache?.txTotal.orEmpty() },
+                    peakRxRate = resolvedPeakRx,
+                    peakTxRate = resolvedPeakTx,
+                    ispPing = "",
+                    uptime = "",
+                    liveIp = "",
+                    nasInterface = synced.nasInterface.trim().ifBlank { validCache?.nasInterface.orEmpty() },
+                    graphSamples = mergedSamples,
+                    measurementTimestampMs = snapshotTs,
+                    lastValidRateTimestampMs = validCache?.lastValidTimestampMs ?: snapshotTs
+                )
+            }
+            MonitoringClassification.ONLINE -> Unit
         }
 
-        // Active online in ISP panel
+        // Explicitly Online / Connected in ISP monitoring snapshot
         val currentRx = synced.rxRate.trim()
         val currentTx = synced.txRate.trim()
         val hasCurrentRates = currentRx.isNotBlank() || currentTx.isNotBlank()
@@ -366,12 +415,13 @@ object IspTelemetryResolver {
                 }
             effectiveRx.isNotBlank() || effectiveTx.isNotBlank() || totalRx.isNotBlank() || totalTx.isNotBlank() || resolvedPeakRx.isNotBlank() ->
                 IspTelemetrySourceStatus.STALE_DATA
+            snapshotTs <= 0L -> IspTelemetrySourceStatus.STALE_DATA
             else -> IspTelemetrySourceStatus.UNAVAILABLE
         }
 
         return IspTelemetrySnapshot(
             status = resolvedStatus,
-            isPppoeOnline = synced.activeOnline,
+            isPppoeOnline = isFresh,
             hasMonitoringSnapshot = true,
             isRatesStale = ratesAreStale,
             liveRxRate = effectiveRx,

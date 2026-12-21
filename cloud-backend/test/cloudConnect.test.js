@@ -12,6 +12,7 @@ const {
 
 const {
   classifyMonitoringStatus,
+  extractMonitoringPaginationUrls,
   extractSubscribersFromHtml,
   extractMonitoringFromHtml,
   normalizeSubscriberKey,
@@ -1669,6 +1670,355 @@ test("Strict Monitoring Classification: exact Online/Connected and Offline/Disco
     else process.env.CLOUD_CONNECT_MASTER_KEY = prevKey;
   }
 });
+
+test("extractMonitoringFromHtml never scans unrelated cells, parses status-only headers, and pagination rejects off-origin URLs", () => {
+  // No status column -> even if customer/note cell contains "Online" or "Offline", must remain UNKNOWN
+  const noStatusColHtml = `
+    <table>
+      <tr><th>SL</th><th>PPPoE ID</th><th>Customer Name</th><th>IP Address</th><th>Uptime</th><th>RX Rate</th><th>TX Rate</th></tr>
+      <tr><td>1</td><td>user_fake_on</td><td>Online Store</td><td>10.0.0.10</td><td>1h</td><td>5M</td><td>2M</td></tr>
+      <tr><td>2</td><td>user_fake_off</td><td>Offline Cafe</td><td>10.0.0.11</td><td>0s</td><td>0</td><td>0</td></tr>
+    </table>
+  `;
+  const noStatusParsed = extractMonitoringFromHtml(noStatusColHtml, 1_700_000_000_000);
+  assert.equal(noStatusParsed.user_fake_on.monitoringStatus, "");
+  assert.equal(noStatusParsed.user_fake_on.activeOnline, false);
+  assert.equal(classifyMonitoringStatus(noStatusParsed.user_fake_on.monitoringStatus), "UNKNOWN");
+  assert.equal(noStatusParsed.user_fake_off.monitoringStatus, "");
+  assert.equal(classifyMonitoringStatus(noStatusParsed.user_fake_off.monitoringStatus), "UNKNOWN");
+
+  // Header with only User + Status (no uptime/ip/rx) is still detected as header row
+  const minimalHeaderHtml = `
+    <table>
+      <tr><th>User</th><th>Status</th><th>Note</th></tr>
+      <tr><td>user_ws</td><td>  Online  </td><td>ok</td></tr>
+      <tr><td>user_dis</td><td>Disconnected</td><td>ok</td></tr>
+      <tr><td>user_act</td><td>Active</td><td>ok</td></tr>
+    </table>
+  `;
+  const minimalParsed = extractMonitoringFromHtml(minimalHeaderHtml, 1_700_000_000_000);
+  assert.equal(minimalParsed.user, undefined);
+  assert.equal(classifyMonitoringStatus(minimalParsed.user_ws.monitoringStatus), "ONLINE");
+  assert.equal(classifyMonitoringStatus(minimalParsed.user_dis.monitoringStatus), "OFFLINE");
+  assert.equal(classifyMonitoringStatus(minimalParsed.user_act.monitoringStatus), "UNKNOWN");
+
+  // Pagination extractor allows same-origin /MACResellerMonitoring links only
+  const pageHtml = `
+    <div>
+      <a href="/MACResellerMonitoring/Index?page=2">2</a>
+      <a href="https://rocketinternet.ispdigital.cloud/MACResellerMonitoring/Index?page=3&amp;size=50">3</a>
+      <a href="https://evil.example.com/MACResellerMonitoring/Index?page=4">bad-origin</a>
+      <a href="/Client/Index?page=2">wrong-path</a>
+      <a href="/MACResellerMonitoring/Details">no-page-param</a>
+    </div>
+  `;
+  const urls = extractMonitoringPaginationUrls(
+    pageHtml,
+    "https://rocketinternet.ispdigital.cloud",
+    "/MACResellerMonitoring/Index"
+  );
+  assert.deepEqual(urls, [
+    "https://rocketinternet.ispdigital.cloud/MACResellerMonitoring/Index?page=2",
+    "https://rocketinternet.ispdigital.cloud/MACResellerMonitoring/Index?page=3&size=50",
+  ]);
+});
+
+test("IspPanelClient fetchFullSnapshot crawls monitoring pagination and marks HTTP 500 monitoring endpoint incomplete", async () => {
+  const originalFetch = globalThis.fetch;
+  const makeResponse = ({ status = 200, body = "", headers = {} }) => {
+    const map = new Map(Object.entries(headers).map(([k, v]) => [k.toLowerCase(), v]));
+    const setCookies = Array.isArray(headers["Set-Cookie"])
+      ? headers["Set-Cookie"]
+      : headers["Set-Cookie"]
+      ? [headers["Set-Cookie"]]
+      : [];
+    return {
+      status,
+      headers: {
+        get: (k) => {
+          const val = map.get(k.toLowerCase());
+          return Array.isArray(val) ? val.join(", ") : val ?? null;
+        },
+        getSetCookie: () => setCookies,
+      },
+      text: async () => body,
+    };
+  };
+
+  let monMode = "PAGINATED";
+  globalThis.fetch = async (url) => {
+    const u = new URL(url);
+    if (u.pathname === "/Account/Login") {
+      return makeResponse({
+        headers: { "Set-Cookie": "__RequestVerificationToken=csrf; Path=/" },
+        body: `<form action="/Account/LoginChecker" method="post"><input type="hidden" name="__RequestVerificationToken" value="csrf"/><input type="text" name="Username"/><input type="password" name="Password"/></form>`,
+      });
+    }
+    if (u.pathname === "/Account/LoginChecker") {
+      return makeResponse({
+        status: 302,
+        headers: { Location: "/", "Set-Cookie": ".AspNet.ApplicationCookie=ok; Path=/" },
+      });
+    }
+    if (u.pathname === "/") return makeResponse({ body: "<html>Dashboard</html>" });
+    if (u.pathname === "/MACResellerClient/Index") {
+      return makeResponse({
+        body: `<table><tr><th>SL</th><th>ID/IP</th><th>Customer Name</th><th>Phone</th><th>Package</th><th>Monthly Bill</th><th>Due</th><th>Status</th></tr><tr><td>1</td><td>u1</td><td>One</td><td>017</td><td>20M</td><td>500</td><td>0</td><td>Active</td></tr></table>`,
+      });
+    }
+    if (u.pathname === "/MACResellerMonitoring/Index") {
+      if (monMode === "HTTP_500") {
+        return makeResponse({ status: 500, body: "Internal Server Error" });
+      }
+      if (u.searchParams.get("page") === "2") {
+        return makeResponse({
+          body: `<table><tr><th>SL</th><th>PPPoE ID</th><th>Status</th></tr><tr><td>2</td><td>u2</td><td>Offline</td></tr></table>`,
+        });
+      }
+      return makeResponse({
+        body: `<table><tr><th>SL</th><th>PPPoE ID</th><th>Status</th></tr><tr><td>1</td><td>u1</td><td>Online</td></tr></table><a href="/MACResellerMonitoring/Index?page=2">Next</a>`,
+      });
+    }
+    return makeResponse({ status: 404, body: "Not Found" });
+  };
+
+  try {
+    const client = new IspPanelClient();
+    const creds = { panelUrl: "https://rocketinternet.ispdigital.cloud", username: "a", password: "b" };
+
+    const paged = await client.fetchFullSnapshot(creds);
+    assert.equal(paged.monitoringComplete, true);
+    assert.equal(paged.monitoringPagesFetched, 2);
+    assert.equal(classifyMonitoringStatus(paged.monitoringByKey.u1.monitoringStatus), "ONLINE");
+    assert.equal(classifyMonitoringStatus(paged.monitoringByKey.u2.monitoringStatus), "OFFLINE");
+
+    monMode = "HTTP_500";
+    const incomplete = await client.fetchFullSnapshot(creds);
+    assert.equal(incomplete.monitoringComplete, false);
+    assert.match(incomplete.monitoringError || "", /HTTP 500/);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("CloudSyncEngine tracks unknown/totalMonitored/unmonitored, guards stale updates atomically, and /v1/cloud/status exposes freshness", async () => {
+  const prevKey = process.env.CLOUD_CONNECT_MASTER_KEY;
+  process.env.CLOUD_CONNECT_MASTER_KEY = TEST_MASTER_KEY;
+  try {
+    const freshTs = Date.now() - 1_000;
+    const olderTs = freshTs - 60_000;
+    const db = createMemoryFirestore({
+      "admins/admin_fresh": { uid: "admin_fresh", email: "sidratulmuntahahumaysha@gmail.com" },
+      "subscribers/u_newer": {
+        subscriberKey: "u_newer",
+        subscriberId: "u_newer",
+        activeOnline: true,
+        hasMonitoringSnapshot: true,
+        monitoringStatus: "Online",
+        monitoringUpdatedAtMs: freshTs,
+      },
+      "subscribers/u_absent_keep": {
+        subscriberKey: "u_absent_keep",
+        subscriberId: "u_absent_keep",
+        activeOnline: true,
+        hasMonitoringSnapshot: true,
+        monitoringStatus: "Online",
+        monitoringUpdatedAtMs: olderTs,
+      },
+    });
+
+    let failSync = false;
+    const mockClient = {
+      async verifyAndProbe(creds) {
+        return {
+          authenticated: true,
+          code: "AUTH_SUCCESS",
+          statusLabel: "Authentication Successful",
+          normalizedBaseUrl: creds.panelUrl,
+          clientCount: 3,
+          onlineCount: 1,
+          offlineCount: 0,
+          unknownCount: 1,
+          totalMonitored: 2,
+          monitoringComplete: true,
+          message: "ok",
+        };
+      },
+      async fetchFullSnapshot(creds) {
+        if (failSync) throw new Error("Panel timeout");
+        return {
+          normalizedBaseUrl: creds.panelUrl,
+          fetchedAtMs: freshTs,
+          monitoringComplete: true,
+          monitoringPagesFetched: 1,
+          subscribers: [
+            {
+              subscriberKey: "u_newer",
+              subscriberId: "u_newer",
+              customerName: "Newer",
+              phoneNumber: "",
+              packageName: "20M",
+              monthlyFeeBdt: 500,
+              dueAmountBdt: 0,
+              billingCycle: "Monthly",
+              connectionStatus: "ACTIVE",
+              rawPanelStatus: "Active",
+              zoneArea: "",
+              subZoneBox: "",
+              connectionType: "PPPoE",
+              ipAddress: "",
+              macAddress: "",
+            },
+            {
+              subscriberKey: "u_absent_keep",
+              subscriberId: "u_absent_keep",
+              customerName: "Absent",
+              phoneNumber: "",
+              packageName: "20M",
+              monthlyFeeBdt: 500,
+              dueAmountBdt: 0,
+              billingCycle: "Monthly",
+              connectionStatus: "ACTIVE",
+              rawPanelStatus: "Active",
+              zoneArea: "",
+              subZoneBox: "",
+              connectionType: "PPPoE",
+              ipAddress: "",
+              macAddress: "",
+            },
+            {
+              subscriberKey: "u_unmon",
+              subscriberId: "u_unmon",
+              customerName: "Never Monitored",
+              phoneNumber: "",
+              packageName: "20M",
+              monthlyFeeBdt: 500,
+              dueAmountBdt: 0,
+              billingCycle: "Monthly",
+              connectionStatus: "ACTIVE",
+              rawPanelStatus: "Active",
+              zoneArea: "",
+              subZoneBox: "",
+              connectionType: "PPPoE",
+              ipAddress: "",
+              macAddress: "",
+            },
+          ],
+          monitoringByKey: {
+            // Older incoming timestamp must NOT overwrite u_newer's newer Online snapshot
+            u_newer: {
+              subscriberKey: "u_newer",
+              subscriberId: "u_newer",
+              activeOnline: false,
+              monitoringStatus: "Offline",
+              liveIp: "",
+              uptime: "",
+              callerIdMac: "",
+              rxRate: "",
+              txRate: "",
+              rxTotal: "",
+              txTotal: "",
+              nasInterface: "",
+              pingDetails: "",
+              observedAtMs: olderTs,
+            },
+            // Monitoring-only row absent from Client List must not fabricate connectionStatus ACTIVE or rawPanelStatus
+            u_mon_only: {
+              subscriberKey: "u_mon_only",
+              subscriberId: "u_mon_only",
+              activeOnline: false,
+              monitoringStatus: "Active",
+              liveIp: "10.9.9.9",
+              uptime: "",
+              callerIdMac: "",
+              rxRate: "",
+              txRate: "",
+              rxTotal: "",
+              txTotal: "",
+              nasInterface: "",
+              pingDetails: "",
+              observedAtMs: freshTs,
+            },
+          },
+        };
+      },
+    };
+
+    const engine = new CloudSyncEngine(db, null, mockClient);
+    const connected = await engine.connectOrReplacePanel({
+      userId: "admin_fresh",
+      email: "sidratulmuntahahumaysha@gmail.com",
+      displayName: "Admin",
+      panelName: "P",
+      panelUrl: "https://rocketinternet.ispdigital.cloud",
+      username: "u",
+      password: "p",
+    });
+
+    assert.equal(connected.onlineCount, 0);
+    assert.equal(connected.offlineCount, 1); // count of incoming snapshot rows classified
+    assert.equal(connected.unknownCount, 1); // u_mon_only ("Active")
+    assert.equal(connected.totalMonitored, 2);
+    assert.equal(connected.unmonitoredCount, 2); // u_absent_keep + u_unmon
+
+    // Stale incoming row did NOT overwrite u_newer
+    const newerDoc = await db.collection("subscribers").doc("u_newer").get();
+    assert.equal(newerDoc.get("activeOnline"), true);
+    assert.equal(newerDoc.get("monitoringStatus"), "Online");
+    assert.equal(newerDoc.get("monitoringUpdatedAtMs"), freshTs);
+
+    // Absent subscriber did NOT get a fabricated monitoringUpdatedAtMs or overwritten status
+    const absentDoc = await db.collection("subscribers").doc("u_absent_keep").get();
+    assert.equal(absentDoc.get("monitoringUpdatedAtMs"), olderTs);
+    assert.equal(absentDoc.get("monitoringStatus"), "Online");
+
+    // Never-monitored subscriber has explicit unmonitored defaults and NO fabricated monitoring timestamp
+    const unmonDoc = await db.collection("subscribers").doc("u_unmon").get();
+    assert.equal(unmonDoc.get("hasMonitoringSnapshot"), false);
+    assert.equal(unmonDoc.get("activeOnline"), false);
+    assert.equal(unmonDoc.get("monitoringStatus"), "");
+    assert.equal(unmonDoc.get("monitoringUpdatedAtMs"), undefined);
+
+    // Monitoring-only row does not fabricate connectionStatus ACTIVE or copy monitoringStatus into rawPanelStatus
+    const monOnlyDoc = await db.collection("subscribers").doc("u_mon_only").get();
+    assert.equal(monOnlyDoc.get("connectionStatus"), "");
+    assert.equal(monOnlyDoc.get("rawPanelStatus"), "");
+    assert.equal(monOnlyDoc.get("isMonitoringOnly"), true);
+    assert.equal(monOnlyDoc.get("activeOnline"), false);
+
+    // Simulate sync failure -> preserves last valid counts & flags stale on /v1/cloud/status
+    failSync = true;
+    await assert.rejects(() => engine.syncPanelWithRetry("admin_fresh", connected.panelId, "TEST", 1));
+
+    const fakeAuth = {
+      async verifyIdToken() {
+        return { uid: "admin_fresh", email: "sidratulmuntahahumaysha@gmail.com", email_verified: true, name: "Admin" };
+      },
+    };
+    const app = createCloudConnectApp({ db, auth: fakeAuth, panelClient: mockClient });
+    const server = await new Promise((resolve) => {
+      const s = app.listen(0, "127.0.0.1", () => resolve(s));
+    });
+    try {
+      const res = await fetch(`http://127.0.0.1:${server.address().port}/v1/cloud/status`, {
+        headers: { Authorization: "Bearer ok" },
+      });
+      const json = await res.json();
+      assert.equal(res.status, 200);
+      assert.equal(json.unknownCount, 1);
+      assert.equal(json.totalMonitored, 2);
+      assert.equal(json.unmonitoredCount, 2);
+      assert.equal(json.isStale, true);
+      assert.equal(json.monitoringFreshness, "STALE");
+    } finally {
+      server.close();
+    }
+  } finally {
+    if (prevKey === undefined) delete process.env.CLOUD_CONNECT_MASTER_KEY;
+    else process.env.CLOUD_CONNECT_MASTER_KEY = prevKey;
+  }
+});
+
 
 
 

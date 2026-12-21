@@ -57,10 +57,16 @@ data class PppoeDashboardUiState(
     val totalCount: Int = 0,
     val activeCount: Int = 0,
     val offlineCount: Int = 0,
+    val unknownCount: Int = 0,
+    val totalMonitoredCount: Int = 0,
+    val unmonitoredCount: Int = 0,
+    val staleCount: Int = 0,
     val dueCount: Int = 0,
     val suspendedCount: Int = 0,
     val expiredCount: Int = 0,
     val hasMonitoringData: Boolean = false,
+    val lastMonitoringSyncAtMs: Long = 0L,
+    val isMonitoringStale: Boolean = false,
     val totalDueBdt: Long = 0L,
     val monthlyRecurringTotalBdt: Long = 0L,
     val defaultPortalPassword: String = MainPanelDomBridge.defaultPppoePortalPassword()
@@ -125,7 +131,10 @@ class PppoeDashboardViewModel(
             cloud.forEach { c ->
                 if (allowed != null && c.subscriberKey !in allowed) return@forEach
                 val existing = mergedByKey[c.subscriberKey]
-                mergedByKey[c.subscriberKey] = if (existing != null && !c.hasMonitoringSnapshot && existing.hasMonitoringSnapshot) {
+                val cloudHasNoMonitoringRecord = !c.hasMonitoringSnapshot &&
+                    c.monitoringStatus.isBlank() &&
+                    c.monitoringUpdatedAtMs <= 0L
+                mergedByKey[c.subscriberKey] = if (existing != null && cloudHasNoMonitoringRecord && existing.hasMonitoringSnapshot) {
                     c.copy(
                         activeOnline = existing.activeOnline,
                         hasMonitoringSnapshot = true,
@@ -162,7 +171,7 @@ class PppoeDashboardViewModel(
         _selectedFilter
     ) { subscribers, query, accountFilter ->
         val nowMillis = System.currentTimeMillis()
-        val hasMonitoringData = subscribers.any { it.hasMonitoringSnapshot || it.activeOnline }
+        val hasMonitoringData = subscribers.any { it.hasMonitoringSnapshot }
         val filtered = filterSubscribers(
             subscribers = subscribers,
             query = query,
@@ -172,21 +181,29 @@ class PppoeDashboardViewModel(
         )
         var active = 0
         var offline = 0
+        var unknown = 0
+        var unmonitored = 0
+        var stale = 0
         var due = 0
         var suspended = 0
         var expired = 0
         var totalDue = 0L
         var monthlyRecurring = 0L
+        var lastMonitoringSyncAtMs = 0L
         subscribers.forEach { sub ->
+            if (sub.hasMonitoringSnapshot && sub.monitoringUpdatedAtMs > lastMonitoringSyncAtMs) {
+                lastMonitoringSyncAtMs = sub.monitoringUpdatedAtMs
+            }
             val subExpired = isSubscriberExpired(sub, nowMillis)
             if (subExpired) {
                 expired++
             }
-            if (isSubscriberActiveForDashboard(sub, hasMonitoringData, nowMillis)) {
-                active++
-            }
-            if (isSubscriberOfflineForDashboard(sub, hasMonitoringData, nowMillis)) {
-                offline++
+            when (resolveCardMonitoringState(sub, nowMillis)) {
+                CardMonitoringState.ONLINE -> if (hasMonitoringData) active++
+                CardMonitoringState.OFFLINE -> if (hasMonitoringData) offline++
+                CardMonitoringState.UNKNOWN -> unknown++
+                CardMonitoringState.STALE -> stale++
+                CardMonitoringState.UNMONITORED -> unmonitored++
             }
             if (isSubscriberSuspended(sub)) {
                 suspended++
@@ -197,6 +214,11 @@ class PppoeDashboardViewModel(
             totalDue += sub.dueAmountBdt.coerceAtLeast(0L)
             monthlyRecurring += sub.monthlyFeeBdt.coerceAtLeast(0L)
         }
+        val totalMonitored = active + offline + unknown
+        val isMonitoringStale = hasMonitoringData && (
+            lastMonitoringSyncAtMs <= 0L ||
+                (nowMillis - lastMonitoringSyncAtMs) > MONITORING_STALE_THRESHOLD_MS
+            )
         PppoeDashboardUiState(
             searchQuery = query,
             selectedFilter = accountFilter,
@@ -205,10 +227,16 @@ class PppoeDashboardViewModel(
             totalCount = subscribers.size,
             activeCount = active,
             offlineCount = offline,
+            unknownCount = unknown,
+            totalMonitoredCount = totalMonitored,
+            unmonitoredCount = unmonitored,
+            staleCount = stale,
             dueCount = due,
             suspendedCount = suspended,
             expiredCount = expired,
             hasMonitoringData = hasMonitoringData,
+            lastMonitoringSyncAtMs = lastMonitoringSyncAtMs,
+            isMonitoringStale = isMonitoringStale,
             totalDueBdt = totalDue,
             monthlyRecurringTotalBdt = monthlyRecurring,
             defaultPortalPassword = defaultPassword
@@ -538,7 +566,16 @@ class PppoeDashboardViewModel(
         UNKNOWN
     }
 
+    enum class CardMonitoringState {
+        ONLINE,
+        OFFLINE,
+        UNKNOWN,
+        STALE,
+        UNMONITORED
+    }
+
     companion object {
+        const val MONITORING_STALE_THRESHOLD_MS = 12L * 3600L * 1000L
         private val EXPLICIT_EXPIRED_REGEX = Regex("\\bexpired\\b", RegexOption.IGNORE_CASE)
         private val NEGATIVE_DAYS_REGEX = Regex("(?:^|\\s)(-\\d+)\\s*(?:days?|d)?\\b", RegexOption.IGNORE_CASE)
         private val REMAINING_DAYS_REGEX = Regex("^(\\d+)\\s*(?:days?|d)?$", RegexOption.IGNORE_CASE)
@@ -633,23 +670,32 @@ class PppoeDashboardViewModel(
                 else -> MonitoringClassification.UNKNOWN
             }
 
+        fun resolveCardMonitoringState(
+            subscriber: SyncedSubscriber,
+            nowMillis: Long = System.currentTimeMillis()
+        ): CardMonitoringState {
+            if (!subscriber.hasMonitoringSnapshot) return CardMonitoringState.UNMONITORED
+            if (subscriber.monitoringUpdatedAtMs <= 0L ||
+                (nowMillis - subscriber.monitoringUpdatedAtMs) > MONITORING_STALE_THRESHOLD_MS
+            ) {
+                return CardMonitoringState.STALE
+            }
+            return when (classifyMonitoringStatus(subscriber.monitoringStatus)) {
+                MonitoringClassification.ONLINE -> CardMonitoringState.ONLINE
+                MonitoringClassification.OFFLINE -> CardMonitoringState.OFFLINE
+                MonitoringClassification.UNKNOWN -> CardMonitoringState.UNKNOWN
+            }
+        }
+
         fun isSubscriberActiveForDashboard(
             subscriber: SyncedSubscriber,
             hasMonitoringData: Boolean,
             nowMillis: Long = System.currentTimeMillis()
         ): Boolean {
             if (!hasMonitoringData) return false
-            if (!subscriber.hasMonitoringSnapshot) return false
-            // Require valid monitoring timestamp (not stale)
-            if (subscriber.monitoringUpdatedAtMs <= 0L || (nowMillis - subscriber.monitoringUpdatedAtMs) > 12 * 3600 * 1000L) {
-                return false
-            }
-            // Online filter must accept only exact normalized Online / Connected monitoring statuses.
-            if (classifyMonitoringStatus(subscriber.monitoringStatus) != MonitoringClassification.ONLINE) {
-                return false
-            }
-
-            return subscriber.activeOnline
+            // Online filter must accept only exact normalized Online / Connected monitoring statuses
+            // with a valid, non-stale monitoring snapshot (no boolean activeOnline fallback).
+            return resolveCardMonitoringState(subscriber, nowMillis) == CardMonitoringState.ONLINE
         }
 
         fun isSubscriberOfflineForDashboard(
@@ -658,15 +704,9 @@ class PppoeDashboardViewModel(
             nowMillis: Long = System.currentTimeMillis()
         ): Boolean {
             if (!hasMonitoringData) return false
-            if (!subscriber.hasMonitoringSnapshot) return false
-            // Require valid monitoring timestamp (not stale)
-            if (subscriber.monitoringUpdatedAtMs <= 0L || (nowMillis - subscriber.monitoringUpdatedAtMs) > 12 * 3600 * 1000L) {
-                return false
-            }
-            if (subscriber.activeOnline) return false
-
-            // Offline filter must accept only exact normalized Offline / Disconnected monitoring statuses.
-            return classifyMonitoringStatus(subscriber.monitoringStatus) == MonitoringClassification.OFFLINE
+            // Offline filter must accept only exact normalized Offline / Disconnected monitoring statuses
+            // with a valid, non-stale monitoring snapshot (no boolean activeOnline fallback).
+            return resolveCardMonitoringState(subscriber, nowMillis) == CardMonitoringState.OFFLINE
         }
 
         fun filterSubscribers(
@@ -688,7 +728,7 @@ class PppoeDashboardViewModel(
             query: String,
             filter: PppoeAccountFilter = PppoeAccountFilter.ALL,
             nowMillis: Long = System.currentTimeMillis(),
-            hasMonitoringData: Boolean = subscribers.any { it.hasMonitoringSnapshot || it.activeOnline }
+            hasMonitoringData: Boolean = subscribers.any { it.hasMonitoringSnapshot }
         ): List<SyncedSubscriber> {
             val trimmed = query.trim()
             val normalizedQueryKey = MainPanelDomBridge.normalizeSubscriberKey(trimmed)

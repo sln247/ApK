@@ -213,7 +213,11 @@ class PppoeClientListSyncService(
                 emptyList()
             }
             val needsTelemetryEnrichment = monEntries.isEmpty() ||
-                monEntries.any { it.isConnected && (it.pingDetails.isBlank() || (it.rxRate.isBlank() && it.txRate.isBlank())) }
+                monEntries.any {
+                    com.example.admin.PppoeDashboardViewModel.classifyMonitoringStatus(it.monitoringStatus) ==
+                        com.example.admin.PppoeDashboardViewModel.MonitoringClassification.ONLINE &&
+                        (it.pingDetails.isBlank() || (it.rxRate.isBlank() && it.txRate.isBlank()))
+                }
             if (needsTelemetryEnrichment && monitoringWebViewFallback != null) {
                 val webEntries = runCatching {
                     monitoringWebViewFallback()
@@ -231,6 +235,10 @@ class PppoeClientListSyncService(
                         val merged = monEntries.map { httpEntry ->
                             val k = MainPanelDomBridge.normalizeSubscriberKey(httpEntry.subscriberId)
                             val w = webByKey[k] ?: return@map httpEntry
+                            val mergedStatus = w.monitoringStatus.ifBlank { httpEntry.monitoringStatus }
+                            val mergedConnected =
+                                com.example.admin.PppoeDashboardViewModel.classifyMonitoringStatus(mergedStatus) ==
+                                    com.example.admin.PppoeDashboardViewModel.MonitoringClassification.ONLINE
                             httpEntry.copy(
                                 customerName = httpEntry.customerName.ifBlank { w.customerName },
                                 packageName = httpEntry.packageName.ifBlank { w.packageName },
@@ -242,8 +250,8 @@ class PppoeClientListSyncService(
                                 rxTotal = w.rxTotal.ifBlank { httpEntry.rxTotal },
                                 txTotal = w.txTotal.ifBlank { httpEntry.txTotal },
                                 nasInterface = w.nasInterface.ifBlank { httpEntry.nasInterface },
-                                isConnected = w.isConnected,
-                                monitoringStatus = w.monitoringStatus.ifBlank { httpEntry.monitoringStatus },
+                                isConnected = mergedConnected,
+                                monitoringStatus = mergedStatus,
                                 pingDetails = w.pingDetails.ifBlank { httpEntry.pingDetails }
                             )
                         }.toMutableList()
@@ -553,7 +561,11 @@ class PppoeClientListSyncService(
         }
         var usedWebView = false
         val needsTelemetryEnrichment = entries.isEmpty() ||
-            entries.any { it.isConnected && (it.pingDetails.isBlank() || (it.rxRate.isBlank() && it.txRate.isBlank())) }
+            entries.any {
+                com.example.admin.PppoeDashboardViewModel.classifyMonitoringStatus(it.monitoringStatus) ==
+                    com.example.admin.PppoeDashboardViewModel.MonitoringClassification.ONLINE &&
+                    (it.pingDetails.isBlank() || (it.rxRate.isBlank() && it.txRate.isBlank()))
+            }
         if (needsTelemetryEnrichment && webViewMonitoringFetcher != null) {
             val webEntries = runCatching {
                 webViewMonitoringFetcher()
@@ -572,6 +584,10 @@ class PppoeClientListSyncService(
                     val merged = entries.map { httpEntry ->
                         val k = MainPanelDomBridge.normalizeSubscriberKey(httpEntry.subscriberId)
                         val w = webByKey[k] ?: return@map httpEntry
+                        val mergedStatus = w.monitoringStatus.ifBlank { httpEntry.monitoringStatus }
+                        val mergedConnected =
+                            com.example.admin.PppoeDashboardViewModel.classifyMonitoringStatus(mergedStatus) ==
+                                com.example.admin.PppoeDashboardViewModel.MonitoringClassification.ONLINE
                         httpEntry.copy(
                             customerName = httpEntry.customerName.ifBlank { w.customerName },
                             packageName = httpEntry.packageName.ifBlank { w.packageName },
@@ -583,8 +599,8 @@ class PppoeClientListSyncService(
                             rxTotal = w.rxTotal.ifBlank { httpEntry.rxTotal },
                             txTotal = w.txTotal.ifBlank { httpEntry.txTotal },
                             nasInterface = w.nasInterface.ifBlank { httpEntry.nasInterface },
-                            isConnected = w.isConnected,
-                            monitoringStatus = w.monitoringStatus.ifBlank { httpEntry.monitoringStatus },
+                            isConnected = mergedConnected,
+                            monitoringStatus = mergedStatus,
                             pingDetails = w.pingDetails.ifBlank { httpEntry.pingDetails }
                         )
                     }.toMutableList()

@@ -15,6 +15,7 @@ import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FirebaseFirestoreException
+import com.google.firebase.firestore.SetOptions
 import com.google.firebase.firestore.Source
 import com.google.firebase.firestore.snapshots
 import kotlinx.coroutines.CancellationException
@@ -166,7 +167,10 @@ class AdminSyncRepository(
             cloud.forEach { c ->
                 if (allowed != null && c.subscriberKey !in allowed) return@forEach
                 val existing = mergedByKey[c.subscriberKey]
-                mergedByKey[c.subscriberKey] = if (existing != null && !c.hasMonitoringSnapshot && existing.hasMonitoringSnapshot) {
+                val cloudHasNoMonitoringRecord = !c.hasMonitoringSnapshot &&
+                    c.monitoringStatus.isBlank() &&
+                    c.monitoringUpdatedAtMs <= 0L
+                mergedByKey[c.subscriberKey] = if (existing != null && cloudHasNoMonitoringRecord && existing.hasMonitoringSnapshot) {
                     c.copy(
                         activeOnline = existing.activeOnline,
                         hasMonitoringSnapshot = true,
@@ -808,49 +812,41 @@ class AdminSyncRepository(
                     val row = validRowByKey[subKey]
                     if (doc == null && row == null) return@forEach
 
-                    val effectiveConnStatus = row?.connectionStatus?.name
-                        ?: doc?.getString("connectionStatus").orEmpty()
-                    val effectiveRawStatus = row?.rawPanelStatus?.ifBlank {
-                        doc?.getString("rawPanelStatus").orEmpty()
-                    } ?: doc?.getString("rawPanelStatus").orEmpty()
-                    val isSuspended = com.example.admin.PppoeDashboardViewModel.isSubscriberSuspendedRaw(
-                        connectionStatus = effectiveConnStatus,
-                        rawPanelStatus = effectiveRawStatus
-                    )
+                    // Strictly never fabricate Offline or fresh timestamps when a subscriber is absent from monitoring.
+                    val entry = monitoringByKey[subKey] ?: return@forEach
 
-                    val entry = monitoringByKey[subKey]
-                    val isOnlineNow = (entry?.isConnected == true) && !isSuspended
-                    val nextLiveIp = if (isOnlineNow) {
-                        entry?.liveIp?.trim()?.ifBlank { doc?.getString("liveIp").orEmpty() }?.take(64).orEmpty()
-                    } else ""
-                    val nextUptime = if (isOnlineNow) {
-                        entry?.uptime?.trim()?.ifBlank { doc?.getString("uptime").orEmpty() }?.take(40).orEmpty()
-                    } else ""
-                    val nextCallerMac = entry?.callerIdMac?.trim()?.ifBlank { doc?.getString("callerIdMac").orEmpty() }?.take(40).orEmpty()
-                    val nextRxRate = if (isOnlineNow) entry?.rxRate?.trim()?.take(32).orEmpty() else ""
-                    val nextTxRate = if (isOnlineNow) entry?.txRate?.trim()?.take(32).orEmpty() else ""
-                    val nextRxTotal = entry?.rxTotal?.trim()?.ifBlank { doc?.getString("rxTotal").orEmpty() }?.take(32).orEmpty()
-                    val nextTxTotal = entry?.txTotal?.trim()?.ifBlank { doc?.getString("txTotal").orEmpty() }?.take(32).orEmpty()
-                    val nextNas = entry?.nasInterface?.trim()?.ifBlank { doc?.getString("nasInterface").orEmpty() }?.take(60).orEmpty()
-                    val nextPingDetails = if (isOnlineNow) entry?.pingDetails?.trim()?.take(120).orEmpty() else ""
+                    val nextMonitoringStatus = entry.monitoringStatus.trim().take(32)
+                    val classification = com.example.admin.PppoeDashboardViewModel.classifyMonitoringStatus(nextMonitoringStatus)
+                    val isOnlineNow = classification == com.example.admin.PppoeDashboardViewModel.MonitoringClassification.ONLINE
+
+                    val nextLiveIp = if (isOnlineNow) entry.liveIp.trim().take(64) else ""
+                    val nextUptime = if (isOnlineNow) entry.uptime.trim().take(40) else ""
+                    val nextCallerMac = entry.callerIdMac.trim().take(40)
+                    val nextRxRate = if (isOnlineNow) entry.rxRate.trim().take(32) else ""
+                    val nextTxRate = if (isOnlineNow) entry.txRate.trim().take(32) else ""
+                    val nextRxTotal = entry.rxTotal.trim().take(32)
+                    val nextTxTotal = entry.txTotal.trim().take(32)
+                    val nextNas = entry.nasInterface.trim().take(60)
+                    val nextPingDetails = if (isOnlineNow) entry.pingDetails.trim().take(120) else ""
 
                     val existingPeakRx = doc?.getString("peakRxRate").orEmpty().take(32)
                     val existingPeakTx = doc?.getString("peakTxRate").orEmpty().take(32)
                     val existingSamplesCsv = doc?.getString("trafficSamplesCsv").orEmpty().take(512)
                     val existingMonTs = (doc?.getLong("monitoringUpdatedAtMs") ?: 0L).coerceAtLeast(0L)
-
-                    val hasGenuineTelemetry = if (entry != null) {
-                        !isOnlineNow ||
-                            nextRxRate.isNotBlank() ||
-                            nextTxRate.isNotBlank() ||
-                            nextPingDetails.isNotBlank() ||
-                            nextLiveIp.isNotBlank() ||
-                            nextUptime.isNotBlank() ||
-                            nextRxTotal.isNotBlank() ||
-                            nextTxTotal.isNotBlank()
-                    } else {
-                        true // Confirmed absent from online monitoring list -> disconnected at captureNowMs
+                    if (existingMonTs > captureNowMs) {
+                        // Preserve newer snapshot written by authoritative Cloud Backend or another session.
+                        return@forEach
                     }
+
+                    val hasGenuineTelemetry = nextMonitoringStatus.isNotBlank() ||
+                        nextRxRate.isNotBlank() ||
+                        nextTxRate.isNotBlank() ||
+                        nextPingDetails.isNotBlank() ||
+                        nextLiveIp.isNotBlank() ||
+                        nextUptime.isNotBlank() ||
+                        nextRxTotal.isNotBlank() ||
+                        nextTxTotal.isNotBlank() ||
+                        nextCallerMac.isNotBlank()
                     val nextMonTs = if (hasGenuineTelemetry) captureNowMs else existingMonTs
                     val nextPeakRx = if (isOnlineNow && nextRxRate.isNotBlank()) {
                         IspRateUtils.pickHigherRate(nextRxRate, existingPeakRx)
@@ -873,21 +869,22 @@ class AdminSyncRepository(
                         existingSamplesCsv
                     }
 
-                    val backfillIp = if (entry != null) {
+                    val backfillIp = run {
                         val existingIp = row?.ipAddress?.ifBlank { doc?.getString("ipAddress").orEmpty() }
                             ?: doc?.getString("ipAddress").orEmpty()
                         if (existingIp.isBlank() && entry.liveIp.isNotBlank()) entry.liveIp.trim().take(64) else null
-                    } else null
-                    val backfillMac = if (entry != null) {
+                    }
+                    val backfillMac = run {
                         val existingMac = row?.macAddress?.ifBlank { doc?.getString("macAddress").orEmpty() }
                             ?: doc?.getString("macAddress").orEmpty()
                         if (existingMac.isBlank() && entry.callerIdMac.isNotBlank()) entry.callerIdMac.trim().take(32) else null
-                    } else null
+                    }
 
                     val heartbeatDue = hasGenuineTelemetry && (captureNowMs - existingMonTs >= 20_000L)
                     val monChanged = doc == null ||
                         (doc.getBoolean("hasMonitoringSnapshot") ?: false) != true ||
                         (doc.getBoolean("activeOnline") ?: false) != isOnlineNow ||
+                        doc.getString("monitoringStatus").orEmpty() != nextMonitoringStatus ||
                         doc.getString("liveIp").orEmpty() != nextLiveIp ||
                         doc.getString("uptime").orEmpty() != nextUptime ||
                         doc.getString("callerIdMac").orEmpty() != nextCallerMac ||
@@ -908,6 +905,7 @@ class AdminSyncRepository(
                         val monUpdates = mutableMapOf<String, Any>(
                             "hasMonitoringSnapshot" to true,
                             "activeOnline" to isOnlineNow,
+                            "monitoringStatus" to nextMonitoringStatus,
                             "liveIp" to nextLiveIp,
                             "uptime" to nextUptime,
                             "callerIdMac" to nextCallerMac,
@@ -927,7 +925,13 @@ class AdminSyncRepository(
                         if (backfillIp != null) monUpdates["ipAddress"] = backfillIp
                         if (backfillMac != null) monUpdates["macAddress"] = backfillMac
                         val targetRef = doc?.reference ?: firestore.collection("subscribers").document(subKey)
-                        ops += { batch -> batch.update(targetRef, monUpdates) }
+                        ops += { batch ->
+                            if (doc != null) {
+                                batch.update(targetRef, monUpdates)
+                            } else {
+                                batch.set(targetRef, monUpdates, SetOptions.merge())
+                            }
+                        }
                         uploadedCount++
                     }
                 }

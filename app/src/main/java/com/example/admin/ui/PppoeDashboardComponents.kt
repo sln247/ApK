@@ -338,10 +338,22 @@ internal fun PppoeUserAccountCard(
 
             val showMonitoringSection = selectedFilter == PppoeAccountFilter.ACTIVE ||
                 selectedFilter == PppoeAccountFilter.OFFLINE ||
-                subscriber.hasMonitoringSnapshot ||
-                subscriber.activeOnline
+                subscriber.hasMonitoringSnapshot
             if (showMonitoringSection) {
-                val monAccent = if (subscriber.activeOnline) StatusSuccess else StatusWarning
+                val cardMonState = remember(
+                    subscriber.hasMonitoringSnapshot,
+                    subscriber.monitoringStatus,
+                    subscriber.monitoringUpdatedAtMs
+                ) {
+                    PppoeDashboardViewModel.resolveCardMonitoringState(subscriber)
+                }
+                val monAccent = when (cardMonState) {
+                    PppoeDashboardViewModel.CardMonitoringState.ONLINE -> StatusSuccess
+                    PppoeDashboardViewModel.CardMonitoringState.OFFLINE -> StatusError
+                    PppoeDashboardViewModel.CardMonitoringState.STALE -> StatusWarning
+                    PppoeDashboardViewModel.CardMonitoringState.UNKNOWN,
+                    PppoeDashboardViewModel.CardMonitoringState.UNMONITORED -> MaterialTheme.colorScheme.onSurfaceVariant
+                }
                 Surface(
                     color = monAccent.copy(alpha = 0.08f),
                     shape = RoundedCornerShape(14.dp),
@@ -374,10 +386,12 @@ internal fun PppoeUserAccountCard(
                                     fontWeight = FontWeight.Bold
                                 )
                             }
-                            val (badgeText, badgeColor) = when {
-                                subscriber.activeOnline -> "ONLINE" to StatusSuccess
-                                subscriber.hasMonitoringSnapshot -> "OFFLINE" to StatusWarning
-                                else -> "UNMONITORED" to MaterialTheme.colorScheme.onSurfaceVariant
+                            val (badgeText, badgeColor) = when (cardMonState) {
+                                PppoeDashboardViewModel.CardMonitoringState.ONLINE -> "ONLINE" to StatusSuccess
+                                PppoeDashboardViewModel.CardMonitoringState.OFFLINE -> "OFFLINE" to StatusError
+                                PppoeDashboardViewModel.CardMonitoringState.UNKNOWN -> "UNKNOWN" to MaterialTheme.colorScheme.onSurfaceVariant
+                                PppoeDashboardViewModel.CardMonitoringState.STALE -> "STALE" to StatusWarning
+                                PppoeDashboardViewModel.CardMonitoringState.UNMONITORED -> "UNMONITORED" to MaterialTheme.colorScheme.onSurfaceVariant
                             }
                             Surface(
                                 color = badgeColor.copy(alpha = 0.18f),
@@ -478,10 +492,17 @@ internal fun PppoeUserAccountCard(
                                 subscriber.txRate.isBlank()
                             ) {
                                 Text(
-                                    text = when {
-                                        subscriber.activeOnline -> "Connected session synced from Active Client Monitoring"
-                                        subscriber.hasMonitoringSnapshot -> "Offline / Disconnected in Active Client Monitoring"
-                                        else -> "Awaiting observation in Active Client Monitoring"
+                                    text = when (cardMonState) {
+                                        PppoeDashboardViewModel.CardMonitoringState.ONLINE ->
+                                            "Online / Connected in Active Client Monitoring"
+                                        PppoeDashboardViewModel.CardMonitoringState.OFFLINE ->
+                                            "Offline / Disconnected in Active Client Monitoring"
+                                        PppoeDashboardViewModel.CardMonitoringState.UNKNOWN ->
+                                            "Monitoring status unrecognized (${subscriber.monitoringStatus.ifBlank { "empty" }})"
+                                        PppoeDashboardViewModel.CardMonitoringState.STALE ->
+                                            "Monitoring snapshot is stale (>12h) or missing timestamp"
+                                        PppoeDashboardViewModel.CardMonitoringState.UNMONITORED ->
+                                            "Not present in Active Client Monitoring snapshot"
                                     },
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant

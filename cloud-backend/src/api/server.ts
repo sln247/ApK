@@ -128,8 +128,32 @@ export function createCloudConnectApp(deps: {
     const accountRef = deps.db.collection("cloud_accounts").doc(user.uid);
     const snap = await accountRef.get();
     const panelsSnap = await accountRef.collection("panels").get();
+    const MONITORING_STALE_MS = 12 * 60 * 60 * 1000;
+    const nowMs = Date.now();
     const panels = panelsSnap.docs.map((doc) => {
       const data = doc.data() || {};
+      const panelLastSyncAtMs = Number(data.lastSyncAtMs || 0);
+      const onlineCount = Number(data.onlineCount || 0);
+      const offlineCount = Number(data.offlineCount || 0);
+      const unknownCount = Number(data.unknownCount || 0);
+      const totalMonitored =
+        data.totalMonitored !== undefined
+          ? Number(data.totalMonitored || 0)
+          : onlineCount + offlineCount + unknownCount;
+      const subscriberCount = Number(data.subscriberCount || 0);
+      const unmonitoredCount =
+        data.unmonitoredCount !== undefined
+          ? Number(data.unmonitoredCount || 0)
+          : Math.max(0, subscriberCount - totalMonitored);
+      const monitoringComplete = data.monitoringComplete !== false;
+      const panelIsStale =
+        panelLastSyncAtMs <= 0 ||
+        nowMs - panelLastSyncAtMs > MONITORING_STALE_MS ||
+        !monitoringComplete ||
+        data.isStale === true ||
+        String(data.status || "") === "AUTH_REQUIRED";
+      const monitoringFreshness =
+        panelLastSyncAtMs <= 0 ? "UNAVAILABLE" : panelIsStale ? "STALE" : "FRESH";
       return {
         panelId: String(data.panelId || doc.id),
         userId: String(data.userId || user.uid),
@@ -139,11 +163,17 @@ export function createCloudConnectApp(deps: {
         status: String(data.status || "DISCONNECTED"),
         credentialStatus: String(data.credentialStatus || "UNSET"),
         lastSuccessfulConnectionMs: Number(data.lastSuccessfulConnectionMs || 0),
-        lastSyncAtMs: Number(data.lastSyncAtMs || 0),
+        lastSyncAtMs: panelLastSyncAtMs,
         lastSyncError: String(data.lastSyncError || ""),
-        subscriberCount: Number(data.subscriberCount || 0),
-        onlineCount: Number(data.onlineCount || 0),
-        offlineCount: Number(data.offlineCount || 0),
+        subscriberCount,
+        onlineCount,
+        offlineCount,
+        unknownCount,
+        totalMonitored,
+        unmonitoredCount,
+        monitoringComplete,
+        isStale: panelIsStale,
+        monitoringFreshness,
         archivedAtMs: Number(data.archivedAtMs || 0),
       };
     });
@@ -196,6 +226,15 @@ export function createCloudConnectApp(deps: {
       return "IDLE";
     })();
 
+    const isStale =
+      lastSyncAtMs <= 0 ||
+      nowMs - lastSyncAtMs > MONITORING_STALE_MS ||
+      lastSyncStatus === "FAILED" ||
+      lastSyncStatus === "AUTH_REQUIRED" ||
+      (activePanel ? activePanel.isStale : true);
+    const monitoringFreshness =
+      lastSyncAtMs <= 0 ? "UNAVAILABLE" : isStale ? "STALE" : "FRESH";
+
     res.json({
       ok: true,
       userId: user.uid,
@@ -214,12 +253,18 @@ export function createCloudConnectApp(deps: {
       syncErrorMessage,
       lastSyncAtMs,
       lastBackupAtMs: snap.exists ? Number(snap.get("lastBackupAtMs") || 0) : 0,
+      unknownCount: activePanel?.unknownCount ?? 0,
+      totalMonitored: activePanel?.totalMonitored ?? 0,
+      unmonitoredCount: activePanel?.unmonitoredCount ?? 0,
+      monitoringComplete: activePanel?.monitoringComplete ?? false,
+      isStale,
+      monitoringFreshness,
       activePanel,
       panels,
       vaultConfigured: isMasterKeyConfigured(),
       region: "asia-southeast1",
       databaseId: configuredDatabaseId,
-      timestampMs: Date.now(),
+      timestampMs: nowMs,
     });
   });
 

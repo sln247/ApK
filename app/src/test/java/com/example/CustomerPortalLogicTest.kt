@@ -2085,7 +2085,7 @@ class CustomerPortalLogicTest {
             </table></body></html>
         """.trimIndent()
 
-        // First 20 are Connected; 21..40 Disconnected; 41..50 "Not Connected"; 51..52 blank status; 53 Suspended ("Connected" must still stay non-active!)
+        // First 20 are Connected; 21..40 Disconnected; 41..50 "Not Connected"; 51..52 blank status; 53 Suspended in Client List but explicitly "Connected" in Monitoring (remains independently ONLINE + SUSPENDED)
         val monitoringRowsHtml = (1..53).joinToString("\n") { idx ->
             val connStatusCell = when {
                 idx <= 20 -> "<span class='badge badge-success'>Connected</span>"
@@ -2138,10 +2138,10 @@ class CustomerPortalLogicTest {
         val viewModel = PppoeDashboardViewModel(localStore = store, adminSyncRepository = null)
         val state = viewModel.uiState.first { it.totalCount == 53 && it.hasMonitoringData }
         assertEquals(53, state.totalCount)
-        assertEquals(20, state.activeCount)
+        assertEquals(21, state.activeCount) // 1..20 + 53 (Suspended in Client List, explicitly Connected in Monitoring)
         assertEquals(20, state.offlineCount)
         assertEquals(1, state.suspendedCount)
-        assertFalse(store.getLocalSubscribersSnapshot().first { it.subscriberKey == "jt_53" }.activeOnline)
+        assertTrue(store.getLocalSubscribersSnapshot().first { it.subscriberKey == "jt_53" }.activeOnline)
     }
 
     @Test
@@ -2507,5 +2507,117 @@ class CustomerPortalLogicTest {
                 hasMonitoringData = true
             ).isEmpty()
         )
+    }
+
+    @Test
+    fun authorizedMonitoringAccuracyRepair_enforcesCardStateSingleSourceOfTruthAndStrictClassification() = runTest {
+        val now = 1_700_000_500_000L
+        val fresh = now - 60_000L
+        val stale = now - (13L * 3600L * 1000L)
+
+        // Explicit Online even when boolean activeOnline=false must classify ONLINE (no boolean override)
+        val onlineNoBool = SyncedSubscriber(
+            subscriberKey = "u_on_nobool",
+            subscriberId = "u_on_nobool",
+            hasMonitoringSnapshot = true,
+            activeOnline = false,
+            monitoringStatus = "  Online  ",
+            monitoringUpdatedAtMs = fresh
+        )
+        assertEquals(PppoeDashboardViewModel.CardMonitoringState.ONLINE, PppoeDashboardViewModel.resolveCardMonitoringState(onlineNoBool, now))
+        assertTrue(PppoeDashboardViewModel.isSubscriberActiveForDashboard(onlineNoBool, true, now))
+        assertFalse(PppoeDashboardViewModel.isSubscriberOfflineForDashboard(onlineNoBool, true, now))
+
+        // Explicit Offline/Disconnected with boolean activeOnline=true must classify OFFLINE (no boolean override)
+        val offlineWithTrueBool = SyncedSubscriber(
+            subscriberKey = "u_off_bool",
+            subscriberId = "u_off_bool",
+            hasMonitoringSnapshot = true,
+            activeOnline = true,
+            monitoringStatus = "Disconnected",
+            monitoringUpdatedAtMs = fresh
+        )
+        assertEquals(PppoeDashboardViewModel.CardMonitoringState.OFFLINE, PppoeDashboardViewModel.resolveCardMonitoringState(offlineWithTrueBool, now))
+        assertTrue(PppoeDashboardViewModel.isSubscriberOfflineForDashboard(offlineWithTrueBool, true, now))
+        assertFalse(PppoeDashboardViewModel.isSubscriberActiveForDashboard(offlineWithTrueBool, true, now))
+
+        // Unknown / excluded statuses -> UNKNOWN
+        val unknownSub = SyncedSubscriber(
+            subscriberKey = "u_unk",
+            subscriberId = "u_unk",
+            hasMonitoringSnapshot = true,
+            activeOnline = true,
+            monitoringStatus = "Active",
+            monitoringUpdatedAtMs = fresh
+        )
+        assertEquals(PppoeDashboardViewModel.CardMonitoringState.UNKNOWN, PppoeDashboardViewModel.resolveCardMonitoringState(unknownSub, now))
+        assertFalse(PppoeDashboardViewModel.isSubscriberActiveForDashboard(unknownSub, true, now))
+        assertFalse(PppoeDashboardViewModel.isSubscriberOfflineForDashboard(unknownSub, true, now))
+
+        // Stale timestamp (>12h) or missing timestamp -> STALE
+        val staleSub = onlineNoBool.copy(subscriberKey = "u_stale", subscriberId = "u_stale", monitoringUpdatedAtMs = stale)
+        val missingTsSub = onlineNoBool.copy(subscriberKey = "u_nots", subscriberId = "u_nots", monitoringUpdatedAtMs = 0L)
+        assertEquals(PppoeDashboardViewModel.CardMonitoringState.STALE, PppoeDashboardViewModel.resolveCardMonitoringState(staleSub, now))
+        assertEquals(PppoeDashboardViewModel.CardMonitoringState.STALE, PppoeDashboardViewModel.resolveCardMonitoringState(missingTsSub, now))
+
+        // Absent from monitoring snapshot -> UNMONITORED
+        val unmonSub = SyncedSubscriber(
+            subscriberKey = "u_unmon",
+            subscriberId = "u_unmon",
+            hasMonitoringSnapshot = false,
+            activeOnline = true,
+            monitoringStatus = "Online",
+            monitoringUpdatedAtMs = fresh
+        )
+        assertEquals(PppoeDashboardViewModel.CardMonitoringState.UNMONITORED, PppoeDashboardViewModel.resolveCardMonitoringState(unmonSub, now))
+
+        // Suspended + explicitly Online remain independent
+        val suspendedOnline = onlineNoBool.copy(
+            subscriberKey = "u_susp_on",
+            subscriberId = "u_susp_on",
+            connectionStatus = ConnectionStatus.SUSPENDED.name,
+            rawPanelStatus = "Inactive"
+        )
+        assertTrue(PppoeDashboardViewModel.isSubscriberSuspended(suspendedOnline))
+        assertEquals(PppoeDashboardViewModel.CardMonitoringState.ONLINE, PppoeDashboardViewModel.resolveCardMonitoringState(suspendedOnline, now))
+
+        // Expired + explicitly Offline remain independent
+        val expiredOffline = offlineWithTrueBool.copy(
+            subscriberKey = "u_exp_off",
+            subscriberId = "u_exp_off",
+            billingCycle = "Exp: 2020-01-01"
+        )
+        assertTrue(PppoeDashboardViewModel.isSubscriberExpired(expiredOffline, now))
+        assertEquals(PppoeDashboardViewModel.CardMonitoringState.OFFLINE, PppoeDashboardViewModel.resolveCardMonitoringState(expiredOffline, now))
+
+        // Monitoring-only rows do not fabricate connectionStatus ACTIVE or rawPanelStatus
+        val monOnlyFile = File.createTempFile("mon_only_test_", ".json")
+        monOnlyFile.deleteOnExit()
+        val monOnlyStore = CustomerLocalBridgeStore(monOnlyFile)
+        monOnlyStore.applyAutoSyncSnapshot(
+            AutoSyncSnapshot(
+                subscribers = emptyList(),
+                hasActiveMonitoringSnapshot = true,
+                activeMonitoringEntries = listOf(
+                    ActiveMonitoringEntry(
+                        subscriberId = "u_susp_mon",
+                        isConnected = true,
+                        monitoringStatus = "Connected"
+                    )
+                )
+            )
+        )
+        val monOnly = monOnlyStore.getLocalSubscribersSnapshot().first()
+        assertEquals("", monOnly.connectionStatus)
+        assertEquals("", monOnly.rawPanelStatus)
+        assertTrue(monOnly.activeOnline)
+
+        // parseAutoSyncSnapshotJson ignores boolean isConnected when monitoringStatus is blank
+        val snapJson = """{"activeMonitoringEntries":[{"subscriberId":"jt_bool_only","isConnected":true,"monitoringStatus":""}]}"""
+        val parsedSnap = MainPanelDomBridge.parseAutoSyncSnapshotJson(snapJson)
+        assertNotNull(parsedSnap)
+        assertEquals(1, parsedSnap!!.activeMonitoringEntries.size)
+        assertFalse(parsedSnap.activeMonitoringEntries.first().isConnected)
+        assertEquals("", parsedSnap.activeMonitoringEntries.first().monitoringStatus)
     }
 }

@@ -671,10 +671,17 @@ private fun DashboardUserListContent(
                     else -> "Suspended Clients (${uiState.suspendedCount})"
                 }
                 val sectionSubtitle = when (filter) {
-                    PppoeAccountFilter.ACTIVE ->
-                        "Connected from MACResellerMonitoring • Tap to open Monitoring in Panel"
-                    PppoeAccountFilter.OFFLINE -> if (uiState.hasMonitoringData) {
-                        "Explicitly Disconnected in Active Client Monitoring • Tap to open Monitoring in Panel"
+                    PppoeAccountFilter.ACTIVE -> if (uiState.hasMonitoringData && !uiState.isMonitoringStale) {
+                        "Verified Online/Connected in MACResellerMonitoring • Tap to open Monitoring"
+                    } else if (uiState.isMonitoringStale) {
+                        "Monitoring snapshot is stale (>12h) • Tap to refresh in Panel"
+                    } else {
+                        "Monitoring data unavailable • Tap to sync from Active Client Monitoring"
+                    }
+                    PppoeAccountFilter.OFFLINE -> if (uiState.hasMonitoringData && !uiState.isMonitoringStale) {
+                        "Verified Offline/Disconnected in MACResellerMonitoring • Unknown/Stale excluded"
+                    } else if (uiState.isMonitoringStale) {
+                        "Monitoring snapshot is stale (>12h) • Tap to refresh in Panel"
                     } else {
                         "Monitoring data unavailable • Tap to sync from Active Client Monitoring"
                     }
@@ -1436,6 +1443,38 @@ private fun DashboardMetricsStrip(
             modifier = Modifier.fillMaxWidth()
         ) {
             DashboardKpiTile(
+                label = stringResource(R.string.dashboard_kpi_unknown),
+                value = if (uiState.hasMonitoringData) uiState.unknownCount.toString() else "—",
+                accentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                selected = false,
+                onClick = null,
+                testTag = "dashboard_kpi_unknown_tile",
+                modifier = Modifier.weight(1f)
+            )
+            DashboardKpiTile(
+                label = stringResource(R.string.dashboard_kpi_total_monitored),
+                value = if (uiState.hasMonitoringData) uiState.totalMonitoredCount.toString() else "—",
+                accentColor = RoyalBlue,
+                selected = false,
+                onClick = null,
+                testTag = "dashboard_kpi_total_monitored_tile",
+                modifier = Modifier.weight(1f)
+            )
+            DashboardKpiTile(
+                label = stringResource(R.string.dashboard_kpi_unmonitored),
+                value = (uiState.unmonitoredCount + uiState.staleCount).toString(),
+                accentColor = if (uiState.staleCount > 0) StatusWarning else MaterialTheme.colorScheme.onSurfaceVariant,
+                selected = false,
+                onClick = null,
+                testTag = "dashboard_kpi_unmonitored_tile",
+                modifier = Modifier.weight(1f)
+            )
+        }
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            DashboardKpiTile(
                 label = stringResource(R.string.dashboard_kpi_monthly_billing),
                 value = "৳${uiState.monthlyRecurringTotalBdt}",
                 accentColor = RoyalBlue,
@@ -1445,7 +1484,59 @@ private fun DashboardMetricsStrip(
                 modifier = Modifier.weight(1f)
             )
         }
+        val freshnessLabel = when {
+            !uiState.hasMonitoringData || uiState.lastMonitoringSyncAtMs <= 0L ->
+                stringResource(R.string.dashboard_monitoring_unavailable)
+            uiState.isMonitoringStale ->
+                stringResource(
+                    R.string.dashboard_monitoring_stale_fmt,
+                    formatMonitoringTimestamp(uiState.lastMonitoringSyncAtMs),
+                    uiState.staleCount
+                )
+            else ->
+                stringResource(
+                    R.string.dashboard_monitoring_fresh_fmt,
+                    formatMonitoringTimestamp(uiState.lastMonitoringSyncAtMs)
+                )
+        }
+        val freshnessColor = when {
+            !uiState.hasMonitoringData || uiState.lastMonitoringSyncAtMs <= 0L ->
+                MaterialTheme.colorScheme.onSurfaceVariant
+            uiState.isMonitoringStale -> StatusWarning
+            else -> StatusSuccess
+        }
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(freshnessColor.copy(alpha = 0.08f), RoundedCornerShape(10.dp))
+                .border(1.dp, freshnessColor.copy(alpha = 0.25f), RoundedCornerShape(10.dp))
+                .padding(horizontal = 10.dp, vertical = 6.dp)
+                .testTag("dashboard_monitoring_freshness_bar")
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Schedule,
+                contentDescription = null,
+                tint = freshnessColor,
+                modifier = Modifier.size(14.dp)
+            )
+            Text(
+                text = freshnessLabel,
+                style = MaterialTheme.typography.labelSmall,
+                color = freshnessColor,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
     }
+}
+
+private fun formatMonitoringTimestamp(timeMs: Long): String {
+    if (timeMs <= 0L) return "—"
+    return runCatching {
+        java.text.SimpleDateFormat("dd MMM HH:mm", java.util.Locale.US).format(java.util.Date(timeMs))
+    }.getOrDefault("—")
 }
 
 @Composable

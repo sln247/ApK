@@ -1091,6 +1091,7 @@ class CustomerPortalRepository(
             macAddress = safeStr("macAddress"),
             activeOnline = safeBool("activeOnline"),
             hasMonitoringSnapshot = safeBool("hasMonitoringSnapshot"),
+            monitoringStatus = safeStr("monitoringStatus"),
             liveIp = safeStr("liveIp"),
             uptime = safeStr("uptime"),
             callerIdMac = safeStr("callerIdMac"),

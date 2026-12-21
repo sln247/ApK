@@ -73,6 +73,9 @@ export interface PanelVerificationResult {
   clientCount: number;
   onlineCount: number;
   offlineCount: number;
+  unknownCount: number;
+  totalMonitored: number;
+  monitoringComplete: boolean;
   message: string;
   diagnostics?: PanelVerificationDiagnostics;
 }
@@ -82,6 +85,9 @@ export interface PanelSyncSnapshot {
   fetchedAtMs: number;
   subscribers: PanelSubscriberRow[];
   monitoringByKey: Record<string, PanelMonitoringRow>;
+  monitoringComplete: boolean;
+  monitoringError?: string;
+  monitoringPagesFetched: number;
 }
 
 export type MonitoringClassification = "ONLINE" | "OFFLINE" | "UNKNOWN";
@@ -615,7 +621,15 @@ export function extractMonitoringFromHtml(
   const header = tableRows[0].map((h) => h.toLowerCase());
   const hasHeader =
     header.some((h) => h.includes("user") || h.includes("pppoe") || h.includes("client") || h.includes("id")) &&
-    header.some((h) => h.includes("uptime") || h.includes("rx") || h.includes("traffic") || h.includes("ip"));
+    header.some(
+      (h) =>
+        h.includes("uptime") ||
+        h.includes("rx") ||
+        h.includes("traffic") ||
+        h.includes("ip") ||
+        h.includes("status") ||
+        h.includes("state")
+    );
 
   const dataRows = hasHeader ? tableRows.slice(1) : tableRows;
   const idx = (pred: (h: string) => boolean, fallback: number): number => {
@@ -624,7 +638,16 @@ export function extractMonitoringFromHtml(
     return found >= 0 ? found : fallback;
   };
 
-  const idIdx = idx((h) => h.includes("id/ip") || h.includes("pppoe") || h.includes("username") || h.includes("name"), 1);
+  const idIdx = idx(
+    (h) =>
+      h.includes("id/ip") ||
+      h.includes("pppoe") ||
+      h.includes("username") ||
+      h === "user" ||
+      h.includes("user id") ||
+      h.includes("name"),
+    1
+  );
   const ipIdx = idx((h) => h.includes("ip address") || h === "ip" || h.includes("address"), 2);
   const macIdx = idx((h) => h.includes("caller") || h.includes("mac"), 3);
   const uptimeIdx = idx((h) => h.includes("uptime") || h.includes("duration"), 4);
@@ -648,23 +671,8 @@ export function extractMonitoringFromHtml(
     const key = normalizeSubscriberKey(rawId);
     if (!key || key.length < 2) continue;
 
-    let statusRaw = "";
-    if (statusIdx >= 0 && row[statusIdx]) {
-      statusRaw = row[statusIdx].trim();
-    } else {
-      for (const cell of row) {
-        const normalized = normalizeMonitoringStatus(cell);
-        if (
-          normalized === "online" ||
-          normalized === "connected" ||
-          normalized === "offline" ||
-          normalized === "disconnected"
-        ) {
-          statusRaw = cell.trim();
-          break;
-        }
-      }
-    }
+    // Only read the explicit status column cell. Never scan unrelated columns for status keywords.
+    const statusRaw = statusIdx >= 0 && row[statusIdx] ? row[statusIdx].trim() : "";
 
     // Strict exact normalized status matching:
     // ONLINE: "Online", "Connected"
@@ -921,6 +929,9 @@ export class IspPanelClient {
   ): Promise<{
     clientsHtml: string;
     monitoringHtml: string;
+    monitoringHtmlPages: string[];
+    monitoringComplete: boolean;
+    monitoringError: string;
     diagnostics: PanelVerificationDiagnostics;
   }> {
     // Primary client endpoint (MAC Reseller) with standard admin fallback if 404
@@ -964,9 +975,16 @@ export class IspPanelClient {
       );
     }
 
-    let monitoringHtml = "";
+    const monitoringHtmlPages: string[] = [];
+    let monitoringComplete = true;
+    let monitoringError = "";
+    const monitoringPath = "/MACResellerMonitoring/Index";
+    const visitedMonitoringUrls = new Set<string>();
+    const baseMonitoringUrl = `${baseUrl}${monitoringPath}`;
+    visitedMonitoringUrls.add(baseMonitoringUrl);
+
     const monitoringPage = await fetchWithCookies(
-      `${baseUrl}/MACResellerMonitoring/Index`,
+      baseMonitoringUrl,
       jar,
       "MONITORING_PROBE"
     );
@@ -983,7 +1001,52 @@ export class IspPanelClient {
       );
     }
     if (monitoringPage.status >= 200 && monitoringPage.status < 400) {
-      monitoringHtml = monitoringPage.body;
+      monitoringHtmlPages.push(monitoringPage.body);
+      const nextPageUrls = extractMonitoringPaginationUrls(
+        monitoringPage.body,
+        baseUrl,
+        monitoringPath
+      );
+      const MAX_MONITORING_PAGES = 20;
+      for (const nextUrl of nextPageUrls) {
+        if (visitedMonitoringUrls.size >= MAX_MONITORING_PAGES) {
+          monitoringComplete = false;
+          monitoringError = `Monitoring pagination truncated at ${MAX_MONITORING_PAGES} pages.`;
+          break;
+        }
+        if (visitedMonitoringUrls.has(nextUrl)) continue;
+        visitedMonitoringUrls.add(nextUrl);
+        try {
+          const extraPage = await fetchWithCookies(nextUrl, jar, "MONITORING_PROBE");
+          if (
+            isLoginOrLogoffLocation(extraPage.finalUrl) ||
+            looksLikeLoginHtml(extraPage.body)
+          ) {
+            throw new PanelDiagnosticError(
+              "SESSION_COOKIE_FAILED",
+              "Session/Cookie Failed",
+              "MONITORING_PROBE",
+              "ISP Panel session expired while reading paginated monitoring data.",
+              diagnostics
+            );
+          }
+          if (extraPage.status >= 200 && extraPage.status < 400) {
+            monitoringHtmlPages.push(extraPage.body);
+          } else {
+            monitoringComplete = false;
+            monitoringError = `Monitoring page ${safePath(nextUrl)} returned HTTP ${extraPage.status}.`;
+          }
+        } catch (err) {
+          if (err instanceof PanelDiagnosticError && err.code === "SESSION_COOKIE_FAILED") {
+            throw err;
+          }
+          monitoringComplete = false;
+          monitoringError = err instanceof Error ? err.message : "Failed to fetch paginated monitoring page.";
+        }
+      }
+    } else {
+      monitoringComplete = false;
+      monitoringError = `Monitoring endpoint ${monitoringPath} returned HTTP ${monitoringPage.status}.`;
     }
 
     const fullDiagnostics: PanelVerificationDiagnostics = {
@@ -1001,18 +1064,29 @@ export class IspPanelClient {
 
     return {
       clientsHtml: clientsPage.body,
-      monitoringHtml,
+      monitoringHtml: monitoringHtmlPages[0] || "",
+      monitoringHtmlPages,
+      monitoringComplete,
+      monitoringError,
       diagnostics: fullDiagnostics,
     };
   }
 
   async verifyAndProbe(creds: PanelCredentials): Promise<PanelVerificationResult> {
     const { baseUrl, jar, diagnostics } = await this.authenticateJar(creds);
-    const { clientsHtml, monitoringHtml, diagnostics: fullDiag } =
-      await this.fetchClientAndMonitoringPages(baseUrl, jar, diagnostics);
+    const {
+      clientsHtml,
+      monitoringHtmlPages,
+      monitoringComplete,
+      diagnostics: fullDiag,
+    } = await this.fetchClientAndMonitoringPages(baseUrl, jar, diagnostics);
 
     const subscribers = extractSubscribersFromHtml(clientsHtml);
-    const monitoring = extractMonitoringFromHtml(monitoringHtml);
+    const now = Date.now();
+    const monitoring: Record<string, PanelMonitoringRow> = {};
+    for (const pageHtml of monitoringHtmlPages) {
+      Object.assign(monitoring, extractMonitoringFromHtml(pageHtml, now));
+    }
     const monRows = Object.values(monitoring);
     const onlineCount = monRows.filter(
       (r) => classifyMonitoringStatus(r.monitoringStatus) === "ONLINE"
@@ -1020,6 +1094,10 @@ export class IspPanelClient {
     const offlineCount = monRows.filter(
       (r) => classifyMonitoringStatus(r.monitoringStatus) === "OFFLINE"
     ).length;
+    const unknownCount = monRows.filter(
+      (r) => classifyMonitoringStatus(r.monitoringStatus) === "UNKNOWN"
+    ).length;
+    const totalMonitored = onlineCount + offlineCount + unknownCount;
 
     return {
       authenticated: true,
@@ -1029,22 +1107,69 @@ export class IspPanelClient {
       clientCount: subscribers.length,
       onlineCount,
       offlineCount,
-      message: `Authentication Successful for ${baseUrl} (${subscribers.length} subscribers detected, ${onlineCount} online, ${offlineCount} offline in monitoring).`,
+      unknownCount,
+      totalMonitored,
+      monitoringComplete,
+      message: `Authentication Successful for ${baseUrl} (${subscribers.length} subscribers detected, ${onlineCount} online, ${offlineCount} offline, ${unknownCount} unknown in monitoring).`,
       diagnostics: fullDiag,
     };
   }
 
   async fetchFullSnapshot(creds: PanelCredentials): Promise<PanelSyncSnapshot> {
     const { baseUrl, jar, diagnostics } = await this.authenticateJar(creds);
-    const { clientsHtml, monitoringHtml } =
-      await this.fetchClientAndMonitoringPages(baseUrl, jar, diagnostics);
+    const {
+      clientsHtml,
+      monitoringHtmlPages,
+      monitoringComplete,
+      monitoringError,
+    } = await this.fetchClientAndMonitoringPages(baseUrl, jar, diagnostics);
 
     const now = Date.now();
+    const monitoringByKey: Record<string, PanelMonitoringRow> = {};
+    for (const pageHtml of monitoringHtmlPages) {
+      Object.assign(monitoringByKey, extractMonitoringFromHtml(pageHtml, now));
+    }
     return {
       normalizedBaseUrl: baseUrl,
       fetchedAtMs: now,
       subscribers: extractSubscribersFromHtml(clientsHtml),
-      monitoringByKey: extractMonitoringFromHtml(monitoringHtml, now),
+      monitoringByKey,
+      monitoringComplete,
+      monitoringError: monitoringError || undefined,
+      monitoringPagesFetched: monitoringHtmlPages.length,
     };
   }
+}
+
+export function extractMonitoringPaginationUrls(
+  html: string,
+  baseUrl: string,
+  basePath: string
+): string[] {
+  const urls = new Set<string>();
+  const baseOrigin = new URL(baseUrl).origin;
+  const hrefMatches = html.matchAll(/<a\b[^>]*\bhref\s*=\s*["']([^"']+)["'][^>]*>/gi);
+  for (const match of hrefMatches) {
+    const rawHref = (match[1] || "").trim().replace(/&amp;/gi, "&");
+    if (!rawHref || rawHref.startsWith("#") || rawHref.toLowerCase().startsWith("javascript:")) {
+      continue;
+    }
+    try {
+      const resolved = new URL(rawHref, `${baseUrl}${basePath}`);
+      if (resolved.origin !== baseOrigin) continue;
+      if (!resolved.pathname.toLowerCase().startsWith("/macresellermonitoring")) continue;
+      const hasPaginationParam =
+        resolved.searchParams.has("page") ||
+        resolved.searchParams.has("Page") ||
+        resolved.searchParams.has("p") ||
+        resolved.searchParams.has("start") ||
+        resolved.searchParams.has("offset");
+      if (!hasPaginationParam) continue;
+      resolved.hash = "";
+      urls.add(resolved.toString());
+    } catch {
+      // Ignore malformed hrefs
+    }
+  }
+  return Array.from(urls);
 }

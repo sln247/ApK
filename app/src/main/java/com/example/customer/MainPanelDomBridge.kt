@@ -694,7 +694,7 @@ object MainPanelDomBridge {
               }
               var pingDetails = idxPing >= 0 && cells[idxPing] ? clean(cells[idxPing].innerText || cells[idxPing].textContent) : '';
               var resolvedMonTxt = clean(monStatusTxt || monStatusAttr);
-              var normalizedMonStatus = resolvedMonTxt.toLowerCase();
+              var normalizedMonStatus = resolvedMonTxt.toLowerCase().replace(/\s+/g, ' ');
               var isConnected = (normalizedMonStatus === 'online' || normalizedMonStatus === 'connected');
               var rxTotal = idxRxTotal >= 0 && cells[idxRxTotal] ? clean(cells[idxRxTotal].innerText || cells[idxRxTotal].textContent) : '';
               var txTotal = idxTxTotal >= 0 && cells[idxTxTotal] ? clean(cells[idxTxTotal].innerText || cells[idxTxTotal].textContent) : '';
@@ -1465,12 +1465,9 @@ object MainPanelDomBridge {
             val key = normalizeSubscriberKey(subscriberId)
             if (subscriberId.length < 2 || key.length < 2 || isJunkSubscriberIdentifier(subscriberId)) continue
             val monStatus = obj.optString("monitoringStatus").trim().take(32)
-            val resolvedConnected = if (monStatus.isNotBlank()) {
+            val resolvedConnected =
                 com.example.admin.PppoeDashboardViewModel.classifyMonitoringStatus(monStatus) ==
                     com.example.admin.PppoeDashboardViewModel.MonitoringClassification.ONLINE
-            } else {
-                obj.optBoolean("isConnected", false)
-            }
             list += ActiveMonitoringEntry(
                 subscriberId = subscriberId.take(40),
                 customerName = obj.optString("customerName").trim().take(80),

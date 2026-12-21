@@ -85,6 +85,9 @@ export class CloudSyncEngine {
     syncedCount: number;
     onlineCount: number;
     offlineCount: number;
+    unknownCount: number;
+    totalMonitored: number;
+    unmonitoredCount: number;
   }> {
     const parsedUrl = assertSafePanelUrl(params.panelUrl);
     const cleanUrl = `${parsedUrl.protocol}//${parsedUrl.host}`;
@@ -158,6 +161,10 @@ export class CloudSyncEngine {
       subscriberCount: probe.clientCount,
       onlineCount: probe.onlineCount,
       offlineCount: probe.offlineCount,
+      unknownCount: probe.unknownCount ?? 0,
+      totalMonitored: probe.totalMonitored ?? (probe.onlineCount + probe.offlineCount + (probe.unknownCount ?? 0)),
+      unmonitoredCount: Math.max(0, probe.clientCount - (probe.totalMonitored ?? (probe.onlineCount + probe.offlineCount))),
+      monitoringComplete: probe.monitoringComplete !== false,
       archivedAtMs: 0,
       createdAt: FieldValue.serverTimestamp(),
       updatedAt: FieldValue.serverTimestamp(),
@@ -216,6 +223,9 @@ export class CloudSyncEngine {
     let syncedCount = probe.clientCount;
     let onlineCount = probe.onlineCount;
     let offlineCount = probe.offlineCount;
+    let unknownCount = probe.unknownCount ?? 0;
+    let totalMonitored = probe.totalMonitored ?? (onlineCount + offlineCount + unknownCount);
+    let unmonitoredCount = Math.max(0, syncedCount - totalMonitored);
 
     try {
       const syncOutcome = await this.syncPanelWithRetry(
@@ -227,6 +237,9 @@ export class CloudSyncEngine {
       syncedCount = syncOutcome.syncedCount;
       onlineCount = syncOutcome.onlineCount;
       offlineCount = syncOutcome.offlineCount;
+      unknownCount = syncOutcome.unknownCount;
+      totalMonitored = syncOutcome.totalMonitored;
+      unmonitoredCount = syncOutcome.unmonitoredCount;
     } catch (syncErr) {
       initialSyncError = (
         syncErr instanceof Error ? syncErr.message : String(syncErr || "Initial cloud sync failed")
@@ -250,6 +263,9 @@ export class CloudSyncEngine {
       syncedCount,
       onlineCount,
       offlineCount,
+      unknownCount,
+      totalMonitored,
+      unmonitoredCount,
     };
   }
 
@@ -258,7 +274,15 @@ export class CloudSyncEngine {
     panelId: string,
     source: string,
     maxAttempts = 3
-  ): Promise<{ syncedCount: number; onlineCount: number; offlineCount: number }> {
+  ): Promise<{
+    syncedCount: number;
+    onlineCount: number;
+    offlineCount: number;
+    unknownCount: number;
+    totalMonitored: number;
+    unmonitoredCount: number;
+    monitoringComplete: boolean;
+  }> {
     let lastError: unknown;
     for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
       try {
@@ -286,6 +310,8 @@ export class CloudSyncEngine {
       status: isAuthFailure ? "AUTH_REQUIRED" : "ACTIVE",
       credentialStatus: isAuthFailure ? "AUTH_FAILED" : "VAULT_ENCRYPTED",
       lastSyncError: errMsg.slice(0, 300),
+      isStale: true,
+      monitoringFreshness: "STALE",
       updatedAt: FieldValue.serverTimestamp(),
     });
     await accountRef.update({
@@ -293,6 +319,8 @@ export class CloudSyncEngine {
       connectionStatus: isAuthFailure ? "AUTH_REQUIRED" : "CONNECTED",
       lastSyncStatus: isAuthFailure ? "AUTH_REQUIRED" : "FAILED",
       syncErrorMessage: errMsg.slice(0, 300),
+      isStale: true,
+      monitoringFreshness: "STALE",
       updatedAt: FieldValue.serverTimestamp(),
     });
     const logId = `err_${nowMs}`;
@@ -318,7 +346,15 @@ export class CloudSyncEngine {
     userId: string,
     panelId: string,
     source: string
-  ): Promise<{ syncedCount: number; onlineCount: number; offlineCount: number }> {
+  ): Promise<{
+    syncedCount: number;
+    onlineCount: number;
+    offlineCount: number;
+    unknownCount: number;
+    totalMonitored: number;
+    unmonitoredCount: number;
+    monitoringComplete: boolean;
+  }> {
     const vaultSnap = await this.db
       .collection("server_vault")
       .doc(userId)
@@ -341,6 +377,9 @@ export class CloudSyncEngine {
     let ops = 0;
     let onlineCount = 0;
     let offlineCount = 0;
+    let unknownCount = 0;
+    let unmonitoredCount = 0;
+    const monitoringComplete = snapshot.monitoringComplete !== false;
 
     const flushBatch = async () => {
       if (ops > 0) {
@@ -357,10 +396,17 @@ export class CloudSyncEngine {
       .filter((k) => !subscriberKeysSet.has(k))
       .map((k) => snapshot.monitoringByKey[k]);
 
-    const combinedRows = [
+    const combinedRows: Array<{
+      row: Omit<PanelSubscriberRow, "connectionStatus"> & {
+        connectionStatus: PanelSubscriberRow["connectionStatus"] | "";
+      };
+      mon?: PanelMonitoringRow;
+      isMonitoringOnly: boolean;
+    }> = [
       ...snapshot.subscribers.map((row) => ({
         row,
         mon: snapshot.monitoringByKey[row.subscriberKey],
+        isMonitoringOnly: false,
       })),
       ...additionalMonitoringRows.map((mon) => ({
         row: {
@@ -372,8 +418,8 @@ export class CloudSyncEngine {
           monthlyFeeBdt: 0,
           dueAmountBdt: 0,
           billingCycle: "Monthly • Due 10th",
-          connectionStatus: "ACTIVE" as const,
-          rawPanelStatus: mon.monitoringStatus,
+          connectionStatus: "" as const,
+          rawPanelStatus: "",
           zoneArea: "",
           subZoneBox: "",
           connectionType: "PPPoE",
@@ -381,19 +427,23 @@ export class CloudSyncEngine {
           macAddress: mon.callerIdMac,
         },
         mon,
+        isMonitoringOnly: true,
       })),
     ];
 
     for (const item of combinedRows) {
-      const { row, mon } = item;
-      const classification = mon
-        ? classifyMonitoringStatus(mon.monitoringStatus)
-        : "UNKNOWN";
-      const isOnline = classification === "ONLINE";
-      if (classification === "ONLINE") {
-        onlineCount += 1;
-      } else if (classification === "OFFLINE") {
-        offlineCount += 1;
+      const { row, mon, isMonitoringOnly } = item;
+      if (mon) {
+        const classification = classifyMonitoringStatus(mon.monitoringStatus);
+        if (classification === "ONLINE") {
+          onlineCount += 1;
+        } else if (classification === "OFFLINE") {
+          offlineCount += 1;
+        } else {
+          unknownCount += 1;
+        }
+      } else {
+        unmonitoredCount += 1;
       }
 
       const existingSubSnap = await panelSubsCol.doc(row.subscriberKey).get();
@@ -403,7 +453,7 @@ export class CloudSyncEngine {
         Number(existingSubSnap.get("monitoringUpdatedAtMs") || 0),
         Number(globalSubSnap.get("monitoringUpdatedAtMs") || 0)
       );
-      const incomingMonTs = mon?.observedAtMs || snapshot.fetchedAtMs;
+      const incomingMonTs = mon && mon.observedAtMs > 0 ? mon.observedAtMs : 0;
 
       const existingClaimToken = String(
         existingSubSnap.get("claimToken") || globalSubSnap.get("claimToken") || ""
@@ -434,16 +484,23 @@ export class CloudSyncEngine {
         connectionType: row.connectionType,
         ipAddress: row.ipAddress,
         macAddress: row.macAddress,
-        activeOnline: isOnline,
-        hasMonitoringSnapshot: Boolean(mon),
-        monitoringStatus: mon?.monitoringStatus?.trim() || "",
+        isMonitoringOnly,
         updatedAt: FieldValue.serverTimestamp(),
       };
 
-      if (mon && shouldAcceptMonitoringUpdate({
-        existingMonitoringUpdatedAtMs: existingMonTs,
-        incomingMonitoringUpdatedAtMs: incomingMonTs,
-      })) {
+      // Atomically update monitoring status, boolean, telemetry, and timestamp together ONLY
+      // when a real monitoring record exists and is at least as fresh as the existing record.
+      if (
+        mon &&
+        shouldAcceptMonitoringUpdate({
+          existingMonitoringUpdatedAtMs: existingMonTs,
+          incomingMonitoringUpdatedAtMs: incomingMonTs,
+        })
+      ) {
+        const classification = classifyMonitoringStatus(mon.monitoringStatus);
+        payload.activeOnline = classification === "ONLINE";
+        payload.hasMonitoringSnapshot = true;
+        payload.monitoringStatus = (mon.monitoringStatus || "").trim();
         payload.liveIp = mon.liveIp;
         payload.uptime = mon.uptime;
         payload.callerIdMac = mon.callerIdMac;
@@ -454,6 +511,12 @@ export class CloudSyncEngine {
         payload.nasInterface = mon.nasInterface;
         payload.pingDetails = mon.pingDetails;
         payload.monitoringUpdatedAtMs = incomingMonTs;
+      } else if (!mon && !existingSubSnap.exists && !globalSubSnap.exists) {
+        // Brand-new subscriber absent from monitoring: initialize explicit unmonitored defaults
+        // without fabricating monitoringUpdatedAtMs. Existing monitoring docs are never overwritten.
+        payload.activeOnline = false;
+        payload.hasMonitoringSnapshot = false;
+        payload.monitoringStatus = "";
       }
 
       if (!existingSubSnap.exists) {
@@ -496,23 +559,33 @@ export class CloudSyncEngine {
     }
     await flushBatch();
 
+    const totalMonitored = onlineCount + offlineCount + unknownCount;
+    const freshness = monitoringComplete ? "FRESH" : "STALE";
     await panelRef.update({
       status: "ACTIVE",
       credentialStatus: "VAULT_ENCRYPTED",
       lastSuccessfulConnectionMs: snapshot.fetchedAtMs,
       lastSyncAtMs: snapshot.fetchedAtMs,
-      lastSyncError: "",
+      lastSyncError: snapshot.monitoringError ? snapshot.monitoringError.slice(0, 300) : "",
       subscriberCount: snapshot.subscribers.length,
       onlineCount,
       offlineCount,
+      unknownCount,
+      totalMonitored,
+      unmonitoredCount,
+      monitoringComplete,
+      isStale: !monitoringComplete,
+      monitoringFreshness: freshness,
       updatedAt: FieldValue.serverTimestamp(),
     });
     await accountRef.update({
       syncStatus: "CONNECTED",
       connectionStatus: "CONNECTED",
-      lastSyncStatus: "SYNCED",
-      syncErrorMessage: "",
+      lastSyncStatus: monitoringComplete ? "SYNCED" : "PARTIAL",
+      syncErrorMessage: snapshot.monitoringError ? snapshot.monitoringError.slice(0, 300) : "",
       lastSyncAtMs: snapshot.fetchedAtMs,
+      isStale: !monitoringComplete,
+      monitoringFreshness: freshness,
       updatedAt: FieldValue.serverTimestamp(),
     });
 
@@ -522,17 +595,29 @@ export class CloudSyncEngine {
       userId,
       panelId,
       eventType: "PANEL_SYNC",
-      status: "SUCCESS",
+      status: monitoringComplete ? "SUCCESS" : "PARTIAL",
       syncedCount: snapshot.subscribers.length,
       onlineCount,
       offlineCount,
-      message: `Server worker synced ${snapshot.subscribers.length} subscribers (${onlineCount} online, ${offlineCount} offline in monitoring).`,
+      unknownCount,
+      totalMonitored,
+      unmonitoredCount,
+      monitoringComplete,
+      message: `Server worker synced ${snapshot.subscribers.length} subscribers (${onlineCount} online, ${offlineCount} offline, ${unknownCount} unknown, ${unmonitoredCount} unmonitored).`,
       source,
       timestampMs: snapshot.fetchedAtMs,
       createdAt: FieldValue.serverTimestamp(),
     });
 
-    return { syncedCount: snapshot.subscribers.length, onlineCount, offlineCount };
+    return {
+      syncedCount: snapshot.subscribers.length,
+      onlineCount,
+      offlineCount,
+      unknownCount,
+      totalMonitored,
+      unmonitoredCount,
+      monitoringComplete,
+    };
   }
 
   async runScheduledSyncAll(): Promise<number> {
