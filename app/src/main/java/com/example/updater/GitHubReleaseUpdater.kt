@@ -19,10 +19,18 @@ data class GitHubReleaseSnapshot(
     val careRelease: AppReleaseInfo?
 )
 
+internal data class GitHubHttpResponse(
+    val code: Int,
+    val body: String,
+    val linkHeader: String = ""
+)
+
 object GitHubReleaseUpdater {
     private const val PREFS_NAME = "rocket_github_updater"
     private const val KEY_GITHUB_REPO = "github_releases_repo"
-    private const val USER_AGENT = "RocketISP-Manager-Updater/1.2"
+    private const val USER_AGENT = "RocketISP-Manager-Updater/1.3"
+    private const val RELEASES_PER_PAGE = 100
+    private const val MAX_RELEASE_PAGES = 5
 
     fun normalizeGitHubRepo(raw: String?): String? {
         if (raw.isNullOrBlank()) return null
@@ -123,6 +131,143 @@ object GitHubReleaseUpdater {
         }
     }
 
+    fun isUpdateAvailable(
+        candidate: AppReleaseInfo?,
+        currentVersionCode: Int,
+        currentVersionName: String,
+        expectedPackageName: String = ""
+    ): Boolean {
+        if (candidate == null) return false
+        if (candidate.releaseStatus.equals("DISABLED", ignoreCase = true)) return false
+        if (expectedPackageName.isNotBlank() &&
+            candidate.packageName.isNotBlank() &&
+            !candidate.packageName.equals(expectedPackageName, ignoreCase = true)
+        ) {
+            return false
+        }
+        return when {
+            candidate.versionCode > currentVersionCode -> true
+            candidate.versionCode < currentVersionCode -> false
+            else -> compareSemanticVersions(candidate.versionName, currentVersionName) > 0
+        }
+    }
+
+    internal fun resolveVersionCheckUiState(
+        effectiveRepo: String,
+        currentVersionCode: Int,
+        currentVersionName: String,
+        expectedPackageName: String,
+        centralResult: Result<AppReleaseInfo?>,
+        firestoreResult: Result<AppReleaseInfo?>?,
+        githubResult: Result<GitHubReleaseSnapshot>?,
+        initialKnownRelease: AppReleaseInfo?
+    ): VersionCheckUiState {
+        val centralRel = centralResult.getOrNull()
+        val fsRel = firestoreResult?.getOrNull()
+        val ghSnap = githubResult?.getOrNull()
+        val ghRel = ghSnap?.managerRelease
+
+        val bestRelease = pickBestRelease(
+            centralRel,
+            pickBestRelease(ghRel, fsRel ?: initialKnownRelease)
+        )
+        val isActiveDownloadableUpdate = isUpdateAvailable(
+            candidate = bestRelease,
+            currentVersionCode = currentVersionCode,
+            currentVersionName = currentVersionName,
+            expectedPackageName = expectedPackageName
+        )
+
+        if (bestRelease == null && githubResult == null && effectiveRepo.isBlank()) {
+            return VersionCheckUiState.Error(
+                repo = "",
+                message = "No GitHub repository is configured in project settings (GITHUB_RELEASES_REPO). Enter owner/repo below to check releases."
+            )
+        }
+
+        // Never report "You're Up to Date" when GitHub API failed unless another authoritative
+        // source already verified a newer downloadable update.
+        if (!isActiveDownloadableUpdate && githubResult?.isFailure == true) {
+            return VersionCheckUiState.Error(
+                repo = effectiveRepo,
+                message = githubResult.exceptionOrNull()?.message
+                    ?: "Unable to fetch latest release from GitHub."
+            )
+        }
+
+        val allSourcesFailed = githubResult == null &&
+            centralResult.isFailure &&
+            (firestoreResult == null || firestoreResult.isFailure)
+        if (!isActiveDownloadableUpdate && allSourcesFailed) {
+            return VersionCheckUiState.Error(
+                repo = effectiveRepo,
+                message = centralResult.exceptionOrNull()?.message
+                    ?: firestoreResult?.exceptionOrNull()?.message
+                    ?: "Unable to reach release servers."
+            )
+        }
+
+        val resolvedTag = bestRelease?.releaseTag?.takeIf { it.isNotBlank() }
+            ?: ghSnap?.tagName?.takeIf { it.isNotBlank() }
+            ?: bestRelease?.versionName?.takeIf { it.isNotBlank() }?.let { "v$it" }
+            .orEmpty()
+
+        val isTagNewerWithoutApk = !isActiveDownloadableUpdate &&
+            ghSnap?.tagName?.isNotBlank() == true &&
+            !ghSnap.tagName.startsWith("care-", ignoreCase = true) &&
+            compareSemanticVersions(
+                extractVersionNameFromTag(ghSnap.tagName),
+                currentVersionName
+            ) > 0
+
+        if (!isActiveDownloadableUpdate && !isTagNewerWithoutApk && bestRelease == null) {
+            return VersionCheckUiState.Error(
+                repo = effectiveRepo,
+                message = "No published Rocket ISP Manager release with a valid APK and manifest was found on github.com/$effectiveRepo."
+            )
+        }
+
+        val displayTag = if (isTagNewerWithoutApk && ghSnap != null) ghSnap.tagName else resolvedTag
+        val sourceLabel = when {
+            bestRelease != null && bestRelease === ghRel -> "GitHub Releases ($effectiveRepo)"
+            bestRelease != null && bestRelease === centralRel -> "Central Cloud Update Server"
+            bestRelease != null -> "Cloud Release Registry"
+            else -> "GitHub Releases ($effectiveRepo)"
+        }
+
+        return VersionCheckUiState.Loaded(
+            VersionCheckSummary(
+                configuredRepo = effectiveRepo,
+                latestReleaseTag = displayTag,
+                releaseTitle = ghSnap?.releaseTitle.orEmpty().ifBlank { bestRelease?.appName.orEmpty() },
+                publishedAt = ghSnap?.publishedAt.orEmpty(),
+                candidateRelease = bestRelease,
+                isUpdateAvailable = isActiveDownloadableUpdate,
+                isTagNewerWithoutApk = isTagNewerWithoutApk,
+                sourceLabel = sourceLabel
+            )
+        )
+    }
+
+    internal fun parseNextLinkUrl(linkHeader: String?): String? {
+        if (linkHeader.isNullOrBlank()) return null
+        val parts = linkHeader.split(',')
+        for (part in parts) {
+            val segments = part.split(';').map { it.trim() }
+            if (segments.size < 2) continue
+            val isNext = segments.drop(1).any {
+                it.equals("""rel="next"""", ignoreCase = true) ||
+                    it.equals("rel=next", ignoreCase = true)
+            }
+            if (!isNext) continue
+            val rawUrl = segments[0].removePrefix("<").removeSuffix(">").trim()
+            if (rawUrl.startsWith("https://api.github.com/", ignoreCase = true)) {
+                return rawUrl
+            }
+        }
+        return null
+    }
+
     suspend fun fetchLatestReleaseForApp(
         repo: String,
         appId: String,
@@ -135,7 +280,8 @@ object GitHubReleaseUpdater {
                 currentCareCode = currentVersionCode,
                 currentCareName = currentVersionName,
                 currentManagerCode = currentVersionCode,
-                currentManagerName = currentVersionName
+                currentManagerName = currentVersionName,
+                targetAppId = appId
             ).getOrThrow()
             val match = if (appId == AppUpdateConstants.APP_ID_CARE) {
                 snapshot.careRelease
@@ -155,38 +301,49 @@ object GitHubReleaseUpdater {
         currentCareCode: Int = 0,
         currentCareName: String = "1.0",
         currentManagerCode: Int = 0,
-        currentManagerName: String = "1.0"
+        currentManagerName: String = "1.0",
+        targetAppId: String? = null
     ): Result<GitHubReleaseSnapshot> = withContext(Dispatchers.IO) {
-        try {
+        fetchLatestGitHubSnapshotWithFetcher(
+            repo = repo,
+            currentCareCode = currentCareCode,
+            currentCareName = currentCareName,
+            currentManagerCode = currentManagerCode,
+            currentManagerName = currentManagerName,
+            targetAppId = targetAppId,
+            fetcher = { url, acceptHeader ->
+                fetchHttpsResponse(url, acceptHeader)
+            }
+        )
+    }
+
+    internal suspend fun fetchLatestGitHubSnapshotWithFetcher(
+        repo: String,
+        currentCareCode: Int = 0,
+        currentCareName: String = "1.0",
+        currentManagerCode: Int = 0,
+        currentManagerName: String = "1.0",
+        targetAppId: String? = null,
+        fetcher: suspend (url: String, acceptHeader: String) -> GitHubHttpResponse
+    ): Result<GitHubReleaseSnapshot> {
+        return try {
             val normalizedRepo = normalizeGitHubRepo(repo)
                 ?: throw IllegalArgumentException("Enter a valid GitHub repo (e.g. username/rocket-isp).")
-            val listUrl = "https://api.github.com/repos/$normalizedRepo/releases?per_page=15"
-            val releasesArrayRaw = runCatching {
-                withTimeout(18_000L) {
-                    fetchHttpsText(listUrl, acceptHeader = "application/vnd.github+json")
-                }
-            }.getOrNull()
-            val rollingLatestRaw = runCatching {
-                withTimeout(12_000L) {
-                    fetchHttpsText(
-                        "https://api.github.com/repos/$normalizedRepo/releases/tags/latest-build",
-                        acceptHeader = "application/vnd.github+json"
-                    )
-                }
-            }.getOrNull()
+            val checkManager = targetAppId == null || targetAppId == AppUpdateConstants.APP_ID_MANAGER
+            val checkCare = targetAppId == null || targetAppId == AppUpdateConstants.APP_ID_CARE
 
             val candidateObjects = mutableListOf<JSONObject>()
             val seenTags = mutableSetOf<String>()
-            rollingLatestRaw?.let { raw ->
-                runCatching { JSONObject(raw) }.getOrNull()?.let { obj ->
-                    val t = obj.optString("tag_name").trim()
-                    if (t.isNotEmpty() && seenTags.add(t.lowercase(Locale.US))) {
-                        candidateObjects += obj
-                    }
+            var nextUrl: String? = "https://api.github.com/repos/$normalizedRepo/releases?per_page=$RELEASES_PER_PAGE"
+            var pageCount = 0
+
+            while (nextUrl != null && pageCount < MAX_RELEASE_PAGES) {
+                val pageResp = withTimeout(18_000L) {
+                    fetcher(nextUrl!!, "application/vnd.github+json")
                 }
-            }
-            val parsedArray = releasesArrayRaw?.let { runCatching { org.json.JSONArray(it) }.getOrNull() }
-            if (parsedArray != null) {
+                pageCount += 1
+                val parsedArray = runCatching { org.json.JSONArray(pageResp.body) }.getOrNull()
+                    ?: throw IllegalStateException("GitHub API returned an invalid releases list response.")
                 for (i in 0 until parsedArray.length()) {
                     val obj = parsedArray.optJSONObject(i) ?: continue
                     val t = obj.optString("tag_name").trim()
@@ -194,126 +351,197 @@ object GitHubReleaseUpdater {
                         candidateObjects += obj
                     }
                 }
+                nextUrl = parseNextLinkUrl(pageResp.linkHeader)
             }
 
             var manager: AppReleaseInfo? = null
             var managerMetaTag = ""
             var managerMetaTitle = ""
             var managerMetaPublishedAt = ""
-            var care: AppReleaseInfo? = null
-            var latestTag = ""
-            var latestTitle = ""
-            var latestPublishedAt = ""
+            var latestManagerCandidateTag = ""
+            var latestManagerCandidateTitle = ""
+            var latestManagerCandidatePublishedAt = ""
+            var latestManagerCandidateVersion = ""
+            var managerManifestError: Pair<String, Throwable>? = null
 
-            if (candidateObjects.isNotEmpty()) {
-                val manifestCache = mutableMapOf<String, String?>()
-                for (obj in candidateObjects) {
-                    if (obj.optBoolean("draft", false)) continue
-                    val tag = obj.optString("tag_name").trim()
-                    val title = obj.optString("name").trim().ifBlank { tag }
-                    val publishedAt = obj.optString("published_at").trim()
-                    if (latestTag.isBlank()) {
-                        latestTag = tag
-                        latestTitle = title
-                        latestPublishedAt = publishedAt
-                    }
-                    val releaseJson = obj.toString()
-                    if (!tag.startsWith("care-", ignoreCase = true)) {
-                        val mgrManifestUrl = findManifestAssetUrl(releaseJson, AppUpdateConstants.APP_ID_MANAGER)
-                        val mgrManifestJson = if (mgrManifestUrl != null) {
-                            manifestCache.getOrPut(mgrManifestUrl) {
-                                fetchManifestUrl(mgrManifestUrl)
-                            }.orEmpty()
-                        } else {
-                            null
+            var care: AppReleaseInfo? = null
+            var careMetaTag = ""
+            var careMetaTitle = ""
+            var careMetaPublishedAt = ""
+            var careManifestError: Pair<String, Throwable>? = null
+
+            val manifestCache = mutableMapOf<String, Result<String>>()
+
+            suspend fun loadManifest(url: String): Result<String> {
+                return manifestCache.getOrPut(url) {
+                    try {
+                        val resp = withTimeout(12_000L) {
+                            fetcher(url, "application/json")
                         }
-                        val parsedMgr = parseGitHubReleaseJson(
-                            releaseJson = releaseJson,
-                            manifestJson = mgrManifestJson,
-                            repo = normalizedRepo,
-                            appId = AppUpdateConstants.APP_ID_MANAGER,
-                            currentVersionCode = currentManagerCode,
-                            currentVersionName = currentManagerName
-                        )
-                        if (parsedMgr != null) {
-                            val chosen = pickBestRelease(manager, parsedMgr)
-                            if (chosen === parsedMgr) {
-                                manager = parsedMgr
-                                managerMetaTag = tag
-                                managerMetaTitle = title
-                                managerMetaPublishedAt = publishedAt
+                        Result.success(resp.body)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        Result.failure(e)
+                    }
+                }
+            }
+
+            for (obj in candidateObjects) {
+                if (obj.optBoolean("draft", false)) continue
+                if (obj.optBoolean("prerelease", false)) continue
+                val tag = obj.optString("tag_name").trim()
+                val title = obj.optString("name").trim().ifBlank { tag }
+                val publishedAt = obj.optString("published_at").trim()
+                val releaseJson = obj.toString()
+
+                if (checkManager && !tag.startsWith("care-", ignoreCase = true)) {
+                    if (tag.startsWith("manager-", ignoreCase = true)) {
+                        val candidateSemver = extractVersionNameFromTag(tag)
+                        if (latestManagerCandidateTag.isBlank() ||
+                            compareSemanticVersions(candidateSemver, latestManagerCandidateVersion) > 0
+                        ) {
+                            latestManagerCandidateTag = tag
+                            latestManagerCandidateTitle = title
+                            latestManagerCandidatePublishedAt = publishedAt
+                            latestManagerCandidateVersion = candidateSemver
+                        }
+                    }
+
+                    val mgrManifestUrl = findManifestAssetUrl(releaseJson, AppUpdateConstants.APP_ID_MANAGER)
+                    val mgrManifestJson: String? = if (mgrManifestUrl != null) {
+                        val fetched = loadManifest(mgrManifestUrl)
+                        if (fetched.isFailure) {
+                            val err = fetched.exceptionOrNull()
+                                ?: IllegalStateException("Failed to fetch manifest for $tag.")
+                            val errTagVer = extractVersionNameFromTag(tag)
+                            val curErrVer = managerManifestError?.first?.let { extractVersionNameFromTag(it) }.orEmpty()
+                            if (managerManifestError == null || compareSemanticVersions(errTagVer, curErrVer) > 0) {
+                                managerManifestError = tag to err
                             }
+                            continue
                         }
+                        fetched.getOrThrow()
+                    } else {
+                        null
                     }
-                    if (!tag.startsWith("manager-", ignoreCase = true)) {
-                        val careManifestUrl = findManifestAssetUrl(releaseJson, AppUpdateConstants.APP_ID_CARE)
-                        val careManifestJson = if (careManifestUrl != null) {
-                            manifestCache.getOrPut(careManifestUrl) {
-                                fetchManifestUrl(careManifestUrl)
-                            }.orEmpty()
-                        } else {
-                            null
-                        }
-                        val parsedCare = parseGitHubReleaseJson(
-                            releaseJson = releaseJson,
-                            manifestJson = careManifestJson,
-                            repo = normalizedRepo,
-                            appId = AppUpdateConstants.APP_ID_CARE,
-                            currentVersionCode = currentCareCode,
-                            currentVersionName = currentCareName
-                        )
-                        if (parsedCare != null) {
-                            care = pickBestRelease(care, parsedCare)
+                    val parsedMgr = parseGitHubReleaseJson(
+                        releaseJson = releaseJson,
+                        manifestJson = mgrManifestJson,
+                        repo = normalizedRepo,
+                        appId = AppUpdateConstants.APP_ID_MANAGER,
+                        currentVersionCode = currentManagerCode,
+                        currentVersionName = currentManagerName
+                    )
+                    if (parsedMgr != null) {
+                        val chosen = pickBestRelease(manager, parsedMgr)
+                        if (chosen === parsedMgr) {
+                            manager = parsedMgr
+                            managerMetaTag = tag
+                            managerMetaTitle = title
+                            managerMetaPublishedAt = publishedAt
                         }
                     }
                 }
-                if (managerMetaTag.isNotBlank()) {
+
+                if (checkCare && !tag.startsWith("manager-", ignoreCase = true)) {
+                    val careManifestUrl = findManifestAssetUrl(releaseJson, AppUpdateConstants.APP_ID_CARE)
+                    val careManifestJson: String? = if (careManifestUrl != null) {
+                        val fetched = loadManifest(careManifestUrl)
+                        if (fetched.isFailure) {
+                            val err = fetched.exceptionOrNull()
+                                ?: IllegalStateException("Failed to fetch manifest for $tag.")
+                            val errTagVer = extractVersionNameFromTag(tag)
+                            val curErrVer = careManifestError?.first?.let { extractVersionNameFromTag(it) }.orEmpty()
+                            if (careManifestError == null || compareSemanticVersions(errTagVer, curErrVer) > 0) {
+                                careManifestError = tag to err
+                            }
+                            continue
+                        }
+                        fetched.getOrThrow()
+                    } else {
+                        null
+                    }
+                    val parsedCare = parseGitHubReleaseJson(
+                        releaseJson = releaseJson,
+                        manifestJson = careManifestJson,
+                        repo = normalizedRepo,
+                        appId = AppUpdateConstants.APP_ID_CARE,
+                        currentVersionCode = currentCareCode,
+                        currentVersionName = currentCareName
+                    )
+                    if (parsedCare != null) {
+                        val chosen = pickBestRelease(care, parsedCare)
+                        if (chosen === parsedCare) {
+                            care = parsedCare
+                            careMetaTag = tag
+                            careMetaTitle = title
+                            careMetaPublishedAt = publishedAt
+                        }
+                    }
+                }
+            }
+
+            if (checkManager && managerManifestError != null) {
+                val (errTag, err) = managerManifestError!!
+                val errTagVer = extractVersionNameFromTag(errTag)
+                val bestVer = manager?.versionName.orEmpty()
+                if (manager == null || compareSemanticVersions(errTagVer, bestVer) >= 0) {
+                    throw IllegalStateException(
+                        "Failed to download release manifest for $errTag: ${err.message ?: "network error"}",
+                        err
+                    )
+                }
+            }
+
+            if (checkCare && targetAppId == AppUpdateConstants.APP_ID_CARE && careManifestError != null) {
+                val (errTag, err) = careManifestError!!
+                val errTagVer = extractVersionNameFromTag(errTag)
+                val bestVer = care?.versionName.orEmpty()
+                if (care == null || compareSemanticVersions(errTagVer, bestVer) >= 0) {
+                    throw IllegalStateException(
+                        "Failed to download release manifest for $errTag: ${err.message ?: "network error"}",
+                        err
+                    )
+                }
+            }
+
+            val latestTag: String
+            val latestTitle: String
+            val latestPublishedAt: String
+            when {
+                targetAppId == AppUpdateConstants.APP_ID_CARE -> {
+                    latestTag = careMetaTag
+                    latestTitle = careMetaTitle
+                    latestPublishedAt = careMetaPublishedAt
+                }
+                managerMetaTag.isNotBlank() &&
+                    (latestManagerCandidateTag.isBlank() ||
+                        compareSemanticVersions(manager?.versionName.orEmpty(), latestManagerCandidateVersion) >= 0) -> {
                     latestTag = managerMetaTag
                     latestTitle = managerMetaTitle
                     latestPublishedAt = managerMetaPublishedAt
                 }
-            } else {
-                val apiUrl = "https://api.github.com/repos/$normalizedRepo/releases/latest"
-                val releaseJson = withTimeout(18_000L) {
-                    fetchHttpsText(apiUrl, acceptHeader = "application/vnd.github+json")
+                latestManagerCandidateTag.isNotBlank() -> {
+                    latestTag = latestManagerCandidateTag
+                    latestTitle = latestManagerCandidateTitle
+                    latestPublishedAt = latestManagerCandidatePublishedAt
                 }
-                val manifestCache = mutableMapOf<String, String?>()
-                val mgrManifestUrl = findManifestAssetUrl(releaseJson, AppUpdateConstants.APP_ID_MANAGER)
-                val mgrManifestJson = if (mgrManifestUrl != null) {
-                    manifestCache.getOrPut(mgrManifestUrl) {
-                        fetchManifestUrl(mgrManifestUrl)
-                    }.orEmpty()
-                } else {
-                    null
+                managerMetaTag.isNotBlank() -> {
+                    latestTag = managerMetaTag
+                    latestTitle = managerMetaTitle
+                    latestPublishedAt = managerMetaPublishedAt
                 }
-                val careManifestUrl = findManifestAssetUrl(releaseJson, AppUpdateConstants.APP_ID_CARE)
-                val careManifestJson = if (careManifestUrl != null) {
-                    manifestCache.getOrPut(careManifestUrl) {
-                        fetchManifestUrl(careManifestUrl)
-                    }.orEmpty()
-                } else {
-                    null
+                careMetaTag.isNotBlank() && targetAppId == null -> {
+                    latestTag = careMetaTag
+                    latestTitle = careMetaTitle
+                    latestPublishedAt = careMetaPublishedAt
                 }
-                val root = JSONObject(releaseJson)
-                latestTag = root.optString("tag_name").trim()
-                latestTitle = root.optString("name").trim().ifBlank { latestTag }
-                latestPublishedAt = root.optString("published_at").trim()
-                manager = parseGitHubReleaseJson(
-                    releaseJson = releaseJson,
-                    manifestJson = mgrManifestJson,
-                    repo = normalizedRepo,
-                    appId = AppUpdateConstants.APP_ID_MANAGER,
-                    currentVersionCode = currentManagerCode,
-                    currentVersionName = currentManagerName
-                )
-                care = parseGitHubReleaseJson(
-                    releaseJson = releaseJson,
-                    manifestJson = careManifestJson,
-                    repo = normalizedRepo,
-                    appId = AppUpdateConstants.APP_ID_CARE,
-                    currentVersionCode = currentCareCode,
-                    currentVersionName = currentCareName
-                )
+                else -> {
+                    latestTag = ""
+                    latestTitle = ""
+                    latestPublishedAt = ""
+                }
             }
 
             Result.success(
@@ -331,14 +559,6 @@ object GitHubReleaseUpdater {
         } catch (e: Exception) {
             Result.failure(e)
         }
-    }
-
-    private suspend fun fetchManifestUrl(manifestUrl: String): String? {
-        return runCatching {
-            withTimeout(12_000L) {
-                fetchHttpsText(manifestUrl, acceptHeader = "application/json")
-            }
-        }.getOrNull()
     }
 
     fun findManifestAssetUrl(
@@ -384,6 +604,7 @@ object GitHubReleaseUpdater {
         val normalizedRepo = normalizeGitHubRepo(repo) ?: return null
         val root = runCatching { JSONObject(releaseJson) }.getOrNull() ?: return null
         if (root.optBoolean("draft", false)) return null
+        if (root.optBoolean("prerelease", false)) return null
 
         val tagName = root.optString("tag_name").trim()
         val releaseName = root.optString("name").trim()
@@ -546,8 +767,19 @@ object GitHubReleaseUpdater {
             .find(body)
         specificMatch?.groupValues?.getOrNull(1)?.toIntOrNull()?.takeIf { it > 0 }?.let { return it }
 
-        val genericMatch = Regex("""(?im)\bversion\s*code\s*[:=]\s*(\d+)""").find(body)
-        return genericMatch?.groupValues?.getOrNull(1)?.toIntOrNull()?.takeIf { it > 0 }
+        val otherPrefix = if (appId == AppUpdateConstants.APP_ID_CARE) {
+            "(?:rocket_isp_manager|manager)"
+        } else {
+            "(?:rocket_care|care)"
+        }
+        val genericMatch = Regex("""(?im)^\s*[-*]?\s*version\s*code\s*[:=]\s*(\d+)""")
+            .find(body)
+        if (genericMatch != null) {
+            return genericMatch.groupValues.getOrNull(1)?.toIntOrNull()?.takeIf { it > 0 }
+        }
+        val fallbackMatch = Regex("""(?im)(?<!${otherPrefix}[_\s-])\bversion\s*code\s*[:=]\s*(\d+)""")
+            .find(body)
+        return fallbackMatch?.groupValues?.getOrNull(1)?.toIntOrNull()?.takeIf { it > 0 }
     }
 
     private fun extractSha256FromBody(body: String, appId: String): String? {
@@ -588,7 +820,7 @@ object GitHubReleaseUpdater {
         }
     }
 
-    private fun fetchHttpsText(urlString: String, acceptHeader: String): String {
+    private fun fetchHttpsResponse(urlString: String, acceptHeader: String): GitHubHttpResponse {
         var currentUrl = urlString
         var redirects = 0
         while (true) {
@@ -621,8 +853,13 @@ object GitHubReleaseUpdater {
                 if (code == 403) {
                     throw IllegalStateException("GitHub API rate limit or private repo access error (HTTP 403).")
                 }
+                if (code == 429) {
+                    throw IllegalStateException("GitHub API rate limit exceeded (HTTP 429). Please retry later.")
+                }
                 require(code in 200..299) { "GitHub server returned HTTP $code." }
-                return conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                val body = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                val linkHeader = conn.getHeaderField("Link").orEmpty()
+                return GitHubHttpResponse(code = code, body = body, linkHeader = linkHeader)
             } finally {
                 conn.disconnect()
             }
