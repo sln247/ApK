@@ -122,7 +122,8 @@ service cloud.firestore {
       return data.subscriberKey is string && isValidId(data.subscriberKey) && data.subscriberKey.size() >= 2 && data.subscriberKey.size() <= 40 &&
              data.subscriberId is string && data.subscriberId.size() >= 2 && data.subscriberId.size() <= 40 &&
              (!('clientCode' in data) || (data.clientCode is string && data.clientCode.size() <= 40)) &&
-             (!('panelCustomerId' in data) || (data.panelCustomerId is string && data.panelCustomerId.matches('^[0-9]{1,20}.size() >= 2 && data.customerName.size() <= 80 &&
+             (!('panelCustomerId' in data) || (data.panelCustomerId is string && data.panelCustomerId.matches('^[0-9]{1,20}$'))) &&
+             data.customerName is string && data.customerName.size() >= 2 && data.customerName.size() <= 80 &&
              (!('phoneNumber' in data) || (data.phoneNumber is string && data.phoneNumber.size() <= 20)) &&
              data.packageName is string && data.packageName.size() >= 2 && data.packageName.size() <= 60 &&
              data.monthlyFeeBdt is int && data.monthlyFeeBdt >= 0 && data.monthlyFeeBdt <= 1000000 &&
