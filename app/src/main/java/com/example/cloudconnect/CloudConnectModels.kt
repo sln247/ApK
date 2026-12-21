@@ -121,6 +121,7 @@ data class CloudConnectivityDiagnostic(
     val healthReachable: Boolean,
     val vaultConfigured: Boolean,
     val authVerified: Boolean,
+    val statusApiReachable: Boolean = false,
     val adminAuthorized: Boolean,
     val role: String = "",
     val activePanelId: String = "",
