@@ -2063,8 +2063,9 @@ test("CloudSyncEngine tracks unknown/totalMonitored/unmonitored, guards stale up
 
     // Monitoring-only row does not fabricate connectionStatus ACTIVE or copy monitoringStatus into rawPanelStatus
     const monOnlyDoc = await db.collection("subscribers").doc("u_mon_only").get();
-    assert.equal(monOnlyDoc.get("connectionStatus"), "");
-    assert.equal(monOnlyDoc.get("rawPanelStatus"), "");
+    // Monitoring-only telemetry must not create subscriber profile fields.
+    assert.equal(monOnlyDoc.get("connectionStatus"), undefined);
+    assert.equal(monOnlyDoc.get("rawPanelStatus"), undefined);
     assert.equal(monOnlyDoc.get("isMonitoringOnly"), true);
     assert.equal(monOnlyDoc.get("activeOnline"), false);
 
