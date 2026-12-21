@@ -202,6 +202,9 @@ data class IspPublicConfig(
 data class SyncedSubscriber(
     val subscriberKey: String = "",
     val subscriberId: String = "",
+    // Panel identity fields are distinct from the PPPoE ID/IP.
+    val clientCode: String = "",
+    val panelCustomerId: String = "",
     val customerName: String = "",
     val phoneNumber: String = "",
     val packageName: String = "",
