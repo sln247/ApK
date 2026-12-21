@@ -138,8 +138,21 @@ class PppoeDashboardViewModel(
                     existing.hasMonitoringSnapshot &&
                     c.monitoringUpdatedAtMs > 0L &&
                     existing.monitoringUpdatedAtMs > c.monitoringUpdatedAtMs
-                mergedByKey[c.subscriberKey] = if (existing != null && existing.hasMonitoringSnapshot && (cloudHasNoMonitoringRecord || cloudHasOlderMonitoring)) {
-                    c.copy(
+                mergedByKey[c.subscriberKey] = if (existing != null) {
+                    val mergedProfile = c.copy(
+                        clientCode = c.clientCode.ifBlank { existing.clientCode },
+                        panelCustomerId = c.panelCustomerId.ifBlank { existing.panelCustomerId },
+                        customerName = c.customerName.ifBlank { existing.customerName },
+                        phoneNumber = c.phoneNumber.ifBlank { existing.phoneNumber },
+                        packageName = c.packageName.ifBlank { existing.packageName },
+                        billingCycle = c.billingCycle.ifBlank { existing.billingCycle },
+                        zoneArea = c.zoneArea.ifBlank { existing.zoneArea },
+                        subZoneBox = c.subZoneBox.ifBlank { existing.subZoneBox },
+                        connectionType = c.connectionType.ifBlank { existing.connectionType },
+                        ipAddress = c.ipAddress.ifBlank { existing.ipAddress },
+                        macAddress = c.macAddress.ifBlank { existing.macAddress }
+                    )
+                    if (existing.hasMonitoringSnapshot && (cloudHasNoMonitoringRecord || cloudHasOlderMonitoring)) mergedProfile.copy(
                         activeOnline = existing.activeOnline,
                         hasMonitoringSnapshot = true,
                         monitoringStatus = existing.monitoringStatus,
@@ -160,7 +173,7 @@ class PppoeDashboardViewModel(
                         } else {
                             existing.trafficSamplesCsv.ifBlank { c.trafficSamplesCsv }
                         }
-                    )
+                    ) else mergedProfile
                 } else {
                     c
                 }
