@@ -99,6 +99,19 @@ import com.example.ui.theme.StatusError
 import com.example.ui.theme.StatusSuccess
 import com.example.ui.theme.StatusWarning
 
+private fun formatConnectionDate(raw: String): String {
+    val value = raw.trim()
+    if (value.isBlank()) return value
+    val patterns = listOf("d MMMM yyyy", "dd MMMM yyyy", "d MMM yyyy", "dd MMM yyyy", "yyyy-MM-dd", "yyyy-MM-dd HH:mm:ss", "dd/MM/yyyy", "d/M/yyyy", "dd-MM-yyyy", "d-M-yyyy")
+    for (pattern in patterns) {
+        val parsed = runCatching {
+            java.text.SimpleDateFormat(pattern, java.util.Locale.US).apply { isLenient = false }.parse(value)
+        }.getOrNull()
+        if (parsed != null) return java.text.SimpleDateFormat("d MMMM yyyy", java.util.Locale.US).format(parsed)
+    }
+    return value
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun PppoeUserAccountCard(
@@ -343,7 +356,7 @@ internal fun PppoeUserAccountCard(
                         if (subscriber.connectionDate.isNotBlank()) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Text("Connection Date: ", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                Text(subscriber.connectionDate, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.Medium)
+                                Text(formatConnectionDate(subscriber.connectionDate), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.Medium)
                             }
                         }
                         if (subscriber.zoneArea.isNotBlank()) {
