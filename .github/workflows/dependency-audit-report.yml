@@ -1,6 +1,13 @@
 name: Isolated Dependency Audit Report
 
 on:
+  pull_request:
+    branches:
+      - main
+    paths:
+      - "cloud-backend/package.json"
+      - "cloud-backend/package-lock.json"
+      - ".github/workflows/dependency-audit-report.yml"
   push:
     branches:
       - audit/dependency-report-2026-12-22
