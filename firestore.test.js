@@ -55,8 +55,6 @@ function buildValidProfile(uid, overrides = {}) {
     subscriberId: "RI-2048",
     linkedSubscriberKey: "ri_2048",
     phoneNumber: "01711000111",
-    connectionDate: "2022-03-14",
-    address: "House 12, Road 4",
     packageName: "Rocket Fiber 50 Mbps",
     monthlyFeeBdt: 1200,
     dueAmountBdt: 1200,
