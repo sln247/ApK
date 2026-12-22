@@ -199,6 +199,9 @@ class AdminSyncRepository(
                     existing.monitoringUpdatedAtMs > c.monitoringUpdatedAtMs
                 mergedByKey[c.subscriberKey] = if (existing != null && existing.hasMonitoringSnapshot && (cloudHasNoMonitoringRecord || cloudHasOlderMonitoring)) {
                     c.copy(
+                        connectionDate = c.connectionDate.ifBlank { existing.connectionDate },
+                        address = c.address.ifBlank { existing.address },
+                        zoneArea = c.zoneArea.ifBlank { existing.zoneArea },
                         activeOnline = existing.activeOnline,
                         hasMonitoringSnapshot = true,
                         monitoringStatus = existing.monitoringStatus,
