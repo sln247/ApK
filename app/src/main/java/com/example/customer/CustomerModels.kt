@@ -316,7 +316,9 @@ data class ExtractedMainPanelSubscriber(
     val subZoneBox: String = "",
     val connectionType: String = "",
     val ipAddress: String = "",
-    val macAddress: String = ""
+    val macAddress: String = "",
+    val connectionDate: String = "",
+    val address: String = ""
 )
 
 data class ActiveMonitoringEntry(
