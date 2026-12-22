@@ -25,6 +25,8 @@ export interface PanelSubscriberRow {
   connectionType: string;
   ipAddress: string;
   macAddress: string;
+  connectionDate: string;
+  address: string;
 }
 
 export interface PanelMonitoringRow {
@@ -596,6 +598,8 @@ export function extractSubscribersFromHtml(html: string): PanelSubscriberRow[] {
   const dueIdx = findHeaderIndex(header, ["due", "dueamount", "balance", "outstanding"]);
   const statusIdx = findHeaderIndex(header, ["clientstatus", "bstatus", "status", "state"]);
   const zoneIdx = findHeaderIndex(header, ["zone", "area"]);
+  const connectionDateIdx = findHeaderIndex(header, ["connectiondate", "joindate", "registrationdate", "installdate", "createddate"]);
+  const addressIdx = findHeaderIndex(header, ["streetaddress", "fulladdress", "customeraddress", "installationaddress", "address"]);
 
   const rawTableRows = Array.from(selectedTableHtml.matchAll(/<tr\b[^>]*>([\s\S]*?)<\/tr>/gi));
   const seen = new Set<string>();
@@ -646,6 +650,8 @@ export function extractSubscribersFromHtml(html: string): PanelSubscriberRow[] {
       connectionType: connectionTypeIdx >= 0 ? (row[connectionTypeIdx] || "").slice(0, 40) : "",
       ipAddress: "",
       macAddress: macAddressIdx >= 0 ? (row[macAddressIdx] || "").slice(0, 40) : "",
+      connectionDate: connectionDateIdx >= 0 ? (row[connectionDateIdx] || "").trim().slice(0, 48) : "",
+      address: addressIdx >= 0 ? (row[addressIdx] || "").trim().slice(0, 180) : "",
     });
   }
 
