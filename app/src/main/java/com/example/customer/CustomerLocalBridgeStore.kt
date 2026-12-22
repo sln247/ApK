@@ -569,6 +569,8 @@ class CustomerLocalBridgeStore(private val storageFile: File) {
                     connectionType = row.connectionType.ifBlank { existing?.connectionType.orEmpty() },
                     ipAddress = row.ipAddress.ifBlank { existing?.ipAddress.orEmpty() },
                     macAddress = row.macAddress.ifBlank { existing?.macAddress.orEmpty() },
+                    connectionDate = row.connectionDate.ifBlank { existing?.connectionDate.orEmpty() },
+                    address = row.address.ifBlank { existing?.address.orEmpty() },
                     activeOnline = existing?.activeOnline ?: false,
                     hasMonitoringSnapshot = existing?.hasMonitoringSnapshot ?: false,
                     monitoringStatus = existing?.monitoringStatus.orEmpty(),
