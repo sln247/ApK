@@ -1390,6 +1390,8 @@ class AdminSyncRepository(
                         "connectionType" to resolvedConnType,
                         "ipAddress" to resolvedIp,
                         "macAddress" to resolvedMac,
+                        "connectionDate" to resolvedConnectionDate,
+                        "address" to resolvedAddress,
                         "activeOnline" to false,
                         "hasMonitoringSnapshot" to false,
                         "monitoringStatus" to "",
@@ -1433,6 +1435,8 @@ class AdminSyncRepository(
                         "connectionType" to resolvedConnType,
                         "ipAddress" to resolvedIp,
                         "macAddress" to resolvedMac,
+                        "connectionDate" to resolvedConnectionDate,
+                        "address" to resolvedAddress,
                         "updatedAt" to FieldValue.serverTimestamp()
                     )
                 )
@@ -1458,6 +1462,8 @@ class AdminSyncRepository(
             connectionType = resolvedConnType,
             ipAddress = resolvedIp,
             macAddress = resolvedMac,
+            connectionDate = resolvedConnectionDate,
+            address = resolvedAddress,
             activeOnline = existingSubSnap?.getBoolean("activeOnline") ?: false,
             hasMonitoringSnapshot = existingSubSnap?.getBoolean("hasMonitoringSnapshot") ?: false,
             monitoringStatus = existingSubSnap?.getString("monitoringStatus").orEmpty().take(32),
