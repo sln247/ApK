@@ -27,6 +27,11 @@ class PppoeClientListTableSelectionTest {
                 ExtractedMainPanelSubscriber(
                     subscriberId = "SL@101",
                     customerName = "Test Customer",
+                    phoneNumber = "01700000000",
+                    packageName = "20 Mbps",
+                    monthlyFeeBdt = 800L,
+                    dueAmountBdt = 0L,
+                    connectionStatus = com.example.customer.ConnectionStatus.ACTIVE,
                     connectionDate = "1 January 2026",
                     address = "Member Bari Road"
                 )
