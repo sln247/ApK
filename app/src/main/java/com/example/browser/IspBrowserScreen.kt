@@ -59,6 +59,8 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -195,8 +197,14 @@ class BrowserWebViewHolder(initialUrl: String = BrowserUrlHelper.HOME_URL) {
     var desktopMode: Boolean = false
         private set
 
+    var onInitialPageReady: (() -> Unit)? = null
+
     fun attach(view: WebView) {
         webView = view
+    }
+
+    fun notifyInitialPageReady() {
+        onInitialPageReady?.invoke()
     }
 
     fun canGoBack(): Boolean = webView?.canGoBack() == true
@@ -296,6 +304,11 @@ fun IspBrowserScreen(
     val context = LocalContext.current
     val focusManager = LocalFocusManager.current
     val colorScheme = MaterialTheme.colorScheme
+
+    SideEffect { browserHolder.onInitialPageReady = onInitialPageReady }
+    DisposableEffect(browserHolder) {
+        onDispose { browserHolder.onInitialPageReady = null }
+    }
 
     var urlBarText by remember { mutableStateOf(browserHolder.currentUrl) }
     var activeUrl by remember { mutableStateOf(browserHolder.currentUrl) }
@@ -667,7 +680,7 @@ fun IspBrowserScreen(
                                 }
                                 canGoBack = view?.canGoBack() == true
                                 canGoForward = view?.canGoForward() == true
-                                onInitialPageReady()
+                                browserHolder.notifyInitialPageReady()
                             }
 
                             override fun onReceivedError(
@@ -680,7 +693,7 @@ fun IspBrowserScreen(
                                     errorDescription = error?.description?.toString()
                                         ?.ifBlank { "Unable to load this page." }
                                         ?: "Unable to load this page."
-                                    onInitialPageReady()
+                                    browserHolder.notifyInitialPageReady()
                                 }
                             }
                         }
