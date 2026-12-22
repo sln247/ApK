@@ -425,6 +425,11 @@ export class CloudSyncEngine {
     let unknownCount = 0;
     let unmonitoredCount = 0;
     const monitoringComplete = snapshot.monitoringComplete !== false;
+    const isTransientEmpty =
+      snapshot.subscribers.length === 0 && Object.keys(snapshot.monitoringByKey).length === 0;
+    const effectiveMonitoringComplete = monitoringComplete && !isTransientEmpty;
+    // Only a complete, non-empty panel snapshot becomes the dashboard's authoritative row set.
+    const syncBatchId = effectiveMonitoringComplete ? `sync_${snapshot.fetchedAtMs}` : "";
 
     const flushBatch = async () => {
       if (ops > 0) {
@@ -522,10 +527,12 @@ export class CloudSyncEngine {
           ? {
               subscriberKey: row.subscriberKey,
               syncedByAdminUid: userId,
+              ...(syncBatchId ? { syncBatchId: "" } : {}),
               updatedAt: FieldValue.serverTimestamp(),
             }
           : {
               subscriberKey: row.subscriberKey,
+              ...(syncBatchId ? { syncBatchId } : {}),
               subscriberId: row.subscriberId,
               clientCode: row.clientCode || "",
               ...(row.panelCustomerId ? { panelCustomerId: row.panelCustomerId } : {}),
@@ -625,9 +632,6 @@ export class CloudSyncEngine {
     await flushBatch();
 
     const totalMonitored = onlineCount + offlineCount + unknownCount;
-    const isTransientEmpty =
-      snapshot.subscribers.length === 0 && Object.keys(snapshot.monitoringByKey).length === 0;
-    const effectiveMonitoringComplete = monitoringComplete && !isTransientEmpty;
     const freshness = effectiveMonitoringComplete ? "FRESH" : "STALE";
     const statusNote = isTransientEmpty
       ? snapshot.monitoringError || "ISP Panel returned an empty snapshot; previous valid counts preserved."
@@ -639,6 +643,7 @@ export class CloudSyncEngine {
         credentialStatus: "VAULT_ENCRYPTED",
         lastSuccessfulConnectionMs: snapshot.fetchedAtMs,
         lastSyncAtMs: snapshot.fetchedAtMs,
+        lastSyncBatchId: syncBatchId,
         lastSyncError: "",
         subscriberCount: snapshot.subscribers.length,
         onlineCount,
