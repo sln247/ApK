@@ -4,7 +4,7 @@
   "description": "Rocket Cloud Connect independent server-side sync engine, encrypted ISP panel vault, backup/restore, and FCM dispatcher (Node.js 22 runtime)",
   "main": "dist/functions.js",
   "engines": {
-    "node": "22"
+    "node": ">=22"
   },
   "scripts": {
     "typecheck": "tsc --noEmit",
