@@ -128,6 +128,7 @@ fun PppoeDashboardScreen(
     lastActiveMonitoringUrl: String = "",
     onOpenCloudPanel: () -> Unit,
     onOpenCloudPanelUrl: (String?) -> Unit = { onOpenCloudPanel() },
+    onOpenRouterUrl: (String) -> Unit = { onOpenCloudPanelUrl(it) },
     onOpenAdminSync: () -> Unit,
     onOpenPaymentInbox: () -> Unit = onOpenAdminSync,
     onOpenNotices: () -> Unit = onOpenAdminSync,
@@ -255,6 +256,7 @@ fun PppoeDashboardScreen(
                 },
                 onOpenCloudPanel = onOpenCloudPanel,
                 onOpenCloudPanelUrl = onOpenCloudPanelUrl,
+                onOpenRouterUrl = onOpenRouterUrl,
                 onOpenAdminSync = onOpenAdminSync,
                 onOpenPaymentInbox = onOpenPaymentInbox,
                 onMarkPaid = viewModel::markBillPaid,
@@ -412,6 +414,7 @@ private fun DashboardUserListContent(
     onClearAllFilters: () -> Unit,
     onOpenCloudPanel: () -> Unit,
     onOpenCloudPanelUrl: (String?) -> Unit,
+    onOpenRouterUrl: (String) -> Unit,
     onOpenAdminSync: () -> Unit,
     onOpenPaymentInbox: () -> Unit,
     onMarkPaid: (SyncedSubscriber) -> Unit,
@@ -917,7 +920,7 @@ private fun DashboardUserListContent(
                     onOpenRouter = { ipAddress ->
                         val cleanIp = ipAddress.trim().removePrefix("http://").removePrefix("https://").substringBefore("/")
                         if (cleanIp.isNotBlank() && cleanIp.none { it.isWhitespace() }) {
-                            onOpenCloudPanelUrl("http://$cleanIp:8080")
+                            onOpenRouterUrl("http://$cleanIp:8080")
                         } else {
                             onShowMessage("Router IP address is invalid.")
                         }
