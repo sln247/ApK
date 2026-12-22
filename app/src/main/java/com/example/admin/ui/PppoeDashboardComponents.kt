@@ -136,7 +136,8 @@ internal fun PppoeUserAccountCard(
     onOpenChat: () -> Unit,
     onScreenShareAction: () -> Unit,
     onOpenPanelPage: () -> Unit,
-    onOpenRouter: (String) -> Unit
+    onOpenRouter: (String) -> Unit,
+    onOpenDetails: () -> Unit
 ) {
     val status = ConnectionStatus.fromRaw(subscriber.connectionStatus)
     val isSuspended = status == ConnectionStatus.SUSPENDED
@@ -298,7 +299,7 @@ internal fun PppoeUserAccountCard(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(10.dp))
-                    .clickable { detailsExpanded = !detailsExpanded }
+                    .clickable { onOpenDetails() }
                     .testTag("dashboard_details_toggle_${subscriber.subscriberKey}")
             ) {
                 Row(
@@ -307,7 +308,7 @@ internal fun PppoeUserAccountCard(
                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
                 ) {
                     Text(
-                        text = if (detailsExpanded) "Hide customer details" else "View full customer details",
+                        text = "View full customer details",
                         color = MaterialTheme.colorScheme.primary,
                         style = MaterialTheme.typography.labelLarge,
                         fontWeight = FontWeight.SemiBold
