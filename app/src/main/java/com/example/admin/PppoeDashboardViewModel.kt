@@ -92,6 +92,8 @@ class PppoeDashboardViewModel(
     private val _feedback = MutableSharedFlow<String>(extraBufferCapacity = 10)
     val feedback: SharedFlow<String> = _feedback.asSharedFlow()
 
+    private val defaultPassword: String = MainPanelDomBridge.defaultPppoePortalPassword()
+
     private val mergedSubscribersFlow: Flow<List<SyncedSubscriber>> =
         adminSyncRepository?.observeSyncedSubscribers()
             ?.map { subscribers ->
