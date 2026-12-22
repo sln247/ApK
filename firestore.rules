@@ -75,6 +75,8 @@ service cloud.firestore {
              data.subscriberId is string && data.subscriberId.size() >= 2 && data.subscriberId.size() <= 40 &&
              (!('linkedSubscriberKey' in data) || (data.linkedSubscriberKey is string && data.linkedSubscriberKey.size() <= 40)) &&
              (!('phoneNumber' in data) || (data.phoneNumber is string && data.phoneNumber.size() <= 20)) &&
+             (!('connectionDate' in data) || (data.connectionDate is string && data.connectionDate.size() <= 48)) &&
+             (!('address' in data) || (data.address is string && data.address.size() <= 180)) &&
              data.packageName is string && data.packageName.size() >= 2 && data.packageName.size() <= 60 &&
              data.monthlyFeeBdt is int && data.monthlyFeeBdt >= 0 && data.monthlyFeeBdt <= 1000000 &&
              data.dueAmountBdt is int && data.dueAmountBdt >= 0 && data.dueAmountBdt <= 1000000 &&
@@ -758,8 +760,9 @@ service cloud.firestore {
                        ]) &&
                        incoming().keys().hasOnly([
                          'userId', 'customerName', 'subscriberId', 'linkedSubscriberKey',
-                         'phoneNumber', 'packageName', 'monthlyFeeBdt', 'dueAmountBdt',
-                         'billingCycle', 'connectionStatus', 'bkashMerchantNumber',
+                         'phoneNumber', 'connectionDate', 'address', 'packageName',
+                         'monthlyFeeBdt', 'dueAmountBdt', 'billingCycle', 'connectionStatus',
+                         'bkashMerchantNumber',
                          'nagadMerchantNumber', 'rocketMerchantNumber', 'createdAt', 'updatedAt'
                        ]) &&
                        incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
