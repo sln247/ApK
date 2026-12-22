@@ -177,7 +177,7 @@ class AdminSyncRepository(
                 DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
             ).sortedByDescending { it.updatedAt ?: Timestamp(0, 0) }
             if (list.isNotEmpty()) {
-                store?.mirrorSyncedSubscribers(list)
+                localStore?.mirrorSyncedSubscribers(list)
             }
             Result.success(list.size)
         } catch (e: CancellationException) {
