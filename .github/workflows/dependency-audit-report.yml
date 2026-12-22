@@ -61,6 +61,14 @@ jobs:
           npm audit --json > npm-audit.json || audit_exit=$?
           echo "npm audit exit code: ${audit_exit:-0}"
           node -e "const a=require('./npm-audit.json'); console.log(JSON.stringify(a.metadata?.vulnerabilities ?? {}, null, 2))"
+      - name: Verify Node 22 production dependency runtime
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install production-only dependencies and smoke-test on Node 22
+        run: |
+          npm ci --omit=dev
+          node --test test/cloudConnect.test.js
       - name: Upload audit report
         uses: actions/upload-artifact@v4
         with:
