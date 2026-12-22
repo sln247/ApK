@@ -330,6 +330,8 @@ object MainPanelDomBridge {
               idxConnType: idxConnType,
               idxIp: idxIp,
               idxMac: idxMac,
+              idxConnectionDate: idxConnectionDate,
+              idxAddress: idxAddress,
               bodyRows: bodyRows
             });
           }
@@ -343,6 +345,7 @@ object MainPanelDomBridge {
             var idxFee = cand.idxFee, idxDue = cand.idxDue, idxStatus = cand.idxStatus, idxPass = cand.idxPass;
             var idxExpiry = cand.idxExpiry, idxZone = cand.idxZone, idxBox = cand.idxBox, idxConnType = cand.idxConnType;
             var idxIp = cand.idxIp, idxMac = cand.idxMac;
+            var idxConnectionDate = cand.idxConnectionDate, idxAddress = cand.idxAddress;
             var bodyRows = cand.bodyRows;
             for (var r = 0; r < bodyRows.length; r++) {
               var row = bodyRows[r];
