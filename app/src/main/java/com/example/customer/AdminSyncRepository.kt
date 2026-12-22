@@ -142,19 +142,37 @@ class AdminSyncRepository(
                     return@flow
                 }
                 // Cloud Connect Firestore is the sole dashboard data source.
-                // Local snapshots may be retained as cache, but never supplement
-                // or override the live subscriber/monitoring stream.
-                val colRef = firestore.collection("subscribers")
-                    .whereEqualTo("syncedByAdminUid", adminUid)
+                // Read only the latest complete snapshot for the account's active panel.
+                // This excludes stale documents from older/auxiliary panel snapshots without deleting data.
+                val accountRef = firestore.collection("cloud_accounts").document(adminUid)
                 emitAll(
-                    colRef.snapshots()
-                        .map { snapshot ->
-                            snapshot.toObjects(
-                                SyncedSubscriber::class.java,
-                                DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
-                            )
-                                .distinctBy { it.subscriberKey }
-                                .sortedBy { it.subscriberKey }
+                    accountRef.snapshots()
+                        .flatMapLatest { accountSnapshot ->
+                            val activePanelId = accountSnapshot.getString("activePanelId").orEmpty()
+                            if (activePanelId.isBlank()) {
+                                flowOf(emptyList<SyncedSubscriber>())
+                            } else {
+                                accountRef.collection("panels").document(activePanelId).snapshots()
+                                    .flatMapLatest { panelSnapshot ->
+                                        val syncBatchId = panelSnapshot.getString("lastSyncBatchId").orEmpty()
+                                        if (syncBatchId.isBlank()) {
+                                            flowOf(emptyList<SyncedSubscriber>())
+                                        } else {
+                                            firestore.collection("subscribers")
+                                                .whereEqualTo("syncBatchId", syncBatchId)
+                                                .snapshots()
+                                                .map { snapshot ->
+                                                    snapshot.toObjects(
+                                                        SyncedSubscriber::class.java,
+                                                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                                                    )
+                                                        .filter { it.syncedByAdminUid == adminUid }
+                                                        .distinctBy { it.subscriberKey }
+                                                        .sortedBy { it.subscriberKey }
+                                                }
+                                        }
+                                    }
+                            }
                         }
                         .distinctUntilChanged()
                         .catch { error ->
