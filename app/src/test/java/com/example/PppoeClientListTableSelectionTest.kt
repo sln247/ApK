@@ -49,7 +49,7 @@ class PppoeClientListTableSelectionTest {
         val parsed = PppoeClientListSyncService.parseClientListHtml(html)
 
         assertEquals(52, parsed.subscribers.size)
-        assertEquals("sl@1", parsed.subscribers.first().subscriberKey)
-        assertEquals("sl@52", parsed.subscribers.last().subscriberKey)
+        assertEquals("SL@1", parsed.subscribers.first().subscriberId)
+        assertEquals("SL@52", parsed.subscribers.last().subscriberId)
     }
 }
