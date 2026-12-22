@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
@@ -27,6 +28,8 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
@@ -52,6 +55,7 @@ import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
@@ -170,6 +174,7 @@ fun PppoeDashboardScreen(
     val showDefaultPinGloballyState = rememberSaveable { mutableStateOf(true) }
     val perCardPinVisibility = remember { mutableStateMapOf<String, Boolean>() }
     var editingSubscriber by remember { mutableStateOf<SyncedSubscriber?>(null) }
+    var selectedCustomerDetails by remember { mutableStateOf<SyncedSubscriber?>(null) }
     var showCreateSubscriberDialog by remember { mutableStateOf(false) }
     val listState = rememberLazyListState()
     val triggerPanelRefresh = {
@@ -250,6 +255,7 @@ fun PppoeDashboardScreen(
                 lastActiveMonitoringUrl = lastActiveMonitoringUrl,
                 showDefaultPinGloballyState = showDefaultPinGloballyState,
                 perCardPinVisibility = perCardPinVisibility,
+                onOpenDetails = { selectedCustomerDetails = it },
                 onClearAllFilters = {
                     focusManager.clearFocus(force = true)
                     viewModel.clearAllFilters()
@@ -273,6 +279,13 @@ fun PppoeDashboardScreen(
                 onShowMessage = onShowMessage
             )
         }
+    }
+
+    selectedCustomerDetails?.let { subscriber ->
+        CustomerDetailsDialog(
+            subscriber = subscriber,
+            onDismiss = { selectedCustomerDetails = null }
+        )
     }
 
     if (showCreateSubscriberDialog) {
@@ -411,6 +424,7 @@ private fun DashboardUserListContent(
     lastActiveMonitoringUrl: String,
     showDefaultPinGloballyState: androidx.compose.runtime.MutableState<Boolean>,
     perCardPinVisibility: SnapshotStateMap<String, Boolean>,
+    onOpenDetails: (SyncedSubscriber) -> Unit,
     onClearAllFilters: () -> Unit,
     onOpenCloudPanel: () -> Unit,
     onOpenCloudPanelUrl: (String?) -> Unit,
@@ -917,6 +931,7 @@ private fun DashboardUserListContent(
                         }
                         onOpenCloudPanelUrl(targetUrl)
                     },
+                    onOpenDetails = { onOpenDetails(subscriber) },
                     onOpenRouter = { ipAddress ->
                         val cleanIp = ipAddress.trim().removePrefix("http://").removePrefix("https://").substringBefore("/")
                         if (cleanIp.isNotBlank() && cleanIp.none { it.isWhitespace() }) {
