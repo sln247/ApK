@@ -523,6 +523,8 @@ class AdminSyncRepository(
                         "connectionType" to resolvedConnType,
                         "ipAddress" to resolvedIp,
                         "macAddress" to resolvedMac,
+                        "connectionDate" to resolvedConnectionDate,
+                        "address" to resolvedAddress,
                         "activeOnline" to false,
                         "hasMonitoringSnapshot" to false,
                         "monitoringStatus" to "",
@@ -590,6 +592,8 @@ class AdminSyncRepository(
                     connectionType = resolvedConnType,
                     ipAddress = resolvedIp,
                     macAddress = resolvedMac,
+            connectionDate = resolvedConnectionDate,
+            address = resolvedAddress,
                     activeOnline = existingActiveOnline,
                     hasMonitoringSnapshot = existingHasMon,
                     monitoringStatus = existingMonitoringStatus,
@@ -1313,6 +1317,8 @@ class AdminSyncRepository(
         val resolvedConnType = row.connectionType.trim().take(30).ifBlank { existingSubSnap?.getString("connectionType").orEmpty().take(30) }
         val resolvedIp = row.ipAddress.trim().take(64).ifBlank { existingSubSnap?.getString("ipAddress").orEmpty().take(64) }
         val resolvedMac = row.macAddress.trim().take(32).ifBlank { existingSubSnap?.getString("macAddress").orEmpty().take(32) }
+        val resolvedConnectionDate = row.connectionDate.trim().take(48).ifBlank { existingSubSnap?.getString("connectionDate").orEmpty().take(48) }
+        val resolvedAddress = row.address.trim().take(180).ifBlank { existingSubSnap?.getString("address").orEmpty().take(180) }
 
         val firestore = requireDb()
         val ops = mutableListOf<(com.google.firebase.firestore.WriteBatch) -> Unit>()
