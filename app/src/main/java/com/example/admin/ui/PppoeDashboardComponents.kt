@@ -237,20 +237,6 @@ internal fun PppoeUserAccountCard(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
 
-                    if (canOpenRouterRemote) {
-                        IconButton(
-                            onClick = { onOpenRouter(displayedIp) },
-                            modifier = Modifier.size(32.dp).testTag("dashboard_router_remote_${subscriber.subscriberKey}")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Router,
-                                contentDescription = "Open router at ${displayedIp}:8080",
-                                tint = RoyalBlue,
-                                modifier = Modifier.size(18.dp)
-                            )
-                        }
-                    }
-
                     if (isExpired) {
                         Surface(
                             color = StatusWarning.copy(alpha = 0.15f),
@@ -287,6 +273,35 @@ internal fun PppoeUserAccountCard(
                                 color = statusColor,
                                 fontWeight = FontWeight.Bold,
                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (displayedIp.isNotBlank()) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = "IP: $displayedIp",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontFamily = JetBrainsMonoFontFamily,
+                        modifier = Modifier.weight(1f)
+                    )
+                    if (canOpenRouterRemote) {
+                        IconButton(
+                            onClick = { onOpenRouter(displayedIp) },
+                            modifier = Modifier.size(30.dp).testTag("dashboard_router_remote_${subscriber.subscriberKey}")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Router,
+                                contentDescription = "Open router at ${displayedIp}:8080",
+                                tint = RoyalBlue,
+                                modifier = Modifier.size(18.dp)
                             )
                         }
                     }
