@@ -113,7 +113,7 @@ jobs:
           set -euo pipefail
           JAVA_VER_OUT="$(java -version 2>&1)"
           printf '%s\n' "${JAVA_VER_OUT}"
-          if ! printf '%s\n' "${JAVA_VER_OUT}" | grep -Eq 'version "21(\.|")'; then
+          if ! printf '%s\n' "${JAVA_VER_OUT}" | grep -Eq 'version "25(\.|")'; then
             echo "ERROR: Expected Java 25 before starting Firebase Emulator, got: ${JAVA_VER_OUT}" >&2
             exit 1
           fi
