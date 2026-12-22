@@ -205,6 +205,8 @@ data class SyncedSubscriber(
     // Panel identity fields are distinct from the PPPoE ID/IP.
     val clientCode: String = "",
     val panelCustomerId: String = "",
+    val connectionDate: String = "",
+    val address: String = "",
     val customerName: String = "",
     val phoneNumber: String = "",
     val packageName: String = "",
