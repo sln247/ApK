@@ -128,8 +128,8 @@ class AdminSyncRepository(
     }
 
     @OptIn(ExperimentalCoroutinesApi::class)
-    fun observeSyncedSubscribers(): Flow<List<SyncedSubscriber>> {
-        val cloudFlow = FirestoreCacheManager.cacheEpoch.flatMapLatest {
+    fun observeSyncedSubscribers(): Flow<List<SyncedSubscriber>> =
+        FirestoreCacheManager.cacheEpoch.flatMapLatest {
             flow {
                 val firestore = currentDb()
                 if (firestore == null) {
@@ -141,95 +141,28 @@ class AdminSyncRepository(
                     emit(emptyList())
                     return@flow
                 }
-                // The global collection is shared by the ecosystem. Scope admin
-                // dashboard reads to documents owned by the signed-in admin.
+                // Cloud Connect Firestore is the sole dashboard data source.
+                // Local snapshots may be retained as cache, but never supplement
+                // or override the live subscriber/monitoring stream.
                 val colRef = firestore.collection("subscribers")
                     .whereEqualTo("syncedByAdminUid", adminUid)
                 emitAll(
                     colRef.snapshots()
                         .map { snapshot ->
-                            val rawList = snapshot.toObjects(
+                            snapshot.toObjects(
                                 SyncedSubscriber::class.java,
                                 DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
                             )
-                            val store = localStore
-                            val filtered = if (store != null && store.hasAuthoritativeSyncSnapshot()) {
-                                val allowed = store.getAuthoritativeKeysSnapshot()
-                                rawList.filter { it.subscriberKey in allowed }
-                            } else {
-                                rawList
-                            }
-                            filtered
                                 .distinctBy { it.subscriberKey }
                                 .sortedBy { it.subscriberKey }
                         }
                         .distinctUntilChanged()
-                        .onEach { list ->
-                            if (list.isNotEmpty()) localStore?.mirrorSyncedSubscribers(list)
-                        }
                         .catch { error ->
                             unwrapFirestoreFlowError(error, OperationType.LIST, "subscribers")
                         }
                 )
             }
-        }
-        val localFlow = localStore?.observeLocalSubscribers() ?: flowOf(emptyList())
-        return combine(cloudFlow, localFlow) { cloud, local ->
-            val store = localStore
-            val allowed = if (store != null && store.hasAuthoritativeSyncSnapshot()) {
-                store.getAuthoritativeKeysSnapshot()
-            } else {
-                null
-            }
-            val mergedByKey = linkedMapOf<String, SyncedSubscriber>()
-            local.forEach { sub ->
-                if (allowed == null || sub.subscriberKey in allowed) {
-                    mergedByKey[sub.subscriberKey] = sub
-                }
-            }
-            cloud.forEach { c ->
-                if (allowed != null && c.subscriberKey !in allowed) return@forEach
-                val existing = mergedByKey[c.subscriberKey]
-                val cloudHasNoMonitoringRecord = !c.hasMonitoringSnapshot &&
-                    c.monitoringStatus.isBlank() &&
-                    c.monitoringUpdatedAtMs <= 0L
-                val cloudHasOlderMonitoring = existing != null &&
-                    existing.hasMonitoringSnapshot &&
-                    c.monitoringUpdatedAtMs > 0L &&
-                    existing.monitoringUpdatedAtMs > c.monitoringUpdatedAtMs
-                mergedByKey[c.subscriberKey] = if (existing != null && existing.hasMonitoringSnapshot && (cloudHasNoMonitoringRecord || cloudHasOlderMonitoring)) {
-                    c.copy(
-                        connectionDate = c.connectionDate.ifBlank { existing.connectionDate },
-                        address = c.address.ifBlank { existing.address },
-                        zoneArea = c.zoneArea.ifBlank { existing.zoneArea },
-                        activeOnline = existing.activeOnline,
-                        hasMonitoringSnapshot = true,
-                        monitoringStatus = existing.monitoringStatus,
-                        liveIp = c.liveIp.ifBlank { existing.liveIp },
-                        uptime = c.uptime.ifBlank { existing.uptime },
-                        callerIdMac = c.callerIdMac.ifBlank { existing.callerIdMac },
-                        rxRate = c.rxRate.ifBlank { existing.rxRate },
-                        txRate = c.txRate.ifBlank { existing.txRate },
-                        rxTotal = c.rxTotal.ifBlank { existing.rxTotal },
-                        txTotal = c.txTotal.ifBlank { existing.txTotal },
-                        nasInterface = c.nasInterface.ifBlank { existing.nasInterface },
-                        pingDetails = c.pingDetails.ifBlank { existing.pingDetails },
-                        peakRxRate = IspRateUtils.pickHigherRate(c.peakRxRate, existing.peakRxRate),
-                        peakTxRate = IspRateUtils.pickHigherRate(c.peakTxRate, existing.peakTxRate),
-                        monitoringUpdatedAtMs = maxOf(c.monitoringUpdatedAtMs, existing.monitoringUpdatedAtMs),
-                        trafficSamplesCsv = if (c.monitoringUpdatedAtMs >= existing.monitoringUpdatedAtMs && c.trafficSamplesCsv.isNotBlank()) {
-                            c.trafficSamplesCsv
-                        } else {
-                            existing.trafficSamplesCsv.ifBlank { c.trafficSamplesCsv }
-                        }
-                    )
-                } else {
-                    c
-                }
-            }
-            mergedByKey.values.sortedBy { it.subscriberKey }
         }.distinctUntilChanged()
-    }
 
     suspend fun refreshSubscribersFromCloud(): Result<Int> {
         val currentUser = currentAuth()?.currentUser ?: return Result.success(0)
