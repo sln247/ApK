@@ -417,6 +417,8 @@ export class CloudSyncEngine {
     const accountRef = this.db.collection("cloud_accounts").doc(userId);
     const panelRef = accountRef.collection("panels").doc(panelId);
     const panelSubsCol = panelRef.collection("subscribers");
+    const activePanelSnapshot = await panelRef.get();
+    const previousActiveBatchId = String(activePanelSnapshot.get("lastSyncBatchId") || "");
 
     let batch = this.db.batch();
     let ops = 0;
@@ -527,12 +529,12 @@ export class CloudSyncEngine {
           ? {
               subscriberKey: row.subscriberKey,
               syncedByAdminUid: userId,
-              ...(syncBatchId ? { syncBatchId: "" } : {}),
+              ...(syncBatchId ? { syncBatchId: "", previousSyncBatchId: previousActiveBatchId } : {}),
               updatedAt: FieldValue.serverTimestamp(),
             }
           : {
               subscriberKey: row.subscriberKey,
-              ...(syncBatchId ? { syncBatchId } : {}),
+              ...(syncBatchId ? { syncBatchId, previousSyncBatchId: previousActiveBatchId } : {}),
               subscriberId: row.subscriberId,
               clientCode: row.clientCode || "",
               ...(row.panelCustomerId ? { panelCustomerId: row.panelCustomerId } : {}),
