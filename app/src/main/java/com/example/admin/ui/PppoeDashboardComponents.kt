@@ -125,6 +125,10 @@ internal fun PppoeUserAccountCard(
     onOpenPanelPage: () -> Unit,
     onOpenRouter: (String) -> Unit
 ) {
+    val status = ConnectionStatus.fromRaw(subscriber.connectionStatus)
+    val isExpired = remember(subscriber.connectionStatus, subscriber.billingCycle) {
+        PppoeDashboardViewModel.isSubscriberExpired(subscriber)
+    }
     val monitoringState = remember(
         subscriber.hasMonitoringSnapshot,
         subscriber.monitoringStatus,
