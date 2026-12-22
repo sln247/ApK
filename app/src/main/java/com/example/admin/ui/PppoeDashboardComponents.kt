@@ -139,6 +139,7 @@ internal fun PppoeUserAccountCard(
     onOpenRouter: (String) -> Unit
 ) {
     val status = ConnectionStatus.fromRaw(subscriber.connectionStatus)
+    val isSuspended = status == ConnectionStatus.SUSPENDED
     val isExpired = remember(subscriber.connectionStatus, subscriber.billingCycle) {
         PppoeDashboardViewModel.isSubscriberExpired(subscriber)
     }
