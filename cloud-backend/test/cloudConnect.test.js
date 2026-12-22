@@ -2393,6 +2393,7 @@ test("phase 3: header precedence, concurrent sync coalescing, monitoring-only pr
       .doc(connected.panelId)
       .get();
     assert.equal(panelDoc.get("offlineCount"), 1);
+    assert.equal(panelDoc.get("lastSyncBatchId"), `sync_${t1}`); // empty Client List must not replace the active customer snapshot
     assert.equal(panelDoc.get("monitoringComplete"), false);
     assert.equal(panelDoc.get("isStale"), true);
     assert.equal(panelDoc.get("monitoringFreshness"), "STALE");
