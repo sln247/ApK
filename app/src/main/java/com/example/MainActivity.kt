@@ -62,6 +62,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.draw.alpha
+import androidx.compose.foundation.layout.size
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -378,6 +381,7 @@ private fun RocketIspApp(
         )
     )
     var activePortal by rememberSaveable { mutableStateOf(PortalTab.CLOUD_PANEL) }
+    var isRouterPagePreloading by remember { mutableStateOf(false) }
     var showAdminSyncDialog by remember { mutableStateOf(false) }
     var showVersionCheckScreen by remember { mutableStateOf(false) }
     var adminSyncInitialTab by remember { mutableStateOf(AdminSyncTab.SYNC) }
@@ -810,8 +814,10 @@ private fun RocketIspApp(
                             }
                         },
                         onOpenRouterUrl = { routerUrl ->
-                            activePortal = PortalTab.BROWSER
-                            browserWebViewHolder.loadUrl(routerUrl)
+                            if (routerUrl.isNotBlank()) {
+                                isRouterPagePreloading = true
+                                browserWebViewHolder.loadUrl(routerUrl)
+                            }
                         },
                         onOpenAdminSync = {
                             adminSyncInitialTab = AdminSyncTab.SYNC
@@ -863,11 +869,21 @@ private fun RocketIspApp(
                     )
                 }
 
-                if (activePortal == PortalTab.BROWSER) {
+                if (activePortal == PortalTab.BROWSER || isRouterPagePreloading) {
                     IspBrowserScreen(
                         browserHolder = browserWebViewHolder,
                         onShowMessage = { msg -> viewModel.emitSnackbar(msg) },
-                        modifier = Modifier.fillMaxSize()
+                        onInitialPageReady = {
+                            if (isRouterPagePreloading) {
+                                isRouterPagePreloading = false
+                                activePortal = PortalTab.BROWSER
+                            }
+                        },
+                        modifier = if (isRouterPagePreloading) {
+                            Modifier.size(1.dp).alpha(0f)
+                        } else {
+                            Modifier.fillMaxSize()
+                        }
                     )
                 }
             }
