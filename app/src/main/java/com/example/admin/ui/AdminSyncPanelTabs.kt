@@ -71,14 +71,10 @@ import com.example.ui.theme.StatusWarning
 @Composable
 internal fun AdminSyncMainPanelTab(
     isBusy: Boolean,
-    extractedRows: List<ExtractedMainPanelSubscriber>,
     subscribers: List<SyncedSubscriber>,
     canFreshResync: Boolean,
-    onCaptureFromMainPanel: () -> Unit,
-    onClearCaptured: () -> Unit,
-    onSyncCaptured: (String) -> Unit,
     onApplyBatchPassword: (String) -> Unit,
-    onSyncLocalToCloud: () -> Unit,
+    onSyncCloudNow: () -> Unit,
     onDeleteSubscriber: (SyncedSubscriber) -> Unit,
     onDeleteAllSubscribers: (freshResync: Boolean) -> Unit,
     onUnlinkCustomer: (SyncedSubscriber) -> Unit,
@@ -95,7 +91,6 @@ internal fun AdminSyncMainPanelTab(
         onSuccess: () -> Unit
     ) -> Unit
 ) {
-    var defaultPass by remember { mutableStateOf(MainPanelDomBridge.defaultPppoePortalPassword()) }
     var batchUnclaimedPass by remember { mutableStateOf(MainPanelDomBridge.defaultPppoePortalPassword()) }
     var showAddForm by remember { mutableStateOf(false) }
     var subscriberPendingDelete by remember { mutableStateOf<SyncedSubscriber?>(null) }
@@ -337,7 +332,7 @@ internal fun AdminSyncMainPanelTab(
                     ) {
                         if (subscribers.isNotEmpty()) {
                             OutlinedButton(
-                                onClick = onSyncLocalToCloud,
+                                onClick = onSyncCloudNow,
                                 enabled = !isBusy,
                                 colors = ButtonDefaults.outlinedButtonColors(contentColor = colorScheme.primary),
                                 modifier = Modifier
