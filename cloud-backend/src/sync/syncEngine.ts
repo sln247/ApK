@@ -543,8 +543,8 @@ export class CloudSyncEngine {
               connectionType: row.connectionType,
               ipAddress: row.ipAddress,
               macAddress: row.macAddress,
-              connectionDate: row.connectionDate,
-              address: row.address,
+              ...(row.connectionDate ? { connectionDate: row.connectionDate } : {}),
+              ...(row.address ? { address: row.address } : {}),
               isMonitoringOnly,
               updatedAt: FieldValue.serverTimestamp(),
             };
