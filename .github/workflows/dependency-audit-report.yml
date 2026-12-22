@@ -1,0 +1,42 @@
+name: Isolated Dependency Audit Report
+
+on:
+  push:
+    branches:
+      - audit/dependency-report-2026-12-22
+    paths:
+      - ".github/workflows/dependency-audit-report.yml"
+      - "cloud-backend/package.json"
+      - "cloud-backend/package-lock.json"
+
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: cloud-backend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: cloud-backend/package-lock.json
+      - name: Install exact locked dependencies
+        run: npm ci
+      - name: Generate full npm audit JSON
+        shell: bash
+        run: |
+          npm audit --json > npm-audit.json || audit_exit=$?
+          echo "npm audit exit code: ${audit_exit:-0}"
+          node -e "const a=require('./npm-audit.json'); console.log(JSON.stringify(a.metadata?.vulnerabilities ?? {}, null, 2))"
+      - name: Upload audit report
+        uses: actions/upload-artifact@v4
+        with:
+          name: rocket-cloud-backend-npm-audit-json
+          path: cloud-backend/npm-audit.json
+          if-no-files-found: error
+          retention-days: 7
