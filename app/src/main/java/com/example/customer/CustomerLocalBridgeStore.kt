@@ -1478,6 +1478,8 @@ class CustomerLocalBridgeStore(private val storageFile: File) {
                         linkedUserId = o.optString("linkedUserId"),
                         syncedByAdminUid = o.optString("syncedByAdminUid"),
                         rawPanelStatus = o.optString("rawPanelStatus"),
+                        connectionDate = o.optString("connectionDate"),
+                        address = o.optString("address"),
                         zoneArea = o.optString("zoneArea"),
                         subZoneBox = o.optString("subZoneBox"),
                         connectionType = o.optString("connectionType"),
@@ -1640,6 +1642,8 @@ class CustomerLocalBridgeStore(private val storageFile: File) {
                         .put("linkedUserId", s.linkedUserId)
                         .put("syncedByAdminUid", s.syncedByAdminUid)
                         .put("rawPanelStatus", s.rawPanelStatus)
+                        .put("connectionDate", s.connectionDate)
+                        .put("address", s.address)
                         .put("zoneArea", s.zoneArea)
                         .put("subZoneBox", s.subZoneBox)
                         .put("connectionType", s.connectionType)
