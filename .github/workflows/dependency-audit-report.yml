@@ -49,6 +49,7 @@ jobs:
           npm audit --json > npm-audit.json || audit_exit=$?
           echo "npm audit exit code: ${audit_exit:-0}"
           node -e "const a=require('./npm-audit.json'); console.log(JSON.stringify(a.metadata?.vulnerabilities ?? {}, null, 2))"
+          if [ "${audit_exit:-0}" -ne 0 ]; then exit "${audit_exit}"; fi
       - name: Verify Node 22 production dependency runtime
         uses: actions/setup-node@v4
         with:
@@ -58,6 +59,7 @@ jobs:
           npm ci --omit=dev
           node --test test/cloudConnect.test.js
       - name: Upload audit report
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: rocket-cloud-backend-npm-audit-json
