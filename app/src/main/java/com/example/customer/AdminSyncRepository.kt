@@ -158,18 +158,26 @@ class AdminSyncRepository(
                                         if (syncBatchId.isBlank()) {
                                             flowOf(emptyList<SyncedSubscriber>())
                                         } else {
-                                            firestore.collection("subscribers")
+                                            val currentBatch = firestore.collection("subscribers")
                                                 .whereEqualTo("syncBatchId", syncBatchId)
                                                 .snapshots()
-                                                .map { snapshot ->
-                                                    snapshot.toObjects(
+                                            val previousBatch = firestore.collection("subscribers")
+                                                .whereEqualTo("previousSyncBatchId", syncBatchId)
+                                                .snapshots()
+                                            combine(currentBatch, previousBatch) { currentSnapshot, previousSnapshot ->
+                                                (
+                                                    currentSnapshot.toObjects(
+                                                        SyncedSubscriber::class.java,
+                                                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                                                    ) + previousSnapshot.toObjects(
                                                         SyncedSubscriber::class.java,
                                                         DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
                                                     )
-                                                        .filter { it.syncedByAdminUid == adminUid }
-                                                        .distinctBy { it.subscriberKey }
-                                                        .sortedBy { it.subscriberKey }
-                                                }
+                                                )
+                                                    .filter { it.syncedByAdminUid == adminUid }
+                                                    .distinctBy { it.subscriberKey }
+                                                    .sortedBy { it.subscriberKey }
+                                            }
                                         }
                                     }
                             }
