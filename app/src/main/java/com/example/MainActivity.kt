@@ -407,26 +407,8 @@ private fun RocketIspApp(
         isWebViewReadyToMount = true
     }
 
-    var askedPostNotifications by rememberSaveable { mutableStateOf(false) }
-    val notificationPermissionLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.RequestPermission()
-    ) { _ ->
-        MonitoringBackgroundSyncService.start(appContext)
-    }
-
-    LaunchedEffect(uiState.autoSyncedCount, uiState.isAdminCloudConnected) {
-        if (uiState.autoSyncedCount > 0 || uiState.isAdminCloudConnected) {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-                ContextCompat.checkSelfPermission(appContext, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED &&
-                !askedPostNotifications
-            ) {
-                askedPostNotifications = true
-                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-            } else {
-                MonitoringBackgroundSyncService.start(appContext)
-            }
-        }
-    }
+    // Customer and monitoring data now arrive through Cloud Connect Firestore listeners.
+    // Do not start the legacy device-side ISP Panel polling service.
 
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
@@ -844,25 +826,21 @@ private fun RocketIspApp(
                                     note = appContext.getString(R.string.dashboard_refresh_offline)
                                 )
                             } else {
-                                val syncResult = viewModel.synchronizeClientListEndpoint(
-                                    webViewFallbackFetcher = buildClientListWebViewFallback(),
-                                    monitoringWebViewFallback = buildMonitoringWebViewFallback()
+                                cloudConnectRepo.triggerServerSync().fold(
+                                    onSuccess = { message ->
+                                        PanelRefreshOutcome(
+                                            panelSyncedCount = 0,
+                                            alreadySyncedAuthoritatively = true,
+                                            note = message
+                                        )
+                                    },
+                                    onFailure = { error ->
+                                        PanelRefreshOutcome(
+                                            panelSyncedCount = 0,
+                                            note = error.message ?: "Cloud Connect sync failed."
+                                        )
+                                    }
                                 )
-                                when {
-                                    syncResult.success -> PanelRefreshOutcome(
-                                        panelSyncedCount = syncResult.syncedCount,
-                                        alreadySyncedAuthoritatively = true
-                                    )
-                                    syncResult.needsPanelLogin -> PanelRefreshOutcome(
-                                        panelSyncedCount = 0,
-                                        note = appContext.getString(R.string.dashboard_refresh_open_panel_hint)
-                                    )
-                                    else -> PanelRefreshOutcome(
-                                        panelSyncedCount = 0,
-                                        note = syncResult.errorMessage
-                                            ?: appContext.getString(R.string.dashboard_refresh_open_panel_hint)
-                                    )
-                                }
                             }
                         },
                         modifier = Modifier.fillMaxSize()
