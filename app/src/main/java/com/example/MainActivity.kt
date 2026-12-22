@@ -109,7 +109,6 @@ import com.example.updater.InAppUpdateDialog
 import com.example.updater.InAppUpdateManager
 import com.example.updater.VersionCheckDialog
 import com.example.webview.DownloadHelper
-import com.example.webview.HeadlessPanelExtractor
 import com.example.webview.RocketWebViewContainer
 import com.example.webview.UrlPolicy
 import com.example.webview.WebViewHolder
@@ -696,86 +695,6 @@ private fun RocketIspApp(
                 }
 
                 if (activePortal == PortalTab.PPPOE_DASHBOARD) {
-                    val buildClientListWebViewFallback: () -> (suspend () -> AutoSyncSnapshot?) = {
-                        suspend {
-                            val currentUrl = withContext(Dispatchers.Main) {
-                                webViewHolder.webView?.url.orEmpty()
-                            }
-                            val currentHost = runCatching {
-                                Uri.parse(currentUrl).host.orEmpty()
-                            }.getOrDefault("")
-                            val isPanelReady = currentUrl.isNotBlank() &&
-                                UrlPolicy.isTrustedHost(currentHost) &&
-                                !UrlPolicy.isLoginPageUrl(currentUrl)
-                            val monUrl = uiState.lastActiveMonitoringUrl.ifBlank { UrlPolicy.ACTIVE_MONITORING_URL }
-                            if (!isPanelReady) {
-                                HeadlessPanelExtractor.extractSnapshot(
-                                    context = appContext,
-                                    targetUrl = UrlPolicy.CLIENT_LIST_URL,
-                                    preferredClientListUrl = UrlPolicy.CLIENT_LIST_URL,
-                                    preferredMonitoringUrl = monUrl
-                                )
-                            } else {
-                                val waiter = viewModel.beginWebViewFallbackWaiter()
-                                val jsTriggered = withContext(Dispatchers.Main) {
-                                    val wv = webViewHolder.webView
-                                    if (wv == null) {
-                                        false
-                                    } else {
-                                        webViewHolder.evaluateJs(
-                                            MainPanelDomBridge.buildAutoSyncSnapshotJs(
-                                                includeSameOriginDiscovery = true,
-                                                forceRefetchCurrentUrl = true,
-                                                preferredClientListUrl = UrlPolicy.CLIENT_LIST_URL,
-                                                preferredMonitoringUrl = monUrl
-                                            )
-                                        ) { evalResult ->
-                                            if (evalResult == "\"login_page\"" || evalResult == "\"error\"" || evalResult == "null") {
-                                                viewModel.cancelWebViewFallbackWaiter()
-                                            }
-                                        }
-                                        true
-                                    }
-                                }
-                                if (!jsTriggered) {
-                                    viewModel.cancelWebViewFallbackWaiter()
-                                    HeadlessPanelExtractor.extractSnapshot(
-                                        context = appContext,
-                                        targetUrl = UrlPolicy.CLIENT_LIST_URL,
-                                        preferredClientListUrl = UrlPolicy.CLIENT_LIST_URL,
-                                        preferredMonitoringUrl = monUrl
-                                    )
-                                } else {
-                                    val quickSnap = withTimeoutOrNull(9500L) {
-                                        waiter.await()
-                                    } ?: run {
-                                        viewModel.cancelWebViewFallbackWaiter()
-                                        null
-                                    }
-                                    if (quickSnap != null && quickSnap.subscribers.isNotEmpty()) {
-                                        quickSnap
-                                    } else {
-                                        HeadlessPanelExtractor.extractSnapshot(
-                                            context = appContext,
-                                            targetUrl = UrlPolicy.CLIENT_LIST_URL,
-                                            preferredClientListUrl = UrlPolicy.CLIENT_LIST_URL,
-                                            preferredMonitoringUrl = monUrl
-                                        ) ?: quickSnap
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    val buildMonitoringWebViewFallback: () -> (suspend () -> List<com.example.customer.ActiveMonitoringEntry>) = {
-                        suspend {
-                            val monUrl = uiState.lastActiveMonitoringUrl.ifBlank { UrlPolicy.ACTIVE_MONITORING_URL }
-                            HeadlessPanelExtractor.extractMonitoringEntries(
-                                context = appContext,
-                                monitoringUrl = monUrl
-                            )
-                        }
-                    }
-
                     PppoeDashboardScreen(
                         pendingTxnCount = uiState.pendingTxnCount,
                         unreadChatCount = uiState.unreadChatCount,
