@@ -238,8 +238,8 @@ test("ISP panel parsers fail closed on unknown layouts and map compact headers s
   // Exact live ISP panel Client List header shape (including its leading checkbox column).
   const liveClientLayoutHtml = `
     <table id="tblMACResellerClients">
-      <thead><tr><th></th><th>C.Code</th><th>ID/IP</th><th>Password</th><th>Client Name</th><th>Mobile</th><th>Zone</th><th>Conn.Type</th><th>ClientType</th><th>Package/Speed</th><th>R.Days</th><th>M.Bill</th><th>MACAddress</th><th>Server</th><th>B.Status</th><th>M.Status</th><th>Action</th></tr></thead>
-      <tbody><tr><td></td><td>CC-TEST</td><td>test_user01</td><td></td><td>Test Subscriber</td><td>01700000000</td><td>North Zone</td><td>Optical Fiber</td><td>Home</td><td>10MB-INT/5MB</td><td>2</td><td>500</td><td>AA:BB:CC:DD:EE:FF</td><td>ROCKET-ACESS</td><td>Active</td><td></td><td><a href="/MACResellerClient/Details/2970">Details</a></td></tr></tbody>
+      <thead><tr><th></th><th>C.Code</th><th>ID/IP</th><th>Password</th><th>Client Name</th><th>Mobile</th><th>Connection Date</th><th>Address</th><th>Zone</th><th>Conn.Type</th><th>ClientType</th><th>Package/Speed</th><th>R.Days</th><th>M.Bill</th><th>MACAddress</th><th>Server</th><th>B.Status</th><th>M.Status</th><th>Action</th></tr></thead>
+      <tbody><tr><td></td><td>CC-TEST</td><td>test_user01</td><td></td><td>Test Subscriber</td><td>01700000000</td><td>2022-03-14</td><td>House 12, Road 4</td><td>North Zone</td><td>Optical Fiber</td><td>Home</td><td>10MB-INT/5MB</td><td>2</td><td>500</td><td>AA:BB:CC:DD:EE:FF</td><td>ROCKET-ACESS</td><td>Active</td><td></td><td><a href="/MACResellerClient/Details/2970">Details</a></td></tr></tbody>
     </table>
   `;
   const liveClient = extractSubscribersFromHtml(liveClientLayoutHtml);
@@ -248,6 +248,8 @@ test("ISP panel parsers fail closed on unknown layouts and map compact headers s
   assert.equal(liveClient[0].clientCode, "CC-TEST");
   assert.equal(liveClient[0].panelCustomerId, "2970");
   assert.equal(liveClient[0].packageName, "10MB-INT/5MB");
+  assert.equal(liveClient[0].connectionDate, "2022-03-14");
+  assert.equal(liveClient[0].address, "House 12, Road 4");
   assert.equal(liveClient[0].monthlyFeeBdt, 500);
   assert.equal(liveClient[0].connectionType, "Optical Fiber");
   assert.equal(liveClient[0].zoneArea, "North Zone");
@@ -1965,6 +1967,23 @@ test("CloudSyncEngine tracks unknown/totalMonitored/unmonitored, guards stale up
         monitoringStatus: "Online",
         monitoringUpdatedAtMs: olderTs,
       },
+      // Existing customer visible only in Active Monitoring must not enter the authoritative Client List batch.
+      "subscribers/u_mon_only": {
+        subscriberKey: "u_mon_only",
+        subscriberId: "u_mon_only",
+        customerName: "Previously Synced",
+        syncedByAdminUid: "admin_fresh",
+        linkedUserId: "",
+        claimToken: "",
+      },
+      "subscribers/u_stale": {
+        subscriberKey: "u_stale",
+        subscriberId: "u_stale",
+        customerName: "Stale Previous Row",
+        syncedByAdminUid: "admin_fresh",
+        syncBatchId: "sync_old",
+        previousSyncBatchId: "",
+      },
     });
 
     let failSync = false;
@@ -2101,6 +2120,24 @@ test("CloudSyncEngine tracks unknown/totalMonitored/unmonitored, guards stale up
     assert.equal(connected.totalMonitored, 2);
     assert.equal(connected.unmonitoredCount, 2); // u_absent_keep + u_unmon
 
+    const activePanelRef = db.collection("cloud_accounts").doc("admin_fresh")
+      .collection("panels").doc(connected.panelId);
+    const activePanelDoc = await activePanelRef.get();
+    const activeBatchId = activePanelDoc.get("lastSyncBatchId");
+    assert.equal(activeBatchId, `sync_${freshTs}`);
+    for (const key of ["u_newer", "u_absent_keep", "u_unmon"]) {
+      const batchDoc = await db.collection("subscribers").doc(key).get();
+      assert.equal(batchDoc.get("syncBatchId"), activeBatchId);
+      assert.equal(batchDoc.get("previousSyncBatchId"), "");
+    }
+    const staleOldDoc = await db.collection("subscribers").doc("u_stale").get();
+    assert.equal(staleOldDoc.exists, true);
+    assert.equal(staleOldDoc.get("syncBatchId"), "sync_old"); // preserved, but not part of the active batch
+    const currentBatchDocs = await db.collection("subscribers").where("syncBatchId", "==", activeBatchId).get();
+    const previousBatchDocs = await db.collection("subscribers").where("previousSyncBatchId", "==", activeBatchId).get();
+    const visibleKeys = [...new Set([...currentBatchDocs.docs, ...previousBatchDocs.docs].map((doc) => doc.id))].sort();
+    assert.deepEqual(visibleKeys, ["u_absent_keep", "u_newer", "u_unmon"]);
+
     // Stale incoming row did NOT overwrite u_newer
     const newerDoc = await db.collection("subscribers").doc("u_newer").get();
     assert.equal(newerDoc.get("activeOnline"), true);
@@ -2119,9 +2156,10 @@ test("CloudSyncEngine tracks unknown/totalMonitored/unmonitored, guards stale up
     assert.equal(unmonDoc.get("monitoringStatus"), "");
     assert.equal(unmonDoc.get("monitoringUpdatedAtMs"), undefined);
 
-    // A monitoring-only row for an unknown subscriber must not create a synthetic customer profile.
+    // Monitoring-only telemetry for an existing customer is retained but excluded from the authoritative client batch.
     const monOnlyDoc = await db.collection("subscribers").doc("u_mon_only").get();
-    assert.equal(monOnlyDoc.exists, false);
+    assert.equal(monOnlyDoc.exists, true);
+    assert.equal(monOnlyDoc.get("syncBatchId"), "");
     const monOnlyPanelDoc = await db
       .collection("cloud_accounts")
       .doc("admin_fresh")
@@ -2130,11 +2168,14 @@ test("CloudSyncEngine tracks unknown/totalMonitored/unmonitored, guards stale up
       .collection("subscribers")
       .doc("u_mon_only")
       .get();
-    assert.equal(monOnlyPanelDoc.exists, false);
+    assert.equal(monOnlyPanelDoc.exists, true);
+    assert.equal(monOnlyPanelDoc.get("syncBatchId"), "");
 
     // Simulate sync failure -> preserves last valid counts & flags stale on /v1/cloud/status
     failSync = true;
     await assert.rejects(() => engine.syncPanelWithRetry("admin_fresh", connected.panelId, "TEST", 1));
+    const panelAfterFailure = await activePanelRef.get();
+    assert.equal(panelAfterFailure.get("lastSyncBatchId"), activeBatchId);
 
     const fakeAuth = {
       async verifyIdToken() {
@@ -2356,6 +2397,8 @@ test("phase 3: header precedence, concurrent sync coalescing, monitoring-only pr
       .doc(connected.panelId)
       .get();
     assert.equal(panelDoc.get("offlineCount"), 1);
+    assert.equal(panelDoc.get("subscriberCount"), 1); // empty Client List preserves last authoritative total
+    assert.equal(panelDoc.get("lastSyncBatchId"), `sync_${t1}`); // empty Client List must not replace the active customer snapshot
     assert.equal(panelDoc.get("monitoringComplete"), false);
     assert.equal(panelDoc.get("isStale"), true);
     assert.equal(panelDoc.get("monitoringFreshness"), "STALE");

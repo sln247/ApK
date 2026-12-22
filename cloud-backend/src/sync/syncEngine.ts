@@ -417,6 +417,8 @@ export class CloudSyncEngine {
     const accountRef = this.db.collection("cloud_accounts").doc(userId);
     const panelRef = accountRef.collection("panels").doc(panelId);
     const panelSubsCol = panelRef.collection("subscribers");
+    const activePanelSnapshot = await panelRef.get();
+    const previousActiveBatchId = String(activePanelSnapshot.get("lastSyncBatchId") || "");
 
     let batch = this.db.batch();
     let ops = 0;
@@ -425,6 +427,14 @@ export class CloudSyncEngine {
     let unknownCount = 0;
     let unmonitoredCount = 0;
     const monitoringComplete = snapshot.monitoringComplete !== false;
+    const isTransientEmpty =
+      snapshot.subscribers.length === 0 && Object.keys(snapshot.monitoringByKey).length === 0;
+    const effectiveMonitoringComplete = monitoringComplete && !isTransientEmpty;
+    // Only a complete, non-empty panel snapshot becomes the dashboard's authoritative row set.
+    const syncBatchId =
+      effectiveMonitoringComplete && snapshot.subscribers.length > 0
+        ? `sync_${snapshot.fetchedAtMs}`
+        : "";
 
     const flushBatch = async () => {
       if (ops > 0) {
@@ -471,6 +481,8 @@ export class CloudSyncEngine {
           connectionType: "",
           ipAddress: mon.liveIp,
           macAddress: mon.callerIdMac,
+          connectionDate: "",
+          address: "",
         },
         mon,
         isMonitoringOnly: true,
@@ -520,10 +532,12 @@ export class CloudSyncEngine {
           ? {
               subscriberKey: row.subscriberKey,
               syncedByAdminUid: userId,
+              ...(syncBatchId ? { syncBatchId: "", previousSyncBatchId: previousActiveBatchId } : {}),
               updatedAt: FieldValue.serverTimestamp(),
             }
           : {
               subscriberKey: row.subscriberKey,
+              ...(syncBatchId ? { syncBatchId, previousSyncBatchId: previousActiveBatchId } : {}),
               subscriberId: row.subscriberId,
               clientCode: row.clientCode || "",
               ...(row.panelCustomerId ? { panelCustomerId: row.panelCustomerId } : {}),
@@ -543,6 +557,8 @@ export class CloudSyncEngine {
               connectionType: row.connectionType,
               ipAddress: row.ipAddress,
               macAddress: row.macAddress,
+              ...(row.connectionDate ? { connectionDate: row.connectionDate } : {}),
+              ...(row.address ? { address: row.address } : {}),
               isMonitoringOnly,
               updatedAt: FieldValue.serverTimestamp(),
             };
@@ -621,9 +637,6 @@ export class CloudSyncEngine {
     await flushBatch();
 
     const totalMonitored = onlineCount + offlineCount + unknownCount;
-    const isTransientEmpty =
-      snapshot.subscribers.length === 0 && Object.keys(snapshot.monitoringByKey).length === 0;
-    const effectiveMonitoringComplete = monitoringComplete && !isTransientEmpty;
     const freshness = effectiveMonitoringComplete ? "FRESH" : "STALE";
     const statusNote = isTransientEmpty
       ? snapshot.monitoringError || "ISP Panel returned an empty snapshot; previous valid counts preserved."
@@ -635,8 +648,11 @@ export class CloudSyncEngine {
         credentialStatus: "VAULT_ENCRYPTED",
         lastSuccessfulConnectionMs: snapshot.fetchedAtMs,
         lastSyncAtMs: snapshot.fetchedAtMs,
+        ...(syncBatchId ? { lastSyncBatchId: syncBatchId } : {}),
         lastSyncError: "",
-        subscriberCount: snapshot.subscribers.length,
+        subscriberCount: syncBatchId
+          ? snapshot.subscribers.length
+          : Number(activePanelSnapshot.get("subscriberCount") || 0),
         onlineCount,
         offlineCount,
         unknownCount,

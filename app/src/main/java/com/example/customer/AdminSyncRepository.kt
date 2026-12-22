@@ -29,6 +29,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
@@ -128,8 +129,8 @@ class AdminSyncRepository(
     }
 
     @OptIn(ExperimentalCoroutinesApi::class)
-    fun observeSyncedSubscribers(): Flow<List<SyncedSubscriber>> {
-        val cloudFlow = FirestoreCacheManager.cacheEpoch.flatMapLatest {
+    fun observeSyncedSubscribers(): Flow<List<SyncedSubscriber>> =
+        FirestoreCacheManager.cacheEpoch.flatMapLatest {
             flow {
                 val firestore = currentDb()
                 if (firestore == null) {
@@ -141,114 +142,65 @@ class AdminSyncRepository(
                     emit(emptyList())
                     return@flow
                 }
-                // The global collection is shared by the ecosystem. Scope admin
-                // dashboard reads to documents owned by the signed-in admin.
-                val colRef = firestore.collection("subscribers")
-                    .whereEqualTo("syncedByAdminUid", adminUid)
+                // Cloud Connect Firestore is the sole dashboard data source.
+                // Read only the latest complete snapshot for the account's active panel.
+                // This excludes stale documents from older/auxiliary panel snapshots without deleting data.
+                val accountRef = firestore.collection("cloud_accounts").document(adminUid)
                 emitAll(
-                    colRef.snapshots()
-                        .map { snapshot ->
-                            val rawList = snapshot.toObjects(
-                                SyncedSubscriber::class.java,
-                                DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
-                            )
-                            val store = localStore
-                            val filtered = if (store != null && store.hasAuthoritativeSyncSnapshot()) {
-                                val allowed = store.getAuthoritativeKeysSnapshot()
-                                rawList.filter { it.subscriberKey in allowed }
+                    accountRef.snapshots()
+                        .flatMapLatest { accountSnapshot ->
+                            val activePanelId = accountSnapshot.getString("activePanelId").orEmpty()
+                            if (activePanelId.isBlank()) {
+                                flowOf(emptyList<SyncedSubscriber>())
                             } else {
-                                rawList
+                                accountRef.collection("panels").document(activePanelId).snapshots()
+                                    .flatMapLatest { panelSnapshot ->
+                                        val syncBatchId = panelSnapshot.getString("lastSyncBatchId").orEmpty()
+                                        if (syncBatchId.isBlank()) {
+                                            flowOf(emptyList<SyncedSubscriber>())
+                                        } else {
+                                            val currentBatch = firestore.collection("subscribers")
+                                                .whereEqualTo("syncBatchId", syncBatchId)
+                                                .snapshots()
+                                            val previousBatch = firestore.collection("subscribers")
+                                                .whereEqualTo("previousSyncBatchId", syncBatchId)
+                                                .snapshots()
+                                            combine(currentBatch, previousBatch) { currentSnapshot, previousSnapshot ->
+                                                (
+                                                    currentSnapshot.toObjects(
+                                                        SyncedSubscriber::class.java,
+                                                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                                                    ) + previousSnapshot.toObjects(
+                                                        SyncedSubscriber::class.java,
+                                                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                                                    )
+                                                )
+                                                    .filter { it.syncedByAdminUid == adminUid }
+                                                    .distinctBy { it.subscriberKey }
+                                                    .sortedBy { it.subscriberKey }
+                                            }
+                                        }
+                                    }
                             }
-                            filtered
-                                .distinctBy { it.subscriberKey }
-                                .sortedBy { it.subscriberKey }
                         }
                         .distinctUntilChanged()
-                        .onEach { list ->
-                            if (list.isNotEmpty()) localStore?.mirrorSyncedSubscribers(list)
-                        }
                         .catch { error ->
                             unwrapFirestoreFlowError(error, OperationType.LIST, "subscribers")
                         }
                 )
             }
-        }
-        val localFlow = localStore?.observeLocalSubscribers() ?: flowOf(emptyList())
-        return combine(cloudFlow, localFlow) { cloud, local ->
-            val store = localStore
-            val allowed = if (store != null && store.hasAuthoritativeSyncSnapshot()) {
-                store.getAuthoritativeKeysSnapshot()
-            } else {
-                null
-            }
-            val mergedByKey = linkedMapOf<String, SyncedSubscriber>()
-            local.forEach { sub ->
-                if (allowed == null || sub.subscriberKey in allowed) {
-                    mergedByKey[sub.subscriberKey] = sub
-                }
-            }
-            cloud.forEach { c ->
-                if (allowed != null && c.subscriberKey !in allowed) return@forEach
-                val existing = mergedByKey[c.subscriberKey]
-                val cloudHasNoMonitoringRecord = !c.hasMonitoringSnapshot &&
-                    c.monitoringStatus.isBlank() &&
-                    c.monitoringUpdatedAtMs <= 0L
-                val cloudHasOlderMonitoring = existing != null &&
-                    existing.hasMonitoringSnapshot &&
-                    c.monitoringUpdatedAtMs > 0L &&
-                    existing.monitoringUpdatedAtMs > c.monitoringUpdatedAtMs
-                mergedByKey[c.subscriberKey] = if (existing != null && existing.hasMonitoringSnapshot && (cloudHasNoMonitoringRecord || cloudHasOlderMonitoring)) {
-                    c.copy(
-                        connectionDate = c.connectionDate.ifBlank { existing.connectionDate },
-                        address = c.address.ifBlank { existing.address },
-                        zoneArea = c.zoneArea.ifBlank { existing.zoneArea },
-                        activeOnline = existing.activeOnline,
-                        hasMonitoringSnapshot = true,
-                        monitoringStatus = existing.monitoringStatus,
-                        liveIp = c.liveIp.ifBlank { existing.liveIp },
-                        uptime = c.uptime.ifBlank { existing.uptime },
-                        callerIdMac = c.callerIdMac.ifBlank { existing.callerIdMac },
-                        rxRate = c.rxRate.ifBlank { existing.rxRate },
-                        txRate = c.txRate.ifBlank { existing.txRate },
-                        rxTotal = c.rxTotal.ifBlank { existing.rxTotal },
-                        txTotal = c.txTotal.ifBlank { existing.txTotal },
-                        nasInterface = c.nasInterface.ifBlank { existing.nasInterface },
-                        pingDetails = c.pingDetails.ifBlank { existing.pingDetails },
-                        peakRxRate = IspRateUtils.pickHigherRate(c.peakRxRate, existing.peakRxRate),
-                        peakTxRate = IspRateUtils.pickHigherRate(c.peakTxRate, existing.peakTxRate),
-                        monitoringUpdatedAtMs = maxOf(c.monitoringUpdatedAtMs, existing.monitoringUpdatedAtMs),
-                        trafficSamplesCsv = if (c.monitoringUpdatedAtMs >= existing.monitoringUpdatedAtMs && c.trafficSamplesCsv.isNotBlank()) {
-                            c.trafficSamplesCsv
-                        } else {
-                            existing.trafficSamplesCsv.ifBlank { c.trafficSamplesCsv }
-                        }
-                    )
-                } else {
-                    c
-                }
-            }
-            mergedByKey.values.sortedBy { it.subscriberKey }
         }.distinctUntilChanged()
-    }
 
     suspend fun refreshSubscribersFromCloud(): Result<Int> {
         val currentUser = currentAuth()?.currentUser ?: return Result.success(0)
         if (!verifyAdminStatus(currentUser)) return Result.success(0)
         return try {
-            val snapshot = requireDb().collection("subscribers").get().await()
-            val rawList = snapshot.toObjects(
-                SyncedSubscriber::class.java,
-                DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
-            )
-            val store = localStore
-            val list = if (store != null && store.hasAuthoritativeSyncSnapshot()) {
-                val allowed = store.getAuthoritativeKeysSnapshot()
-                rawList.filter { it.subscriberKey in allowed }
-            } else {
-                rawList
-            }.sortedByDescending { it.updatedAt ?: Timestamp(0, 0) }
+            // Use the exact same active-batch Cloud Connect stream as Dashboard.
+            // Never count stale documents left from previous/auxiliary batches.
+            val list = observeSyncedSubscribers().first()
+                .sortedByDescending { it.updatedAt ?: Timestamp(0, 0) }
             if (list.isNotEmpty()) {
-                store?.mirrorSyncedSubscribers(list)
+                localStore?.mirrorSyncedSubscribers(list)
             }
             Result.success(list.size)
         } catch (e: CancellationException) {
@@ -453,6 +405,10 @@ class AdminSyncRepository(
                 .ifBlank { existingSnap.getString("ipAddress").orEmpty().take(64) }
             val resolvedMac = macAddress.trim().take(32)
                 .ifBlank { existingSnap.getString("macAddress").orEmpty().take(32) }
+            // Preserve existing panel-derived metadata when this upsert does not carry it.
+            // The current list endpoint does not expose connection date or street address.
+            val resolvedConnectionDate = existingSnap.getString("connectionDate").orEmpty().take(40)
+            val resolvedAddress = existingSnap.getString("address").orEmpty().take(240)
 
             val existingActiveOnline = existingSnap.getBoolean("activeOnline") ?: false
             val existingHasMon = existingSnap.getBoolean("hasMonitoringSnapshot") ?: false
@@ -569,6 +525,8 @@ class AdminSyncRepository(
                         "connectionType" to resolvedConnType,
                         "ipAddress" to resolvedIp,
                         "macAddress" to resolvedMac,
+                        "connectionDate" to resolvedConnectionDate,
+                        "address" to resolvedAddress,
                         "updatedAt" to FieldValue.serverTimestamp()
                     )
                 )
@@ -595,8 +553,8 @@ class AdminSyncRepository(
                     connectionType = resolvedConnType,
                     ipAddress = resolvedIp,
                     macAddress = resolvedMac,
-            connectionDate = resolvedConnectionDate,
-            address = resolvedAddress,
+                    connectionDate = resolvedConnectionDate,
+                    address = resolvedAddress,
                     activeOnline = existingActiveOnline,
                     hasMonitoringSnapshot = existingHasMon,
                     monitoringStatus = existingMonitoringStatus,
@@ -1386,6 +1344,8 @@ class AdminSyncRepository(
                         "connectionType" to resolvedConnType,
                         "ipAddress" to resolvedIp,
                         "macAddress" to resolvedMac,
+                        "connectionDate" to resolvedConnectionDate,
+                        "address" to resolvedAddress,
                         "activeOnline" to false,
                         "hasMonitoringSnapshot" to false,
                         "monitoringStatus" to "",
@@ -1429,6 +1389,8 @@ class AdminSyncRepository(
                         "connectionType" to resolvedConnType,
                         "ipAddress" to resolvedIp,
                         "macAddress" to resolvedMac,
+                        "connectionDate" to resolvedConnectionDate,
+                        "address" to resolvedAddress,
                         "updatedAt" to FieldValue.serverTimestamp()
                     )
                 )
@@ -1454,6 +1416,8 @@ class AdminSyncRepository(
             connectionType = resolvedConnType,
             ipAddress = resolvedIp,
             macAddress = resolvedMac,
+            connectionDate = resolvedConnectionDate,
+            address = resolvedAddress,
             activeOnline = existingSubSnap?.getBoolean("activeOnline") ?: false,
             hasMonitoringSnapshot = existingSubSnap?.getBoolean("hasMonitoringSnapshot") ?: false,
             monitoringStatus = existingSubSnap?.getString("monitoringStatus").orEmpty().take(32),

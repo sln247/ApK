@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
@@ -27,6 +28,8 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
@@ -52,8 +55,10 @@ import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -89,6 +94,8 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
@@ -170,6 +177,7 @@ fun PppoeDashboardScreen(
     val showDefaultPinGloballyState = rememberSaveable { mutableStateOf(true) }
     val perCardPinVisibility = remember { mutableStateMapOf<String, Boolean>() }
     var editingSubscriber by remember { mutableStateOf<SyncedSubscriber?>(null) }
+    var selectedCustomerDetails by remember { mutableStateOf<SyncedSubscriber?>(null) }
     var showCreateSubscriberDialog by remember { mutableStateOf(false) }
     val listState = rememberLazyListState()
     val triggerPanelRefresh = {
@@ -250,6 +258,7 @@ fun PppoeDashboardScreen(
                 lastActiveMonitoringUrl = lastActiveMonitoringUrl,
                 showDefaultPinGloballyState = showDefaultPinGloballyState,
                 perCardPinVisibility = perCardPinVisibility,
+                onOpenDetails = { selectedCustomerDetails = it },
                 onClearAllFilters = {
                     focusManager.clearFocus(force = true)
                     viewModel.clearAllFilters()
@@ -273,6 +282,13 @@ fun PppoeDashboardScreen(
                 onShowMessage = onShowMessage
             )
         }
+    }
+
+    selectedCustomerDetails?.let { subscriber ->
+        CustomerDetailsDialog(
+            subscriber = subscriber,
+            onDismiss = { selectedCustomerDetails = null }
+        )
     }
 
     if (showCreateSubscriberDialog) {
@@ -411,6 +427,7 @@ private fun DashboardUserListContent(
     lastActiveMonitoringUrl: String,
     showDefaultPinGloballyState: androidx.compose.runtime.MutableState<Boolean>,
     perCardPinVisibility: SnapshotStateMap<String, Boolean>,
+    onOpenDetails: (SyncedSubscriber) -> Unit,
     onClearAllFilters: () -> Unit,
     onOpenCloudPanel: () -> Unit,
     onOpenCloudPanelUrl: (String?) -> Unit,
@@ -917,6 +934,7 @@ private fun DashboardUserListContent(
                         }
                         onOpenCloudPanelUrl(targetUrl)
                     },
+                    onOpenDetails = { onOpenDetails(subscriber) },
                     onOpenRouter = { ipAddress ->
                         val cleanIp = ipAddress.trim().removePrefix("http://").removePrefix("https://").substringBefore("/")
                         if (cleanIp.isNotBlank() && cleanIp.none { it.isWhitespace() }) {
@@ -1595,3 +1613,130 @@ private fun DashboardKpiTile(
         }
     }
 }
+
+
+@Composable
+private fun CustomerDetailsDialog(
+    subscriber: SyncedSubscriber,
+    onDismiss: () -> Unit
+) {
+    val monitoringState = PppoeDashboardViewModel.resolveCardMonitoringState(subscriber)
+    val statusText = when (monitoringState) {
+        PppoeDashboardViewModel.CardMonitoringState.ONLINE -> "Online"
+        PppoeDashboardViewModel.CardMonitoringState.OFFLINE -> "Offline"
+        PppoeDashboardViewModel.CardMonitoringState.STALE -> "Stale"
+        PppoeDashboardViewModel.CardMonitoringState.UNKNOWN -> "Unknown"
+        PppoeDashboardViewModel.CardMonitoringState.UNMONITORED -> "Not monitored"
+    }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Surface(
+            shape = RoundedCornerShape(0.dp),
+            color = MaterialTheme.colorScheme.surface,
+            tonalElevation = 6.dp,
+            modifier = Modifier.fillMaxSize()
+        ) {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 640.dp)
+                    .verticalScroll(rememberScrollState())
+                    .padding(18.dp)
+                    .testTag("customer_details_dialog")
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = subscriber.customerName.ifBlank { subscriber.subscriberId },
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = subscriber.subscriberId,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                    IconButton(onClick = onDismiss) {
+                        Icon(Icons.Rounded.Close, contentDescription = "Close customer details")
+                    }
+                }
+
+                Text("Customer Information", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                CustomerDetailRow("Mobile", subscriber.phoneNumber)
+                CustomerDetailRow("Address", subscriber.address)
+                CustomerDetailRow("Zone", subscriber.zoneArea)
+                CustomerDetailRow("Sub Zone / Box", subscriber.subZoneBox)
+
+                HorizontalDivider()
+                Text("Connection Information", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                CustomerDetailRow("PPPoE Username", subscriber.subscriberId)
+                CustomerDetailRow("Connection Status", statusText)
+                CustomerDetailRow("Connection Date", subscriber.connectionDate.takeIf { it.isNotBlank() }?.let(::formatConnectionDate).orEmpty())
+                CustomerDetailRow("Package", subscriber.packageName)
+                CustomerDetailRow("Connection Type", subscriber.connectionType)
+                CustomerDetailRow("IP Address", subscriber.liveIp.ifBlank { subscriber.ipAddress })
+                CustomerDetailRow("MAC Address", subscriber.macAddress.ifBlank { subscriber.callerIdMac })
+                CustomerDetailRow("Router / NAS Interface", subscriber.nasInterface)
+                CustomerDetailRow("Uptime", subscriber.uptime)
+
+                HorizontalDivider()
+                Text("Billing Information", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                CustomerDetailRow("Monthly Fee", "৳${subscriber.monthlyFeeBdt}")
+                CustomerDetailRow("Due Amount", "৳${subscriber.dueAmountBdt}")
+                CustomerDetailRow("Billing Cycle", subscriber.billingCycle)
+
+                HorizontalDivider()
+                Text("Live Monitoring", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                CustomerDetailRow("Download Rate", subscriber.rxRate)
+                CustomerDetailRow("Upload Rate", subscriber.txRate)
+                CustomerDetailRow("Download Total", subscriber.rxTotal)
+                CustomerDetailRow("Upload Total", subscriber.txTotal)
+                CustomerDetailRow("Ping Details", subscriber.pingDetails)
+                CustomerDetailRow("Peak Download", subscriber.peakRxRate)
+                CustomerDetailRow("Peak Upload", subscriber.peakTxRate)
+
+                Text(
+                    text = "যে তথ্য ISP Panel থেকে পাওয়া যায়নি, তা এখানে ফাঁকা রাখা হয়েছে।",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun CustomerDetailRow(label: String, value: String) {
+    if (value.isNotBlank()) {
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.Top,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text(
+                text = "$label:",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.widthIn(min = 112.dp)
+            )
+            Text(
+                text = value,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurface,
+                fontWeight = FontWeight.Medium,
+                modifier = Modifier.weight(1f)
+            )
+        }
+    }
+}
+

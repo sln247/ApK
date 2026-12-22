@@ -256,7 +256,6 @@ class MainViewModel(
         if (adminSyncRepositoryProvider == null) return
         viewModelScope.launch(Dispatchers.IO) {
             val repo = adminSyncRepository ?: return@launch
-            val defaultPassword = MainPanelDomBridge.defaultPppoePortalPassword()
             combine(
                 FirebaseSafety.safeAuthStateFlow(),
                 connectivityObserver.isOnline
@@ -274,76 +273,47 @@ class MainViewModel(
                     val isAdmin = user != null && repo.verifyAdminStatus(user)
                     _uiState.update { it.copy(isAdminCloudConnected = isAdmin) }
                     if (!isAdmin) {
-                        val localCount = localBridgeStore?.getLocalSubscribersSnapshot()?.size ?: 0
-                        _uiState.update {
-                            it.copy(
-                                cloudSyncStatus = if (localCount > 0 || it.autoSyncedCount > 0) {
-                                    CloudPanelSyncStatus.ADMIN_AUTH_REQUIRED
-                                } else {
-                                    CloudPanelSyncStatus.IDLE
-                                },
-                                cloudSyncError = null
-                            )
-                        }
-                        return@collect
-                    }
-                    val localList = localBridgeStore?.getLocalSubscribersSnapshot().orEmpty()
-                    if (localList.isNotEmpty()) {
-                        _uiState.update {
-                            it.copy(
-                                cloudSyncStatus = CloudPanelSyncStatus.SYNCING,
-                                cloudSyncError = null
-                            )
-                        }
-                        val outcome = autoSyncMutex.withLock {
-                            repo.syncLocalBridgeToCloud(defaultPassword)
-                        }
-                        _uiState.update {
-                            when {
-                                outcome.needsAdminAuth -> it.copy(
-                                    cloudSyncStatus = CloudPanelSyncStatus.ADMIN_AUTH_REQUIRED,
-                                    isAdminCloudConnected = false
-                                )
-                                outcome.errorMessage != null -> it.copy(
-                                    cloudSyncStatus = CloudPanelSyncStatus.ERROR,
-                                    cloudSyncError = outcome.errorMessage
-                                )
-                                else -> it.copy(
-                                    cloudSyncStatus = CloudPanelSyncStatus.SYNCED,
-                                    cloudSyncError = null,
-                                    lastSyncedAtMillis = System.currentTimeMillis()
-                                )
-                            }
-                        }
-                    } else if (_uiState.value.cloudSyncStatus == CloudPanelSyncStatus.ADMIN_AUTH_REQUIRED ||
-                        _uiState.value.cloudSyncStatus == CloudPanelSyncStatus.OFFLINE
-                    ) {
                         _uiState.update {
                             it.copy(
                                 cloudSyncStatus = CloudPanelSyncStatus.IDLE,
                                 cloudSyncError = null
                             )
                         }
+                        return@collect
                     }
+
+                    // Read Cloud Connect's Firestore mirror only. Never upload or
+                    // supplement the directory from device-local panel captures.
+                    repo.refreshSubscribersFromCloud().fold(
+                        onSuccess = { count ->
+                            _uiState.update {
+                                it.copy(
+                                    cloudSyncStatus = CloudPanelSyncStatus.SYNCED,
+                                    cloudSyncError = null,
+                                    autoSyncedCount = count,
+                                    lastSyncedAtMillis = System.currentTimeMillis()
+                                )
+                            }
+                        },
+                        onFailure = { error ->
+                            _uiState.update {
+                                it.copy(
+                                    cloudSyncStatus = CloudPanelSyncStatus.ERROR,
+                                    cloudSyncError = error.message
+                                )
+                            }
+                        }
+                    )
                 }
         }
     }
 
     private fun observeSyncedSubscriberCount() {
-        if (localBridgeStoreProvider == null) return
+        if (adminSyncRepositoryProvider == null) return
         viewModelScope.launch(Dispatchers.IO) {
-            val store = localBridgeStore ?: return@launch
-            val defaultPassword = MainPanelDomBridge.defaultPppoePortalPassword()
-            if (store.getLocalSubscribersSnapshot().any { it.claimToken.isBlank() }) {
-                val repo = adminSyncRepository
-                if (repo != null) {
-                    repo.applyPortalPasswordToUnclaimed(defaultPassword)
-                } else {
-                    store.applyPortalPasswordToUnclaimed(defaultPassword)
-                }
-            }
-            store.observeLocalSubscribers().collect { list ->
-                _uiState.update { it.copy(autoSyncedCount = list.size) }
+            val repo = adminSyncRepository ?: return@launch
+            repo.observeSyncedSubscribers().collect { subscribers ->
+                _uiState.update { it.copy(autoSyncedCount = subscribers.size) }
             }
         }
     }
@@ -423,175 +393,20 @@ class MainViewModel(
     }
 
     fun onMainPanelAutoSyncPayload(rawJson: String) {
-        val waiter = pendingFallbackDeferred
+        // Main Panel WebView payloads are not an application data source.
+        // Keep only the legacy one-shot waiter contract for explicit internal
+        // callers; normal dashboard/customer sync must come from Cloud Connect.
+        val waiter = pendingFallbackDeferred ?: return
+        if (!waiter.isActive) return
         val snapshot = MainPanelDomBridge.parseAutoSyncSnapshotJson(rawJson)
-        if (waiter != null && waiter.isActive) {
-            if (rawJson.isBlank() ||
-                (snapshot != null && (
-                    snapshot.subscribers.isNotEmpty() ||
-                        snapshot.sourceUrl.contains("macresellerclient", ignoreCase = true)
-                    ))
-            ) {
-                pendingFallbackDeferred = null
-                waiter.complete(snapshot)
-                return
-            }
-        }
-
-        if (localBridgeStoreProvider == null) return
-        viewModelScope.launch(Dispatchers.IO) {
-            val store = localBridgeStore ?: return@launch
-            if (snapshot == null) {
-                _autoSyncCompletedEvents.tryEmit(0)
-                return@launch
-            }
-            val hasUsefulData = snapshot.subscribers.isNotEmpty() ||
-                (snapshot.hasActiveMonitoringSnapshot && snapshot.activeMonitoringEntries.isNotEmpty()) ||
-                snapshot.bkashNumber.isNotBlank() ||
-                snapshot.nagadNumber.isNotBlank() ||
-                snapshot.rocketNumber.isNotBlank()
-            if (!hasUsefulData) {
-                _autoSyncCompletedEvents.tryEmit(0)
-                return@launch
-            }
-
-            _uiState.update {
-                it.copy(
-                    cloudSyncStatus = CloudPanelSyncStatus.SYNCING,
-                    cloudSyncError = null,
-                    lastClientListUrl = snapshot.clientListUrl.ifBlank { it.lastClientListUrl },
-                    lastActiveMonitoringUrl = snapshot.activeMonitoringUrl.ifBlank { it.lastActiveMonitoringUrl },
-                    needsPanelLogin = false
-                )
-            }
-
-            val defaultPassword = MainPanelDomBridge.defaultPppoePortalPassword()
-            val authoritativeRows = if (snapshot.isAuthoritativeClientList) {
-                snapshot.subscribers.filter { row ->
-                    !MainPanelDomBridge.isJunkSubscriberIdentifier(row.subscriberId) &&
-                        MainPanelDomBridge.normalizeSubscriberKey(row.subscriberId).length >= 2
-                }
-            } else {
-                emptyList()
-            }
-            val newAuthoritativeKeys = authoritativeRows
-                .map { MainPanelDomBridge.normalizeSubscriberKey(it.subscriberId) }
-                .toSet()
-            val cachedKeys = store.getLocalSubscribersSnapshot()
-                .map { it.subscriberKey }
-                .toSet()
-            val shouldWipeAndReplace = snapshot.isAuthoritativeClientList &&
-                authoritativeRows.isNotEmpty() &&
-                clientListSyncService != null &&
-                (!store.hasAuthoritativeSyncSnapshot() || cachedKeys != newAuthoritativeKeys)
-
-            val (result, cloudOutcome) = autoSyncMutex.withLock {
-                if (shouldWipeAndReplace) {
-                    val endpointResult = clientListSyncService!!.synchronizeWithRetrievedRecords(
-                        records = authoritativeRows,
-                        ispName = snapshot.ispName,
-                        bkashNumber = snapshot.bkashNumber,
-                        nagadNumber = snapshot.nagadNumber,
-                        rocketNumber = snapshot.rocketNumber,
-                        fallbackPortalPassword = defaultPassword,
-                        usedWebViewFallback = true
-                    )
-                    var monitoringOutcome: AdminSyncRepository.CloudAutoSyncOutcome? = null
-                    var monitoringCount = 0
-                    if (snapshot.hasActiveMonitoringSnapshot) {
-                        val monOnlySnapshot = snapshot.copy(
-                            subscribers = emptyList(),
-                            isAuthoritativeClientList = false
-                        )
-                        val monApplied = store.applyAutoSyncSnapshot(monOnlySnapshot, defaultPassword)
-                        monitoringCount = monApplied.activeMonitoringCount
-                        monitoringOutcome = adminSyncRepository?.syncAutoCapturedSnapshotToCloud(
-                            snapshot = monOnlySnapshot,
-                            fallbackPortalPassword = defaultPassword
-                        )
-                    }
-                    val combinedApply = AutoSyncApplyResult(
-                        totalSubscribersSynced = endpointResult.syncedCount,
-                        newSubscribersAdded = endpointResult.syncedCount,
-                        prunedSubscribersCount = (cachedKeys - newAuthoritativeKeys).size.coerceAtLeast(0),
-                        activeMonitoringCount = monitoringCount,
-                        walletsUpdated = snapshot.bkashNumber.isNotBlank() ||
-                            snapshot.nagadNumber.isNotBlank() ||
-                            snapshot.rocketNumber.isNotBlank()
-                    )
-                    val combinedCloud = monitoringOutcome ?: AdminSyncRepository.CloudAutoSyncOutcome(
-                        uploadedSubscribers = endpointResult.cloudUploadedCount,
-                        needsAdminAuth = endpointResult.needsAdminGoogleAuth,
-                        errorMessage = endpointResult.errorMessage
-                    )
-                    combinedApply to combinedCloud
-                } else {
-                    val applied = store.applyAutoSyncSnapshot(
-                        snapshot = snapshot,
-                        fallbackPortalPassword = defaultPassword
-                    )
-                    val outcome = adminSyncRepository?.syncAutoCapturedSnapshotToCloud(
-                        snapshot = snapshot,
-                        fallbackPortalPassword = defaultPassword
-                    )
-                    applied to outcome
-                }
-            }
-
-            _uiState.update { state ->
-                when {
-                    !state.isOnline -> state.copy(
-                        cloudSyncStatus = CloudPanelSyncStatus.OFFLINE
-                    )
-                    cloudOutcome == null -> state.copy(
-                        cloudSyncStatus = CloudPanelSyncStatus.SYNCED,
-                        cloudSyncError = null,
-                        lastSyncedAtMillis = System.currentTimeMillis()
-                    )
-                    cloudOutcome.needsAdminAuth -> state.copy(
-                        cloudSyncStatus = CloudPanelSyncStatus.ADMIN_AUTH_REQUIRED,
-                        cloudSyncError = null,
-                        isAdminCloudConnected = false
-                    )
-                    cloudOutcome.errorMessage != null -> state.copy(
-                        cloudSyncStatus = CloudPanelSyncStatus.ERROR,
-                        cloudSyncError = cloudOutcome.errorMessage
-                    )
-                    else -> state.copy(
-                        cloudSyncStatus = CloudPanelSyncStatus.SYNCED,
-                        cloudSyncError = null,
-                        isAdminCloudConnected = true,
-                        lastSyncedAtMillis = System.currentTimeMillis()
-                    )
-                }
-            }
-
-            _autoSyncCompletedEvents.tryEmit(result.totalSubscribersSynced)
-
-            if (result.newSubscribersAdded > 0 || result.prunedSubscribersCount > 0 || result.walletsUpdated) {
-                val msg = buildString {
-                    append("Auto-synced ")
-                    if (result.totalSubscribersSynced > 0) {
-                        append("${result.totalSubscribersSynced} Client List account(s)")
-                    }
-                    if (result.activeMonitoringCount > 0) {
-                        if (result.totalSubscribersSynced > 0) append(" • ")
-                        append("${result.activeMonitoringCount} Active Monitoring")
-                    }
-                    if (result.prunedSubscribersCount > 0) {
-                        append(" (cleared ${result.prunedSubscribersCount} stale)")
-                    }
-                    if (result.walletsUpdated) {
-                        append(" & MFS wallets")
-                    }
-                    if (cloudOutcome?.needsAdminAuth == true) {
-                        append(" locally. Sign in as Admin to upload to Rocket Care Cloud.")
-                    } else {
-                        append(" to Rocket Care.")
-                    }
-                }
-                emitSnackbar(msg)
-            }
+        if (rawJson.isBlank() ||
+            (snapshot != null && (
+                snapshot.subscribers.isNotEmpty() ||
+                    snapshot.sourceUrl.contains("macresellerclient", ignoreCase = true)
+                ))
+        ) {
+            pendingFallbackDeferred = null
+            waiter.complete(snapshot)
         }
     }
 
@@ -605,44 +420,32 @@ class MainViewModel(
                     cloudSyncStatus = CloudPanelSyncStatus.OFFLINE
                 )
             }
-            emitSnackbar("Offline: connect to Wi-Fi or mobile data to sync with Cloud.")
+            emitSnackbar("Offline: connect to Wi-Fi or mobile data to refresh Cloud Connect.")
             return
         }
         val repo = adminSyncRepository ?: return
         viewModelScope.launch(Dispatchers.IO) {
-            _uiState.update {
-                it.copy(
-                    cloudSyncStatus = CloudPanelSyncStatus.SYNCING,
-                    cloudSyncError = null
-                )
-            }
-            val outcome = autoSyncMutex.withLock {
-                repo.syncLocalBridgeToCloud(MainPanelDomBridge.defaultPppoePortalPassword())
-            }
-            _uiState.update { state ->
-                when {
-                    outcome.needsAdminAuth -> state.copy(
-                        cloudSyncStatus = CloudPanelSyncStatus.ADMIN_AUTH_REQUIRED,
-                        isAdminCloudConnected = false
-                    )
-                    outcome.errorMessage != null -> state.copy(
-                        cloudSyncStatus = CloudPanelSyncStatus.ERROR,
-                        cloudSyncError = outcome.errorMessage
-                    )
-                    else -> state.copy(
-                        cloudSyncStatus = CloudPanelSyncStatus.SYNCED,
-                        cloudSyncError = null,
-                        isAdminCloudConnected = true,
-                        lastSyncedAtMillis = System.currentTimeMillis()
-                    )
+            _uiState.update { it.copy(cloudSyncStatus = CloudPanelSyncStatus.SYNCING, cloudSyncError = null) }
+            repo.refreshSubscribersFromCloud().fold(
+                onSuccess = { count ->
+                    _uiState.update {
+                        it.copy(
+                            cloudSyncStatus = CloudPanelSyncStatus.SYNCED,
+                            cloudSyncError = null,
+                            isAdminCloudConnected = true,
+                            autoSyncedCount = count,
+                            lastSyncedAtMillis = System.currentTimeMillis()
+                        )
+                    }
+                    emitSnackbar("Reloaded $count subscriber record(s) from Cloud Connect.")
+                },
+                onFailure = { error ->
+                    _uiState.update {
+                        it.copy(cloudSyncStatus = CloudPanelSyncStatus.ERROR, cloudSyncError = error.message)
+                    }
+                    emitSnackbar(error.message ?: "Cloud Connect refresh failed.")
                 }
-            }
-            when {
-                outcome.needsAdminAuth -> emitSnackbar("Admin Google Sign-In required to upload to Rocket Care Cloud.")
-                outcome.errorMessage != null -> emitSnackbar(outcome.errorMessage)
-                outcome.uploadedSubscribers > 0 -> emitSnackbar("Uploaded ${outcome.uploadedSubscribers} captured account(s) to Rocket Care Cloud.")
-                else -> emitSnackbar("Cloud Panel is synced with Rocket Care.")
-            }
+            )
         }
     }
 

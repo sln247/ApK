@@ -94,95 +94,16 @@ class PppoeDashboardViewModel(
 
     private val defaultPassword: String = MainPanelDomBridge.defaultPppoePortalPassword()
 
-    init {
-        viewModelScope.launch(Dispatchers.IO) {
-            if (localStore.getLocalSubscribersSnapshot().any { it.claimToken.isBlank() }) {
-                val repo = adminSyncRepository
-                if (repo != null) {
-                    repo.applyPortalPasswordToUnclaimed(defaultPassword)
-                } else {
-                    localStore.applyPortalPasswordToUnclaimed(defaultPassword)
-                }
+    private val mergedSubscribersFlow: Flow<List<SyncedSubscriber>> =
+        adminSyncRepository?.observeSyncedSubscribers()
+            ?.map { subscribers ->
+                subscribers.sortedByDescending { it.updatedAt ?: Timestamp(0, 0) }
             }
-        }
-    }
-
-    private val mergedSubscribersFlow: Flow<List<SyncedSubscriber>> = run {
-        val localFlow = localStore.observeLocalSubscribers()
-        val cloudFlow = adminSyncRepository?.observeSyncedSubscribers()
             ?.catch { error ->
                 if (error is CancellationException) throw error
                 emit(emptyList())
             }
             ?: flowOf(emptyList())
-
-        combine(localFlow, cloudFlow) { local, cloud ->
-            val allowed = if (localStore.hasAuthoritativeSyncSnapshot()) {
-                localStore.getAuthoritativeKeysSnapshot()
-            } else {
-                null
-            }
-            val mergedByKey = linkedMapOf<String, SyncedSubscriber>()
-            local.forEach { sub ->
-                if (allowed == null || sub.subscriberKey in allowed) {
-                    mergedByKey[sub.subscriberKey] = sub
-                }
-            }
-            cloud.forEach { c ->
-                if (allowed != null && c.subscriberKey !in allowed) return@forEach
-                val existing = mergedByKey[c.subscriberKey]
-                val cloudHasNoMonitoringRecord = !c.hasMonitoringSnapshot &&
-                    c.monitoringStatus.isBlank() &&
-                    c.monitoringUpdatedAtMs <= 0L
-                val cloudHasOlderMonitoring = existing != null &&
-                    existing.hasMonitoringSnapshot &&
-                    c.monitoringUpdatedAtMs > 0L &&
-                    existing.monitoringUpdatedAtMs > c.monitoringUpdatedAtMs
-                mergedByKey[c.subscriberKey] = if (existing != null) {
-                    val mergedProfile = c.copy(
-                        clientCode = c.clientCode.ifBlank { existing.clientCode },
-                        panelCustomerId = c.panelCustomerId.ifBlank { existing.panelCustomerId },
-                        customerName = c.customerName.ifBlank { existing.customerName },
-                        phoneNumber = c.phoneNumber.ifBlank { existing.phoneNumber },
-                        packageName = c.packageName.ifBlank { existing.packageName },
-                        billingCycle = c.billingCycle.ifBlank { existing.billingCycle },
-                        connectionDate = c.connectionDate.ifBlank { existing.connectionDate },
-                        address = c.address.ifBlank { existing.address },
-                        zoneArea = c.zoneArea.ifBlank { existing.zoneArea },
-                        subZoneBox = c.subZoneBox.ifBlank { existing.subZoneBox },
-                        connectionType = c.connectionType.ifBlank { existing.connectionType },
-                        ipAddress = c.ipAddress.ifBlank { existing.ipAddress },
-                        macAddress = c.macAddress.ifBlank { existing.macAddress }
-                    )
-                    if (existing.hasMonitoringSnapshot && (cloudHasNoMonitoringRecord || cloudHasOlderMonitoring)) mergedProfile.copy(
-                        activeOnline = existing.activeOnline,
-                        hasMonitoringSnapshot = true,
-                        monitoringStatus = existing.monitoringStatus,
-                        liveIp = c.liveIp.ifBlank { existing.liveIp },
-                        uptime = c.uptime.ifBlank { existing.uptime },
-                        callerIdMac = c.callerIdMac.ifBlank { existing.callerIdMac },
-                        rxRate = c.rxRate.ifBlank { existing.rxRate },
-                        txRate = c.txRate.ifBlank { existing.txRate },
-                        rxTotal = c.rxTotal.ifBlank { existing.rxTotal },
-                        txTotal = c.txTotal.ifBlank { existing.txTotal },
-                        nasInterface = c.nasInterface.ifBlank { existing.nasInterface },
-                        pingDetails = c.pingDetails.ifBlank { existing.pingDetails },
-                        peakRxRate = com.example.customer.IspRateUtils.pickHigherRate(c.peakRxRate, existing.peakRxRate),
-                        peakTxRate = com.example.customer.IspRateUtils.pickHigherRate(c.peakTxRate, existing.peakTxRate),
-                        monitoringUpdatedAtMs = maxOf(c.monitoringUpdatedAtMs, existing.monitoringUpdatedAtMs),
-                        trafficSamplesCsv = if (c.monitoringUpdatedAtMs >= existing.monitoringUpdatedAtMs && c.trafficSamplesCsv.isNotBlank()) {
-                            c.trafficSamplesCsv
-                        } else {
-                            existing.trafficSamplesCsv.ifBlank { c.trafficSamplesCsv }
-                        }
-                    ) else mergedProfile
-                } else {
-                    c
-                }
-            }
-            mergedByKey.values.sortedByDescending { it.updatedAt ?: Timestamp(0, 0) }
-        }
-    }
 
     val uiState: StateFlow<PppoeDashboardUiState> = combine(
         mergedSubscribersFlow,
@@ -423,16 +344,7 @@ class PppoeDashboardViewModel(
                     panelOutcome.panelSyncedCount
                 } else {
                     withContext(Dispatchers.IO) {
-                        val repo = adminSyncRepository
-                        if (localStore.getLocalSubscribersSnapshot().any { it.claimToken.isBlank() }) {
-                            if (repo != null) {
-                                repo.applyPortalPasswordToUnclaimed(defaultPassword)
-                            } else {
-                                localStore.applyPortalPasswordToUnclaimed(defaultPassword)
-                            }
-                        }
-                        repo?.syncLocalBridgeToCloud(defaultPassword)
-                        repo?.refreshSubscribersFromCloud()?.getOrNull() ?: 0
+                        adminSyncRepository?.refreshSubscribersFromCloud()?.getOrNull() ?: 0
                     }
                 }
                 val msg = when {

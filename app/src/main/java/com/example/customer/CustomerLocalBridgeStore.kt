@@ -569,6 +569,8 @@ class CustomerLocalBridgeStore(private val storageFile: File) {
                     connectionType = row.connectionType.ifBlank { existing?.connectionType.orEmpty() },
                     ipAddress = row.ipAddress.ifBlank { existing?.ipAddress.orEmpty() },
                     macAddress = row.macAddress.ifBlank { existing?.macAddress.orEmpty() },
+                    connectionDate = row.connectionDate.ifBlank { existing?.connectionDate.orEmpty() },
+                    address = row.address.ifBlank { existing?.address.orEmpty() },
                     activeOnline = existing?.activeOnline ?: false,
                     hasMonitoringSnapshot = existing?.hasMonitoringSnapshot ?: false,
                     monitoringStatus = existing?.monitoringStatus.orEmpty(),
@@ -1476,6 +1478,8 @@ class CustomerLocalBridgeStore(private val storageFile: File) {
                         linkedUserId = o.optString("linkedUserId"),
                         syncedByAdminUid = o.optString("syncedByAdminUid"),
                         rawPanelStatus = o.optString("rawPanelStatus"),
+                        connectionDate = o.optString("connectionDate"),
+                        address = o.optString("address"),
                         zoneArea = o.optString("zoneArea"),
                         subZoneBox = o.optString("subZoneBox"),
                         connectionType = o.optString("connectionType"),
@@ -1638,6 +1642,8 @@ class CustomerLocalBridgeStore(private val storageFile: File) {
                         .put("linkedUserId", s.linkedUserId)
                         .put("syncedByAdminUid", s.syncedByAdminUid)
                         .put("rawPanelStatus", s.rawPanelStatus)
+                        .put("connectionDate", s.connectionDate)
+                        .put("address", s.address)
                         .put("zoneArea", s.zoneArea)
                         .put("subZoneBox", s.subZoneBox)
                         .put("connectionType", s.connectionType)

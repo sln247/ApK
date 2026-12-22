@@ -99,7 +99,7 @@ import com.example.ui.theme.StatusError
 import com.example.ui.theme.StatusSuccess
 import com.example.ui.theme.StatusWarning
 
-private fun formatConnectionDate(raw: String): String {
+internal fun formatConnectionDate(raw: String): String {
     val value = raw.trim()
     if (value.isBlank()) return value
     val patterns = listOf("d MMMM yyyy", "dd MMMM yyyy", "d MMM yyyy", "dd MMM yyyy", "yyyy-MM-dd", "yyyy-MM-dd HH:mm:ss", "dd/MM/yyyy", "d/M/yyyy", "dd-MM-yyyy", "d-M-yyyy")
@@ -136,7 +136,8 @@ internal fun PppoeUserAccountCard(
     onOpenChat: () -> Unit,
     onScreenShareAction: () -> Unit,
     onOpenPanelPage: () -> Unit,
-    onOpenRouter: (String) -> Unit
+    onOpenRouter: (String) -> Unit,
+    onOpenDetails: () -> Unit
 ) {
     val status = ConnectionStatus.fromRaw(subscriber.connectionStatus)
     val isSuspended = status == ConnectionStatus.SUSPENDED
@@ -161,7 +162,7 @@ internal fun PppoeUserAccountCard(
         monitoringState == PppoeDashboardViewModel.CardMonitoringState.ONLINE &&
         displayedIp.isNotBlank()
 
-    var detailsExpanded by remember(subscriber.subscriberKey, selectedFilter) { mutableStateOf(selectedFilter == PppoeAccountFilter.ACTIVE) }
+    var detailsExpanded by remember(subscriber.subscriberKey, selectedFilter) { mutableStateOf(false) }
 
     Surface(
         color = MaterialTheme.colorScheme.surface,
@@ -218,7 +219,7 @@ internal fun PppoeUserAccountCard(
                                 .clickable { onCopyUsername() }
                         ) {
                             Text(
-                                text = "PPPoE User Name: ${subscriber.subscriberId}",
+                                text = subscriber.subscriberId,
                                 fontFamily = JetBrainsMonoFontFamily,
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onPrimaryContainer,
@@ -278,13 +279,42 @@ internal fun PppoeUserAccountCard(
                 }
             }
 
+            if (displayedIp.isNotBlank()) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = "IP: $displayedIp",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontFamily = JetBrainsMonoFontFamily,
+                        modifier = Modifier.weight(1f)
+                    )
+                    if (canOpenRouterRemote) {
+                        IconButton(
+                            onClick = { onOpenRouter(displayedIp) },
+                            modifier = Modifier.size(30.dp).testTag("dashboard_router_remote_${subscriber.subscriberKey}")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Router,
+                                contentDescription = "Open router at ${displayedIp}:8080",
+                                tint = RoyalBlue,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
             Surface(
                 color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
                 shape = RoundedCornerShape(10.dp),
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(10.dp))
-                    .clickable { detailsExpanded = !detailsExpanded }
+                    .clickable { onOpenDetails() }
                     .testTag("dashboard_details_toggle_${subscriber.subscriberKey}")
             ) {
                 Row(
@@ -293,7 +323,7 @@ internal fun PppoeUserAccountCard(
                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
                 ) {
                     Text(
-                        text = if (detailsExpanded) "Hide customer details" else "View full customer details",
+                        text = "View full customer details",
                         color = MaterialTheme.colorScheme.primary,
                         style = MaterialTheme.typography.labelLarge,
                         fontWeight = FontWeight.SemiBold
@@ -344,20 +374,6 @@ internal fun PppoeUserAccountCard(
                                         .clickable(enabled = displayedIp.isNotBlank()) { onCopyLiveIp(displayedIp) }
                                 )
                             }
-                            if (canOpenRouterRemote) {
-                                IconButton(
-                                    onClick = { onOpenRouter(displayedIp) },
-                                    modifier = Modifier.size(32.dp).testTag("dashboard_router_remote_${subscriber.subscriberKey}")
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Router,
-                                        contentDescription = "Open router at ${displayedIp}:8080",
-                                        tint = RoyalBlue,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                }
-                            }
-
                         }
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text("Connection Date: ", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)

@@ -618,8 +618,10 @@ class CustomerPortalLogicTest {
 
         assertTrue(panelCallbackInvoked)
         assertFalse(viewModel.isRefreshing.value)
-        val synced = viewModel.uiState.first { it.totalCount == 1 }
-        assertEquals("sl-201", synced.allSubscribers.first().subscriberId)
+        val cloudOnlyState = viewModel.uiState.value
+        assertEquals(0, cloudOnlyState.totalCount)
+        assertTrue(cloudOnlyState.allSubscribers.isEmpty())
+        assertEquals(1, store.getLocalSubscribersSnapshot().size)
     }
 
     @Test
@@ -695,23 +697,12 @@ class CustomerPortalLogicTest {
             return viewModel.uiState.value
         }
 
-        val initial = awaitState { it.totalCount == 4 }
-        assertEquals(4, initial.totalCount)
-        assertEquals(0, initial.activeCount)
-        assertEquals(0, initial.offlineCount) // Strict: without monitoring data, offline is never derived from client list
-        assertEquals(2, initial.suspendedCount)
-        assertEquals(2, initial.expiredCount)
-        assertEquals(1, initial.dueCount)
-        assertEquals(4, initial.filteredSubscribers.size)
+        val initial = awaitState { it.totalCount == 0 }
+        assertEquals(0, initial.totalCount)
+        assertTrue(initial.allSubscribers.isEmpty())
+        assertEquals(4, store.getLocalSubscribersSnapshot().size)
 
-        // Without live Monitoring data, no client list records are classified as OFFLINE
-        viewModel.selectAccountFilter(com.example.admin.PppoeAccountFilter.OFFLINE)
-        val offlineState = awaitState {
-            it.selectedFilter == com.example.admin.PppoeAccountFilter.OFFLINE && it.filteredSubscribers.isEmpty()
-        }
-        assertEquals(0, offlineState.filteredSubscribers.size)
-
-        // Apply live Monitoring snapshot with active_user = Connected, expired_date_user = Disconnected
+        // Even after a device-local monitoring snapshot, Dashboard remains Cloud Connect-only.
         store.applyAutoSyncSnapshot(
             AutoSyncSnapshot(
                 hasActiveMonitoringSnapshot = true,
@@ -721,62 +712,13 @@ class CustomerPortalLogicTest {
                         liveIp = "10.10.20.5",
                         isConnected = true,
                         monitoringStatus = "Connected"
-                    ),
-                    ActiveMonitoringEntry(
-                        subscriberId = "expired_date_user",
-                        liveIp = "",
-                        isConnected = false,
-                        monitoringStatus = "Disconnected"
                     )
                 )
             )
         )
-        val liveMonInitial = awaitState { it.hasMonitoringData && it.activeCount == 1 }
-        assertEquals(1, liveMonInitial.activeCount)
-        assertEquals(1, liveMonInitial.offlineCount) // Only expired_date_user (explicitly Disconnected in Monitoring) is counted as offline
-
-        // Toggle Active (Connected)
-        viewModel.selectAccountFilter(com.example.admin.PppoeAccountFilter.ACTIVE)
-        val activeState = awaitState {
-            it.selectedFilter == com.example.admin.PppoeAccountFilter.ACTIVE && it.filteredSubscribers.size == 1
-        }
-        assertEquals(com.example.admin.PppoeAccountFilter.ACTIVE, activeState.selectedFilter)
-        assertEquals("active_user", activeState.filteredSubscribers.first().subscriberId)
-
-        // Toggle Offline (Explicitly Disconnected in Monitoring)
-        viewModel.selectAccountFilter(com.example.admin.PppoeAccountFilter.OFFLINE)
-        val offlineMonState = awaitState {
-            it.selectedFilter == com.example.admin.PppoeAccountFilter.OFFLINE && it.filteredSubscribers.size == 1
-        }
-        assertEquals("expired_date_user", offlineMonState.filteredSubscribers.first().subscriberId)
-
-        // Toggle Suspended
-        viewModel.selectAccountFilter(com.example.admin.PppoeAccountFilter.SUSPENDED)
-        val suspendedState = awaitState {
-            it.selectedFilter == com.example.admin.PppoeAccountFilter.SUSPENDED && it.filteredSubscribers.size == 2
-        }
-        assertEquals(
-            setOf("suspended_user", "expired_label_user"),
-            suspendedState.filteredSubscribers.map { it.subscriberId }.toSet()
-        )
-
-        // Toggle Expired
-        viewModel.selectAccountFilter(com.example.admin.PppoeAccountFilter.EXPIRED)
-        val expiredState = awaitState {
-            it.selectedFilter == com.example.admin.PppoeAccountFilter.EXPIRED && it.filteredSubscribers.size == 2
-        }
-        assertEquals(
-            setOf("expired_date_user", "expired_label_user"),
-            expiredState.filteredSubscribers.map { it.subscriberId }.toSet()
-        )
-
-        // Tapping the same filter again toggles back to ALL
-        viewModel.selectAccountFilter(com.example.admin.PppoeAccountFilter.EXPIRED)
-        val toggledBack = awaitState {
-            it.selectedFilter == com.example.admin.PppoeAccountFilter.ALL && it.filteredSubscribers.size == 4
-        }
-        assertEquals(com.example.admin.PppoeAccountFilter.ALL, toggledBack.selectedFilter)
-        assertEquals(4, toggledBack.filteredSubscribers.size)
+        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+        assertEquals(0, viewModel.uiState.value.totalCount)
+        assertFalse(viewModel.uiState.value.hasMonitoringData)
         collectJob.cancel()
     }
 
@@ -882,7 +824,7 @@ class CustomerPortalLogicTest {
         assertEquals("Wi-Fi", initial.networkTransportLabel)
         assertEquals(com.example.ui.CloudPanelSyncStatus.IDLE, initial.cloudSyncStatus)
 
-        // Auto-sync payload drives SYNCED state and updates lastSyncedAtMillis
+        // Device-side Main Panel payload is ignored; Cloud Connect is the sole source.
         viewModel.onMainPanelAutoSyncPayload(
             """
                 {
@@ -902,10 +844,10 @@ class CustomerPortalLogicTest {
             """.trimIndent()
         )
         val afterSync = awaitVm {
-            it.cloudSyncStatus == com.example.ui.CloudPanelSyncStatus.SYNCED && it.autoSyncedCount == 1
+            it.cloudSyncStatus == com.example.ui.CloudPanelSyncStatus.IDLE && it.autoSyncedCount == 0
         }
-        assertNotNull(afterSync.lastSyncedAtMillis)
-        assertEquals(1, afterSync.autoSyncedCount)
+        assertEquals(null, afterSync.lastSyncedAtMillis)
+        assertEquals(0, afterSync.autoSyncedCount)
 
         // Main frame error transitions cloud sync status to ERROR when online
         viewModel.onMainFrameError(-2, "ERR_CONNECTION_TIMED_OUT", "https://rocketinternet.ispdigital.cloud/")
@@ -926,7 +868,7 @@ class CustomerPortalLogicTest {
         val recoveredState = awaitVm {
             it.isOnline &&
                 it.networkTransportLabel == "Mobile Data" &&
-                it.cloudSyncStatus == com.example.ui.CloudPanelSyncStatus.SYNCED
+                it.cloudSyncStatus == com.example.ui.CloudPanelSyncStatus.IDLE
         }
         assertTrue(recoveredState.isOnline)
     }
@@ -1353,9 +1295,9 @@ class CustomerPortalLogicTest {
         assertFalse(saved.any { it.subscriberKey.startsWith("cached_user_") })
 
         val dashboardViewModel = PppoeDashboardViewModel(localStore = store, adminSyncRepository = null)
-        val dashState = dashboardViewModel.uiState.first { it.totalCount == 51 }
-        assertEquals(51, dashState.totalCount)
-        assertEquals(1, dashState.suspendedCount)
+        val dashState = dashboardViewModel.uiState.first { it.totalCount == 0 }
+        assertEquals(0, dashState.totalCount)
+        assertTrue(dashState.allSubscribers.isEmpty())
         assertTrue(store.authenticateWithPppoe("SL@25", "1133").isSuccess)
     }
 
@@ -1935,11 +1877,10 @@ class CustomerPortalLogicTest {
         assertTrue(subs.getValue("sl_302").hasMonitoringSnapshot)
 
         val viewModel = PppoeDashboardViewModel(localStore = store, adminSyncRepository = null)
-        val state = viewModel.uiState.first { it.totalCount == 3 && it.hasMonitoringData }
-        assertEquals(3, state.totalCount)
-        assertEquals(1, state.activeCount)
-        assertEquals(1, state.offlineCount)
-        assertEquals(1, state.suspendedCount)
+        val state = viewModel.uiState.first { it.totalCount == 0 }
+        assertEquals(0, state.totalCount)
+        assertFalse(state.hasMonitoringData)
+        assertEquals(3, store.getLocalSubscribersSnapshot().size)
     }
 
     @Test
@@ -2136,11 +2077,10 @@ class CustomerPortalLogicTest {
         assertEquals(53, result.syncedCount)
 
         val viewModel = PppoeDashboardViewModel(localStore = store, adminSyncRepository = null)
-        val state = viewModel.uiState.first { it.totalCount == 53 && it.hasMonitoringData }
-        assertEquals(53, state.totalCount)
-        assertEquals(21, state.activeCount) // 1..20 + 53 (Suspended in Client List, explicitly Connected in Monitoring)
-        assertEquals(20, state.offlineCount)
-        assertEquals(1, state.suspendedCount)
+        val state = viewModel.uiState.first { it.totalCount == 0 }
+        assertEquals(0, state.totalCount)
+        assertFalse(state.hasMonitoringData)
+        assertEquals(53, store.getLocalSubscribersSnapshot().size)
         assertTrue(store.getLocalSubscribersSnapshot().first { it.subscriberKey == "jt_53" }.activeOnline)
     }
 

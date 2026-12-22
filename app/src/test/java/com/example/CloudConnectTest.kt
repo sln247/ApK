@@ -690,7 +690,6 @@ class CloudConnectTest {
         composeRule.setContent {
             RocketIspTheme {
                 AdminSyncDialog(
-                    onCaptureFromMainPanel = {},
                     onShowMessage = {},
                     onDismiss = {}
                 )

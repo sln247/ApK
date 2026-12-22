@@ -125,6 +125,8 @@ service cloud.firestore {
              (!('panelCustomerId' in data) || (data.panelCustomerId is string && data.panelCustomerId.matches('^[0-9]{1,20}$'))) &&
              data.customerName is string && data.customerName.size() >= 2 && data.customerName.size() <= 80 &&
              (!('phoneNumber' in data) || (data.phoneNumber is string && data.phoneNumber.size() <= 20)) &&
+              (!('connectionDate' in data) || (data.connectionDate is string && data.connectionDate.size() <= 48)) &&
+              (!('address' in data) || (data.address is string && data.address.size() <= 180)) &&
              data.packageName is string && data.packageName.size() >= 2 && data.packageName.size() <= 60 &&
              data.monthlyFeeBdt is int && data.monthlyFeeBdt >= 0 && data.monthlyFeeBdt <= 1000000 &&
              data.dueAmountBdt is int && data.dueAmountBdt >= 0 && data.dueAmountBdt <= 1000000 &&
@@ -218,6 +220,8 @@ service cloud.firestore {
              data.subscriberId is string && data.subscriberId.size() >= 2 && data.subscriberId.size() <= 40 &&
              data.customerName is string && data.customerName.size() >= 2 && data.customerName.size() <= 80 &&
              (!('phoneNumber' in data) || (data.phoneNumber is string && data.phoneNumber.size() <= 20)) &&
+              (!('connectionDate' in data) || (data.connectionDate is string && data.connectionDate.size() <= 48)) &&
+              (!('address' in data) || (data.address is string && data.address.size() <= 180)) &&
              data.packageName is string && data.packageName.size() >= 2 && data.packageName.size() <= 60 &&
              data.monthlyFeeBdt is int && data.monthlyFeeBdt >= 0 && data.monthlyFeeBdt <= 1000000 &&
              data.dueAmountBdt is int && data.dueAmountBdt >= 0 && data.dueAmountBdt <= 1000000 &&
@@ -403,7 +407,7 @@ service cloud.firestore {
                          'claimToken', 'linkedUserId', 'syncedByAdminUid', 'createdAt', 'updatedAt'
                        ]) &&
                        incoming().keys().hasOnly([
-                         'subscriberKey', 'subscriberId', 'clientCode', 'panelCustomerId', 'customerName', 'phoneNumber',
+                         'subscriberKey', 'subscriberId', 'clientCode', 'panelCustomerId', 'customerName', 'phoneNumber', 'connectionDate', 'address',
                          'packageName', 'monthlyFeeBdt', 'dueAmountBdt', 'billingCycle',
                          'connectionStatus', 'claimToken', 'linkedUserId', 'syncedByAdminUid',
                          'rawPanelStatus', 'zoneArea', 'subZoneBox', 'connectionType',
@@ -426,7 +430,7 @@ service cloud.firestore {
                          (isAdmin() &&
                           incoming().syncedByAdminUid == request.auth.uid &&
                           incoming().diff(existing()).affectedKeys().hasOnly([
-                            'subscriberId', 'clientCode', 'panelCustomerId', 'customerName', 'phoneNumber', 'packageName',
+                            'subscriberId', 'clientCode', 'panelCustomerId', 'customerName', 'phoneNumber', 'connectionDate', 'address', 'packageName',
                             'monthlyFeeBdt', 'dueAmountBdt', 'billingCycle', 'connectionStatus',
                             'claimToken', 'linkedUserId', 'syncedByAdminUid',
                             'rawPanelStatus', 'zoneArea', 'subZoneBox', 'connectionType',
@@ -1110,7 +1114,7 @@ service cloud.firestore {
                              'claimToken', 'linkedUserId', 'syncedByAdminUid', 'createdAt', 'updatedAt'
                            ]) &&
                            incoming().keys().hasOnly([
-                             'subscriberKey', 'subscriberId', 'clientCode', 'panelCustomerId', 'customerName', 'phoneNumber',
+                             'subscriberKey', 'subscriberId', 'clientCode', 'panelCustomerId', 'customerName', 'phoneNumber', 'connectionDate', 'address',
                              'packageName', 'monthlyFeeBdt', 'dueAmountBdt', 'billingCycle',
                              'connectionStatus', 'claimToken', 'linkedUserId', 'syncedByAdminUid',
                              'rawPanelStatus', 'zoneArea', 'subZoneBox', 'connectionType',
@@ -1132,7 +1136,7 @@ service cloud.firestore {
                            incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
                            isValidSyncedSubscriber(incoming()) &&
                            incoming().diff(existing()).affectedKeys().hasOnly([
-                             'subscriberId', 'clientCode', 'panelCustomerId', 'customerName', 'phoneNumber', 'packageName',
+                             'subscriberId', 'clientCode', 'panelCustomerId', 'customerName', 'phoneNumber', 'connectionDate', 'address', 'packageName',
                              'monthlyFeeBdt', 'dueAmountBdt', 'billingCycle', 'connectionStatus',
                              'claimToken', 'linkedUserId', 'syncedByAdminUid',
                              'rawPanelStatus', 'zoneArea', 'subZoneBox', 'connectionType',

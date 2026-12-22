@@ -1,11 +1,9 @@
 package com.example
 
-import android.Manifest
 import android.app.Activity
 import android.content.ActivityNotFoundException
 import android.content.BroadcastReceiver
 import android.content.Intent
-import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -15,11 +13,9 @@ import android.webkit.WebSettings
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
-import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.core.content.ContextCompat
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -60,8 +56,10 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeoutOrNull
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.draw.alpha
+import androidx.compose.foundation.layout.size
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -80,12 +78,9 @@ import com.example.browser.BrowserWebViewHolder
 import com.example.browser.IspBrowserScreen
 import com.example.cloudconnect.CloudConnectRepository
 import com.example.customer.AdminSyncRepository
-import com.example.customer.AutoSyncSnapshot
 import com.example.customer.CustomerAuthHelper
 import com.example.customer.CustomerLocalBridgeStore
 import com.example.customer.FirestoreCacheManager
-import com.example.customer.MainPanelDomBridge
-import com.example.customer.MonitoringBackgroundSyncService
 import com.example.customer.PppoeClientListSyncService
 import com.example.customer.PppoeEndpointSyncResult
 import com.example.network.AndroidConnectivityObserver
@@ -111,7 +106,6 @@ import com.example.updater.InAppUpdateDialog
 import com.example.updater.InAppUpdateManager
 import com.example.updater.VersionCheckDialog
 import com.example.webview.DownloadHelper
-import com.example.webview.HeadlessPanelExtractor
 import com.example.webview.RocketWebViewContainer
 import com.example.webview.UrlPolicy
 import com.example.webview.WebViewHolder
@@ -378,6 +372,7 @@ private fun RocketIspApp(
         )
     )
     var activePortal by rememberSaveable { mutableStateOf(PortalTab.CLOUD_PANEL) }
+    var isRouterPagePreloading by remember { mutableStateOf(false) }
     var showAdminSyncDialog by remember { mutableStateOf(false) }
     var showVersionCheckScreen by remember { mutableStateOf(false) }
     var adminSyncInitialTab by remember { mutableStateOf(AdminSyncTab.SYNC) }
@@ -403,26 +398,8 @@ private fun RocketIspApp(
         isWebViewReadyToMount = true
     }
 
-    var askedPostNotifications by rememberSaveable { mutableStateOf(false) }
-    val notificationPermissionLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.RequestPermission()
-    ) { _ ->
-        MonitoringBackgroundSyncService.start(appContext)
-    }
-
-    LaunchedEffect(uiState.autoSyncedCount, uiState.isAdminCloudConnected) {
-        if (uiState.autoSyncedCount > 0 || uiState.isAdminCloudConnected) {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-                ContextCompat.checkSelfPermission(appContext, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED &&
-                !askedPostNotifications
-            ) {
-                askedPostNotifications = true
-                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-            } else {
-                MonitoringBackgroundSyncService.start(appContext)
-            }
-        }
-    }
+    // Customer and monitoring data now arrive through Cloud Connect Firestore listeners.
+    // Do not start the legacy device-side ISP Panel polling service.
 
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
@@ -644,7 +621,14 @@ private fun RocketIspApp(
                                         }
                                         showAdminSyncDialog = true
                                     }
-                                    else -> viewModel.syncLocalCapturedToCloudNow()
+                                    else -> scope.launch {
+                                        cloudConnectRepo.triggerServerSync().fold(
+                                            onSuccess = viewModel::emitSnackbar,
+                                            onFailure = { error ->
+                                                viewModel.emitSnackbar(error.message ?: "Cloud Connect sync failed.")
+                                            }
+                                        )
+                                    }
                                 }
                             }
                         )
@@ -715,86 +699,6 @@ private fun RocketIspApp(
                 }
 
                 if (activePortal == PortalTab.PPPOE_DASHBOARD) {
-                    val buildClientListWebViewFallback: () -> (suspend () -> AutoSyncSnapshot?) = {
-                        suspend {
-                            val currentUrl = withContext(Dispatchers.Main) {
-                                webViewHolder.webView?.url.orEmpty()
-                            }
-                            val currentHost = runCatching {
-                                Uri.parse(currentUrl).host.orEmpty()
-                            }.getOrDefault("")
-                            val isPanelReady = currentUrl.isNotBlank() &&
-                                UrlPolicy.isTrustedHost(currentHost) &&
-                                !UrlPolicy.isLoginPageUrl(currentUrl)
-                            val monUrl = uiState.lastActiveMonitoringUrl.ifBlank { UrlPolicy.ACTIVE_MONITORING_URL }
-                            if (!isPanelReady) {
-                                HeadlessPanelExtractor.extractSnapshot(
-                                    context = appContext,
-                                    targetUrl = UrlPolicy.CLIENT_LIST_URL,
-                                    preferredClientListUrl = UrlPolicy.CLIENT_LIST_URL,
-                                    preferredMonitoringUrl = monUrl
-                                )
-                            } else {
-                                val waiter = viewModel.beginWebViewFallbackWaiter()
-                                val jsTriggered = withContext(Dispatchers.Main) {
-                                    val wv = webViewHolder.webView
-                                    if (wv == null) {
-                                        false
-                                    } else {
-                                        webViewHolder.evaluateJs(
-                                            MainPanelDomBridge.buildAutoSyncSnapshotJs(
-                                                includeSameOriginDiscovery = true,
-                                                forceRefetchCurrentUrl = true,
-                                                preferredClientListUrl = UrlPolicy.CLIENT_LIST_URL,
-                                                preferredMonitoringUrl = monUrl
-                                            )
-                                        ) { evalResult ->
-                                            if (evalResult == "\"login_page\"" || evalResult == "\"error\"" || evalResult == "null") {
-                                                viewModel.cancelWebViewFallbackWaiter()
-                                            }
-                                        }
-                                        true
-                                    }
-                                }
-                                if (!jsTriggered) {
-                                    viewModel.cancelWebViewFallbackWaiter()
-                                    HeadlessPanelExtractor.extractSnapshot(
-                                        context = appContext,
-                                        targetUrl = UrlPolicy.CLIENT_LIST_URL,
-                                        preferredClientListUrl = UrlPolicy.CLIENT_LIST_URL,
-                                        preferredMonitoringUrl = monUrl
-                                    )
-                                } else {
-                                    val quickSnap = withTimeoutOrNull(9500L) {
-                                        waiter.await()
-                                    } ?: run {
-                                        viewModel.cancelWebViewFallbackWaiter()
-                                        null
-                                    }
-                                    if (quickSnap != null && quickSnap.subscribers.isNotEmpty()) {
-                                        quickSnap
-                                    } else {
-                                        HeadlessPanelExtractor.extractSnapshot(
-                                            context = appContext,
-                                            targetUrl = UrlPolicy.CLIENT_LIST_URL,
-                                            preferredClientListUrl = UrlPolicy.CLIENT_LIST_URL,
-                                            preferredMonitoringUrl = monUrl
-                                        ) ?: quickSnap
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    val buildMonitoringWebViewFallback: () -> (suspend () -> List<com.example.customer.ActiveMonitoringEntry>) = {
-                        suspend {
-                            val monUrl = uiState.lastActiveMonitoringUrl.ifBlank { UrlPolicy.ACTIVE_MONITORING_URL }
-                            HeadlessPanelExtractor.extractMonitoringEntries(
-                                context = appContext,
-                                monitoringUrl = monUrl
-                            )
-                        }
-                    }
-
                     PppoeDashboardScreen(
                         pendingTxnCount = uiState.pendingTxnCount,
                         unreadChatCount = uiState.unreadChatCount,
@@ -810,8 +714,10 @@ private fun RocketIspApp(
                             }
                         },
                         onOpenRouterUrl = { routerUrl ->
-                            activePortal = PortalTab.BROWSER
-                            browserWebViewHolder.loadUrl(routerUrl)
+                            if (routerUrl.isNotBlank()) {
+                                isRouterPagePreloading = true
+                                browserWebViewHolder.loadUrl(routerUrl)
+                            }
                         },
                         onOpenAdminSync = {
                             adminSyncInitialTab = AdminSyncTab.SYNC
@@ -838,36 +744,42 @@ private fun RocketIspApp(
                                     note = appContext.getString(R.string.dashboard_refresh_offline)
                                 )
                             } else {
-                                val syncResult = viewModel.synchronizeClientListEndpoint(
-                                    webViewFallbackFetcher = buildClientListWebViewFallback(),
-                                    monitoringWebViewFallback = buildMonitoringWebViewFallback()
+                                cloudConnectRepo.triggerServerSync().fold(
+                                    onSuccess = { message ->
+                                        PanelRefreshOutcome(
+                                            panelSyncedCount = 0,
+                                            alreadySyncedAuthoritatively = true,
+                                            note = message
+                                        )
+                                    },
+                                    onFailure = { error ->
+                                        PanelRefreshOutcome(
+                                            panelSyncedCount = 0,
+                                            note = error.message ?: "Cloud Connect sync failed."
+                                        )
+                                    }
                                 )
-                                when {
-                                    syncResult.success -> PanelRefreshOutcome(
-                                        panelSyncedCount = syncResult.syncedCount,
-                                        alreadySyncedAuthoritatively = true
-                                    )
-                                    syncResult.needsPanelLogin -> PanelRefreshOutcome(
-                                        panelSyncedCount = 0,
-                                        note = appContext.getString(R.string.dashboard_refresh_open_panel_hint)
-                                    )
-                                    else -> PanelRefreshOutcome(
-                                        panelSyncedCount = 0,
-                                        note = syncResult.errorMessage
-                                            ?: appContext.getString(R.string.dashboard_refresh_open_panel_hint)
-                                    )
-                                }
                             }
                         },
                         modifier = Modifier.fillMaxSize()
                     )
                 }
 
-                if (activePortal == PortalTab.BROWSER) {
+                if (activePortal == PortalTab.BROWSER || isRouterPagePreloading) {
                     IspBrowserScreen(
                         browserHolder = browserWebViewHolder,
                         onShowMessage = { msg -> viewModel.emitSnackbar(msg) },
-                        modifier = Modifier.fillMaxSize()
+                        onInitialPageReady = {
+                            if (isRouterPagePreloading) {
+                                isRouterPagePreloading = false
+                                activePortal = PortalTab.BROWSER
+                            }
+                        },
+                        modifier = if (isRouterPagePreloading) {
+                            Modifier.size(1.dp).alpha(0f)
+                        } else {
+                            Modifier.fillMaxSize()
+                        }
                     )
                 }
             }
@@ -892,11 +804,6 @@ private fun RocketIspApp(
         if (showAdminSyncDialog) {
             AdminSyncDialog(
                 initialTab = adminSyncInitialTab,
-                onCaptureFromMainPanel = { onCaptured ->
-                    webViewHolder.evaluateJs(MainPanelDomBridge.EXTRACT_SUBSCRIBERS_JS) { result ->
-                        onCaptured(result)
-                    }
-                },
                 onFreshResyncFromPanel = {
                     if (!uiState.isOnline) {
                         PppoeEndpointSyncResult(
@@ -904,79 +811,14 @@ private fun RocketIspApp(
                             errorMessage = appContext.getString(R.string.dashboard_refresh_offline)
                         )
                     } else {
-                        val monUrl = uiState.lastActiveMonitoringUrl.ifBlank { UrlPolicy.ACTIVE_MONITORING_URL }
-                        viewModel.synchronizeClientListEndpoint(
-                            webViewFallbackFetcher = suspend {
-                                val currentUrl = withContext(Dispatchers.Main) {
-                                    webViewHolder.webView?.url.orEmpty()
-                                }
-                                val currentHost = runCatching {
-                                    Uri.parse(currentUrl).host.orEmpty()
-                                }.getOrDefault("")
-                                val isPanelReady = currentUrl.isNotBlank() &&
-                                    UrlPolicy.isTrustedHost(currentHost) &&
-                                    !UrlPolicy.isLoginPageUrl(currentUrl)
-                                if (!isPanelReady) {
-                                    HeadlessPanelExtractor.extractSnapshot(
-                                        context = appContext,
-                                        targetUrl = UrlPolicy.CLIENT_LIST_URL,
-                                        preferredClientListUrl = UrlPolicy.CLIENT_LIST_URL,
-                                        preferredMonitoringUrl = monUrl
-                                    )
-                                } else {
-                                    val waiter = viewModel.beginWebViewFallbackWaiter()
-                                    val jsTriggered = withContext(Dispatchers.Main) {
-                                        val wv = webViewHolder.webView
-                                        if (wv == null) {
-                                            false
-                                        } else {
-                                            webViewHolder.evaluateJs(
-                                                MainPanelDomBridge.buildAutoSyncSnapshotJs(
-                                                    includeSameOriginDiscovery = true,
-                                                    forceRefetchCurrentUrl = true,
-                                                    preferredClientListUrl = UrlPolicy.CLIENT_LIST_URL,
-                                                    preferredMonitoringUrl = monUrl
-                                                )
-                                            ) { evalResult ->
-                                                if (evalResult == "\"login_page\"" || evalResult == "\"error\"" || evalResult == "null") {
-                                                    viewModel.cancelWebViewFallbackWaiter()
-                                                }
-                                            }
-                                            true
-                                        }
-                                    }
-                                    if (!jsTriggered) {
-                                        viewModel.cancelWebViewFallbackWaiter()
-                                        HeadlessPanelExtractor.extractSnapshot(
-                                            context = appContext,
-                                            targetUrl = UrlPolicy.CLIENT_LIST_URL,
-                                            preferredClientListUrl = UrlPolicy.CLIENT_LIST_URL,
-                                            preferredMonitoringUrl = monUrl
-                                        )
-                                    } else {
-                                        val quickSnap = withTimeoutOrNull(9500L) {
-                                            waiter.await()
-                                        } ?: run {
-                                            viewModel.cancelWebViewFallbackWaiter()
-                                            null
-                                        }
-                                        if (quickSnap != null && quickSnap.subscribers.isNotEmpty()) {
-                                            quickSnap
-                                        } else {
-                                            HeadlessPanelExtractor.extractSnapshot(
-                                                context = appContext,
-                                                targetUrl = UrlPolicy.CLIENT_LIST_URL,
-                                                preferredClientListUrl = UrlPolicy.CLIENT_LIST_URL,
-                                                preferredMonitoringUrl = monUrl
-                                            ) ?: quickSnap
-                                        }
-                                    }
-                                }
+                        cloudConnectRepo.triggerServerSync().fold(
+                            onSuccess = { message ->
+                                PppoeEndpointSyncResult(success = true, errorMessage = message)
                             },
-                            monitoringWebViewFallback = suspend {
-                                HeadlessPanelExtractor.extractMonitoringEntries(
-                                    context = appContext,
-                                    monitoringUrl = monUrl
+                            onFailure = { error ->
+                                PppoeEndpointSyncResult(
+                                    success = false,
+                                    errorMessage = error.message ?: "Cloud Connect sync failed."
                                 )
                             }
                         )

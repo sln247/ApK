@@ -1021,6 +1021,8 @@ class PppoeClientListSyncService(
                 var idxConnType = -1
                 var idxIp = -1
                 var idxMac = -1
+                var idxConnectionDate = -1
+                var idxAddress = -1
 
                 headers.forEachIndexed { j, hCol ->
                     if (j == idxId || j == idxPass || isSerialHeader(hCol)) return@forEachIndexed
@@ -1044,6 +1046,15 @@ class PppoeClientListSyncService(
                     if (idxConnType < 0 && (hCol.contains("conn") || hCol.contains("service type") || hCol == "type")) idxConnType = j
                     if (idxIp < 0 && (hCol == "ip" || hCol.contains("ip address") || hCol.includesRemoteAddress())) idxIp = j
                     if (idxMac < 0 && (hCol.contains("mac") || hCol.contains("caller"))) idxMac = j
+                    if (idxConnectionDate < 0 && (
+                            hCol.contains("connection date") || hCol.contains("join date") ||
+                                hCol.contains("registration date") || hCol.contains("install date") ||
+                                hCol.contains("created date")
+                        )
+                    ) idxConnectionDate = j
+                    if (idxAddress < 0 && hCol.contains("address") &&
+                        !hCol.contains("ip address") && !hCol.contains("remote address")
+                    ) idxAddress = j
                 }
 
                 if (idxId < 0 && idxName < 0) continue
@@ -1071,15 +1082,31 @@ class PppoeClientListSyncService(
                     idxConnType = idxConnType,
                     idxIp = idxIp,
                     idxMac = idxMac,
+                    idxConnectionDate = idxConnectionDate,
+                    idxAddress = idxAddress,
                     rows = bodyRows
                 )
             }
 
+            // A page can contain unrelated tables (summary widgets, hidden fragments, or
+            // auxiliary lists). Combining every ID-like table inflates the customer count.
+            // Select the strongest actual client-list table; pagination pages are merged later
+            // by normalized PPPoE username in fetchAllPagesFromEndpoint().
+            val eligibleCandidates = candidates.filter { cand ->
+                !anyStrongIdTable || (cand.idxId >= 0 && cand.bestIdScore >= 55 && cand.headersCount >= 3)
+            }
+            val selectedCandidate = eligibleCandidates.maxWithOrNull(
+                compareBy<TableCandidate> { cand ->
+                    listOf(
+                        cand.idxPhone, cand.idxPkg, cand.idxZone, cand.idxConnType,
+                        cand.idxMac, cand.idxStatus, cand.idxDue, cand.idxFee
+                    ).count { it >= 0 }
+                }.thenBy { it.rows.size }
+                    .thenBy { it.bestIdScore }
+                    .thenBy { it.headersCount }
+            )
             val subscribersByKey = linkedMapOf<String, ExtractedMainPanelSubscriber>()
-            for (cand in candidates) {
-                if (anyStrongIdTable && (cand.idxId < 0 || cand.bestIdScore < 55 || cand.headersCount < 3)) {
-                    continue
-                }
+            selectedCandidate?.let { cand ->
                 for (rowHtml in cand.rows) {
                     val cells = extractDirectCells(rowHtml)
                     if (cells.size < 2) continue
@@ -1134,6 +1161,8 @@ class PppoeClientListSyncService(
                     val ipValue = cells.getOrNull(cand.idxIp)?.text.orEmpty().let { extractIpv4(it) }
                         .ifBlank { extractIpv4(idCell.text) }
                     val macValue = cells.getOrNull(cand.idxMac)?.text.orEmpty().let { extractMac(it) }
+                    val connectionDate = cells.getOrNull(cand.idxConnectionDate)?.text.orEmpty().trim().take(48)
+                    val address = cells.getOrNull(cand.idxAddress)?.text.orEmpty().trim().take(180)
                     val connectionStatus = resolveConnectionStatus(rawStatusText, dueAmount)
 
                     if (!subscribersByKey.containsKey(key)) {
@@ -1152,7 +1181,9 @@ class PppoeClientListSyncService(
                             subZoneBox = cells.getOrNull(cand.idxBox)?.text.orEmpty().take(60),
                             connectionType = cells.getOrNull(cand.idxConnType)?.text.orEmpty().take(30),
                             ipAddress = ipValue.take(64),
-                            macAddress = macValue.take(32)
+                            macAddress = macValue.take(32),
+                            connectionDate = connectionDate,
+                            address = address
                         )
                     }
                 }
@@ -1196,6 +1227,8 @@ class PppoeClientListSyncService(
             val idxConnType: Int,
             val idxIp: Int,
             val idxMac: Int,
+            val idxConnectionDate: Int,
+            val idxAddress: Int,
             val rows: List<String>
         )
 
