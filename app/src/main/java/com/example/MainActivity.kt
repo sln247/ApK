@@ -56,7 +56,6 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeoutOrNull
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.draw.alpha
 import androidx.compose.foundation.layout.size
@@ -79,7 +78,6 @@ import com.example.browser.BrowserWebViewHolder
 import com.example.browser.IspBrowserScreen
 import com.example.cloudconnect.CloudConnectRepository
 import com.example.customer.AdminSyncRepository
-import com.example.customer.AutoSyncSnapshot
 import com.example.customer.CustomerAuthHelper
 import com.example.customer.CustomerLocalBridgeStore
 import com.example.customer.FirestoreCacheManager
