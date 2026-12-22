@@ -1,11 +1,9 @@
 package com.example
 
-import android.Manifest
 import android.app.Activity
 import android.content.ActivityNotFoundException
 import android.content.BroadcastReceiver
 import android.content.Intent
-import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -15,11 +13,9 @@ import android.webkit.WebSettings
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
-import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.core.content.ContextCompat
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -88,7 +84,6 @@ import com.example.customer.CustomerAuthHelper
 import com.example.customer.CustomerLocalBridgeStore
 import com.example.customer.FirestoreCacheManager
 import com.example.customer.MainPanelDomBridge
-import com.example.customer.MonitoringBackgroundSyncService
 import com.example.customer.PppoeClientListSyncService
 import com.example.customer.PppoeEndpointSyncResult
 import com.example.network.AndroidConnectivityObserver
@@ -898,79 +893,14 @@ private fun RocketIspApp(
                             errorMessage = appContext.getString(R.string.dashboard_refresh_offline)
                         )
                     } else {
-                        val monUrl = uiState.lastActiveMonitoringUrl.ifBlank { UrlPolicy.ACTIVE_MONITORING_URL }
-                        viewModel.synchronizeClientListEndpoint(
-                            webViewFallbackFetcher = suspend {
-                                val currentUrl = withContext(Dispatchers.Main) {
-                                    webViewHolder.webView?.url.orEmpty()
-                                }
-                                val currentHost = runCatching {
-                                    Uri.parse(currentUrl).host.orEmpty()
-                                }.getOrDefault("")
-                                val isPanelReady = currentUrl.isNotBlank() &&
-                                    UrlPolicy.isTrustedHost(currentHost) &&
-                                    !UrlPolicy.isLoginPageUrl(currentUrl)
-                                if (!isPanelReady) {
-                                    HeadlessPanelExtractor.extractSnapshot(
-                                        context = appContext,
-                                        targetUrl = UrlPolicy.CLIENT_LIST_URL,
-                                        preferredClientListUrl = UrlPolicy.CLIENT_LIST_URL,
-                                        preferredMonitoringUrl = monUrl
-                                    )
-                                } else {
-                                    val waiter = viewModel.beginWebViewFallbackWaiter()
-                                    val jsTriggered = withContext(Dispatchers.Main) {
-                                        val wv = webViewHolder.webView
-                                        if (wv == null) {
-                                            false
-                                        } else {
-                                            webViewHolder.evaluateJs(
-                                                MainPanelDomBridge.buildAutoSyncSnapshotJs(
-                                                    includeSameOriginDiscovery = true,
-                                                    forceRefetchCurrentUrl = true,
-                                                    preferredClientListUrl = UrlPolicy.CLIENT_LIST_URL,
-                                                    preferredMonitoringUrl = monUrl
-                                                )
-                                            ) { evalResult ->
-                                                if (evalResult == "\"login_page\"" || evalResult == "\"error\"" || evalResult == "null") {
-                                                    viewModel.cancelWebViewFallbackWaiter()
-                                                }
-                                            }
-                                            true
-                                        }
-                                    }
-                                    if (!jsTriggered) {
-                                        viewModel.cancelWebViewFallbackWaiter()
-                                        HeadlessPanelExtractor.extractSnapshot(
-                                            context = appContext,
-                                            targetUrl = UrlPolicy.CLIENT_LIST_URL,
-                                            preferredClientListUrl = UrlPolicy.CLIENT_LIST_URL,
-                                            preferredMonitoringUrl = monUrl
-                                        )
-                                    } else {
-                                        val quickSnap = withTimeoutOrNull(9500L) {
-                                            waiter.await()
-                                        } ?: run {
-                                            viewModel.cancelWebViewFallbackWaiter()
-                                            null
-                                        }
-                                        if (quickSnap != null && quickSnap.subscribers.isNotEmpty()) {
-                                            quickSnap
-                                        } else {
-                                            HeadlessPanelExtractor.extractSnapshot(
-                                                context = appContext,
-                                                targetUrl = UrlPolicy.CLIENT_LIST_URL,
-                                                preferredClientListUrl = UrlPolicy.CLIENT_LIST_URL,
-                                                preferredMonitoringUrl = monUrl
-                                            ) ?: quickSnap
-                                        }
-                                    }
-                                }
+                        cloudConnectRepo.triggerServerSync().fold(
+                            onSuccess = { message ->
+                                PppoeEndpointSyncResult(success = true, errorMessage = message)
                             },
-                            monitoringWebViewFallback = suspend {
-                                HeadlessPanelExtractor.extractMonitoringEntries(
-                                    context = appContext,
-                                    monitoringUrl = monUrl
+                            onFailure = { error ->
+                                PppoeEndpointSyncResult(
+                                    success = false,
+                                    errorMessage = error.message ?: "Cloud Connect sync failed."
                                 )
                             }
                         )
