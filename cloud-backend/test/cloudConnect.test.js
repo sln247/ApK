@@ -2133,6 +2133,10 @@ test("CloudSyncEngine tracks unknown/totalMonitored/unmonitored, guards stale up
     const staleOldDoc = await db.collection("subscribers").doc("u_stale").get();
     assert.equal(staleOldDoc.exists, true);
     assert.equal(staleOldDoc.get("syncBatchId"), "sync_old"); // preserved, but not part of the active batch
+    const currentBatchDocs = await db.collection("subscribers").where("syncBatchId", "==", activeBatchId).get();
+    const previousBatchDocs = await db.collection("subscribers").where("previousSyncBatchId", "==", activeBatchId).get();
+    const visibleKeys = [...new Set([...currentBatchDocs.docs, ...previousBatchDocs.docs].map((doc) => doc.id))].sort();
+    assert.deepEqual(visibleKeys, ["u_absent_keep", "u_newer", "u_unmon"]);
 
     // Stale incoming row did NOT overwrite u_newer
     const newerDoc = await db.collection("subscribers").doc("u_newer").get();
