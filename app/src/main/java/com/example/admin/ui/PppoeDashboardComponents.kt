@@ -155,6 +155,10 @@ internal fun PppoeUserAccountCard(
         PppoeDashboardViewModel.CardMonitoringState.UNKNOWN,
         PppoeDashboardViewModel.CardMonitoringState.UNMONITORED -> MaterialTheme.colorScheme.onSurfaceVariant
     }
+    val displayedIp = subscriber.liveIp.ifBlank { subscriber.ipAddress }
+    val canOpenRouterRemote = selectedFilter == PppoeAccountFilter.ACTIVE &&
+        monitoringState == PppoeDashboardViewModel.CardMonitoringState.ONLINE &&
+        displayedIp.isNotBlank()
 
     var detailsExpanded by remember(subscriber.subscriberKey) { mutableStateOf(false) }
 
@@ -230,6 +234,19 @@ internal fun PppoeUserAccountCard(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
+                    if (canOpenRouterRemote) {
+                        IconButton(
+                            onClick = { onOpenRouter(displayedIp) },
+                            modifier = Modifier.size(36.dp).testTag("dashboard_router_remote_${subscriber.subscriberKey}")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Router,
+                                contentDescription = "Open router at ${displayedIp}:8080",
+                                tint = RoyalBlue,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    }
                     if (isExpired) {
                         Surface(
                             color = StatusWarning.copy(alpha = 0.15f),
@@ -304,7 +321,6 @@ internal fun PppoeUserAccountCard(
                     PppoeDashboardViewModel.CardMonitoringState.UNKNOWN,
                     PppoeDashboardViewModel.CardMonitoringState.UNMONITORED -> MaterialTheme.colorScheme.onSurfaceVariant
                 }
-                val displayedIp = subscriber.liveIp.ifBlank { subscriber.ipAddress }
                 Surface(
                     color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.42f),
                     shape = RoundedCornerShape(14.dp),
@@ -339,19 +355,7 @@ internal fun PppoeUserAccountCard(
                                         .clickable(enabled = displayedIp.isNotBlank()) { onCopyLiveIp(displayedIp) }
                                 )
                             }
-                            if (displayedIp.isNotBlank()) {
-                                IconButton(
-                                    onClick = { onOpenRouter(displayedIp) },
-                                    modifier = Modifier.size(36.dp).testTag("dashboard_router_remote_${subscriber.subscriberKey}")
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Router,
-                                        contentDescription = "Open router at ${displayedIp}:8080",
-                                        tint = RoyalBlue,
-                                        modifier = Modifier.size(20.dp)
-                                    )
-                                }
-                            }
+
                         }
                         if (subscriber.connectionDate.isNotBlank()) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
