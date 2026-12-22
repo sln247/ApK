@@ -161,7 +161,7 @@ internal fun PppoeUserAccountCard(
         monitoringState == PppoeDashboardViewModel.CardMonitoringState.ONLINE &&
         displayedIp.isNotBlank()
 
-    var detailsExpanded by remember(subscriber.subscriberKey, selectedFilter) { mutableStateOf(selectedFilter == PppoeAccountFilter.ACTIVE) }
+    var detailsExpanded by remember(subscriber.subscriberKey, selectedFilter) { mutableStateOf(false) }
 
     Surface(
         color = MaterialTheme.colorScheme.surface,
@@ -218,7 +218,7 @@ internal fun PppoeUserAccountCard(
                                 .clickable { onCopyUsername() }
                         ) {
                             Text(
-                                text = "PPPoE User Name: ${subscriber.subscriberId}",
+                                text = subscriber.subscriberId,
                                 fontFamily = JetBrainsMonoFontFamily,
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onPrimaryContainer,
@@ -235,6 +235,20 @@ internal fun PppoeUserAccountCard(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
+
+                    if (canOpenRouterRemote) {
+                        IconButton(
+                            onClick = { onOpenRouter(displayedIp) },
+                            modifier = Modifier.size(32.dp).testTag("dashboard_router_remote_${subscriber.subscriberKey}")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Router,
+                                contentDescription = "Open router at ${displayedIp}:8080",
+                                tint = RoyalBlue,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
 
                     if (isExpired) {
                         Surface(
@@ -344,20 +358,6 @@ internal fun PppoeUserAccountCard(
                                         .clickable(enabled = displayedIp.isNotBlank()) { onCopyLiveIp(displayedIp) }
                                 )
                             }
-                            if (canOpenRouterRemote) {
-                                IconButton(
-                                    onClick = { onOpenRouter(displayedIp) },
-                                    modifier = Modifier.size(32.dp).testTag("dashboard_router_remote_${subscriber.subscriberKey}")
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Router,
-                                        contentDescription = "Open router at ${displayedIp}:8080",
-                                        tint = RoyalBlue,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                }
-                            }
-
                         }
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text("Connection Date: ", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
