@@ -146,6 +146,8 @@ class PppoeDashboardViewModel(
                         phoneNumber = c.phoneNumber.ifBlank { existing.phoneNumber },
                         packageName = c.packageName.ifBlank { existing.packageName },
                         billingCycle = c.billingCycle.ifBlank { existing.billingCycle },
+                        connectionDate = c.connectionDate.ifBlank { existing.connectionDate },
+                        address = c.address.ifBlank { existing.address },
                         zoneArea = c.zoneArea.ifBlank { existing.zoneArea },
                         subZoneBox = c.subZoneBox.ifBlank { existing.subZoneBox },
                         connectionType = c.connectionType.ifBlank { existing.connectionType },
