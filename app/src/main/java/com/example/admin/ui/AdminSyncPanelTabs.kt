@@ -131,37 +131,17 @@ internal fun AdminSyncMainPanelTab(
                     modifier = Modifier.padding(14.dp)
                 ) {
                     Text(
-                        text = "Capture from Open Main Panel",
+                        text = "Cloud Connect Customer Directory",
                         style = MaterialTheme.typography.titleSmall,
                         color = colorScheme.onSurface,
                         fontWeight = FontWeight.Bold
                     )
                     Text(
-                        text = "Open Clients or Due Customers table in Cloud Panel, then tap Capture to pull PPPoE IDs, packages & dues without exposing admin access.",
+                        text = "Customer and live monitoring records are loaded from Cloud Connect. Use Manual only to add a missing customer record.",
                         style = MaterialTheme.typography.bodySmall,
                         color = colorScheme.onSurfaceVariant
                     )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(
-                            onClick = onCaptureFromMainPanel,
-                            enabled = !isBusy,
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = RoyalBlue,
-                                contentColor = PureWhite
-                            ),
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(48.dp)
-                                .testTag("capture_main_panel_button")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Sync,
-                                contentDescription = null,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text("Capture Page")
-                        }
+                    Row(horizontalArrangement = Arrangement.End, modifier = Modifier.fillMaxWidth()) {
                         OutlinedButton(
                             onClick = { showAddForm = !showAddForm },
                             colors = ButtonDefaults.outlinedButtonColors(contentColor = colorScheme.primary),
@@ -174,42 +154,6 @@ internal fun AdminSyncMainPanelTab(
                             )
                             Spacer(modifier = Modifier.width(4.dp))
                             Text(if (showAddForm) "Hide" else "Manual")
-                        }
-                    }
-
-                    if (extractedRows.isNotEmpty()) {
-                        HorizontalDivider(color = colorScheme.outline)
-                        Text(
-                            text = "${extractedRows.size} subscriber(s) ready to sync",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = StatusSuccess,
-                            fontWeight = FontWeight.Bold
-                        )
-                        AdminDialogField(
-                            value = defaultPass,
-                            onValueChange = { defaultPass = it },
-                            label = "Portal Password for Captured Customers *",
-                            isPassword = true
-                        )
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            OutlinedButton(
-                                onClick = onClearCaptured,
-                                enabled = !isBusy,
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                Text("Clear")
-                            }
-                            Button(
-                                onClick = { onSyncCaptured(defaultPass) },
-                                enabled = !isBusy,
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = StatusSuccess,
-                                    contentColor = PureWhite
-                                ),
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                Text("Sync ${extractedRows.size}")
-                            }
                         }
                     }
                 }
