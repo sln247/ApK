@@ -59,6 +59,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -289,6 +290,7 @@ private val DEFAULT_BOOKMARKS = listOf(
 fun IspBrowserScreen(
     browserHolder: BrowserWebViewHolder,
     onShowMessage: (String) -> Unit,
+    onInitialPageReady: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -305,6 +307,10 @@ fun IspBrowserScreen(
     var errorDescription by remember { mutableStateOf<String?>(null) }
     var webViewCreationError by remember { mutableStateOf<String?>(null) }
     var retryNonce by remember { mutableIntStateOf(0) }
+
+    LaunchedEffect(webViewCreationError) {
+        if (webViewCreationError != null) onInitialPageReady()
+    }
 
     fun submitUrl(rawInput: String) {
         focusManager.clearFocus(force = true)
@@ -661,6 +667,7 @@ fun IspBrowserScreen(
                                 }
                                 canGoBack = view?.canGoBack() == true
                                 canGoForward = view?.canGoForward() == true
+                                onInitialPageReady()
                             }
 
                             override fun onReceivedError(
@@ -673,6 +680,7 @@ fun IspBrowserScreen(
                                     errorDescription = error?.description?.toString()
                                         ?.ifBlank { "Unable to load this page." }
                                         ?: "Unable to load this page."
+                                    onInitialPageReady()
                                 }
                             }
                         }
