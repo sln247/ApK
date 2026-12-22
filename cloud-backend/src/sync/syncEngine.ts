@@ -471,6 +471,8 @@ export class CloudSyncEngine {
           connectionType: "",
           ipAddress: mon.liveIp,
           macAddress: mon.callerIdMac,
+          connectionDate: "",
+          address: "",
         },
         mon,
         isMonitoringOnly: true,
