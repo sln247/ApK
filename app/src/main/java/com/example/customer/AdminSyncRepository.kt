@@ -168,18 +168,14 @@ class AdminSyncRepository(
         val currentUser = currentAuth()?.currentUser ?: return Result.success(0)
         if (!verifyAdminStatus(currentUser)) return Result.success(0)
         return try {
-            val snapshot = requireDb().collection("subscribers").get().await()
-            val rawList = snapshot.toObjects(
+            val snapshot = requireDb().collection("subscribers")
+                .whereEqualTo("syncedByAdminUid", currentUser.uid)
+                .get()
+                .await()
+            val list = snapshot.toObjects(
                 SyncedSubscriber::class.java,
                 DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
-            )
-            val store = localStore
-            val list = if (store != null && store.hasAuthoritativeSyncSnapshot()) {
-                val allowed = store.getAuthoritativeKeysSnapshot()
-                rawList.filter { it.subscriberKey in allowed }
-            } else {
-                rawList
-            }.sortedByDescending { it.updatedAt ?: Timestamp(0, 0) }
+            ).sortedByDescending { it.updatedAt ?: Timestamp(0, 0) }
             if (list.isNotEmpty()) {
                 store?.mirrorSyncedSubscribers(list)
             }
