@@ -254,6 +254,10 @@ class CustomerLocalBridgeStore(private val storageFile: File) {
                     linkedUserId = existing?.linkedUserId.orEmpty(),
                     syncedByAdminUid = existing?.syncedByAdminUid ?: "endpoint_client_list_sync",
                     rawPanelStatus = resolvedRawStatus,
+                    connectionDate = row.connectionDate.ifBlank { existing?.connectionDate.orEmpty() },
+                    address = row.address.ifBlank { existing?.address.orEmpty() },
+                    connectionDate = row.connectionDate.ifBlank { existing?.connectionDate.orEmpty() },
+                    address = row.address.ifBlank { existing?.address.orEmpty() },
                     zoneArea = row.zoneArea.ifBlank { existing?.zoneArea.orEmpty() },
                     subZoneBox = row.subZoneBox.ifBlank { existing?.subZoneBox.orEmpty() },
                     connectionType = row.connectionType.ifBlank { existing?.connectionType.orEmpty() },
@@ -348,6 +352,8 @@ class CustomerLocalBridgeStore(private val storageFile: File) {
                             sub.copy(
                                 claimToken = resolvedToken,
                                 rawPanelStatus = sub.rawPanelStatus.ifBlank { existing.rawPanelStatus },
+                                connectionDate = sub.connectionDate.ifBlank { existing.connectionDate },
+                                address = sub.address.ifBlank { existing.address },
                                 zoneArea = sub.zoneArea.ifBlank { existing.zoneArea },
                                 subZoneBox = sub.subZoneBox.ifBlank { existing.subZoneBox },
                                 connectionType = sub.connectionType.ifBlank { existing.connectionType },
@@ -378,6 +384,8 @@ class CustomerLocalBridgeStore(private val storageFile: File) {
                             sub.copy(
                                 claimToken = resolvedToken,
                                 rawPanelStatus = sub.rawPanelStatus.ifBlank { existing?.rawPanelStatus.orEmpty() },
+                                connectionDate = sub.connectionDate.ifBlank { existing?.connectionDate.orEmpty() },
+                                address = sub.address.ifBlank { existing?.address.orEmpty() },
                                 zoneArea = sub.zoneArea.ifBlank { existing?.zoneArea.orEmpty() },
                                 subZoneBox = sub.subZoneBox.ifBlank { existing?.subZoneBox.orEmpty() },
                                 connectionType = sub.connectionType.ifBlank { existing?.connectionType.orEmpty() },
