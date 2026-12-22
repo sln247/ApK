@@ -1967,6 +1967,15 @@ test("CloudSyncEngine tracks unknown/totalMonitored/unmonitored, guards stale up
         monitoringStatus: "Online",
         monitoringUpdatedAtMs: olderTs,
       },
+      // Existing customer visible only in Active Monitoring must not enter the authoritative Client List batch.
+      "subscribers/u_mon_only": {
+        subscriberKey: "u_mon_only",
+        subscriberId: "u_mon_only",
+        customerName: "Previously Synced",
+        syncedByAdminUid: "admin_fresh",
+        linkedUserId: "",
+        claimToken: "",
+      },
     });
 
     let failSync = false;
@@ -2103,6 +2112,16 @@ test("CloudSyncEngine tracks unknown/totalMonitored/unmonitored, guards stale up
     assert.equal(connected.totalMonitored, 2);
     assert.equal(connected.unmonitoredCount, 2); // u_absent_keep + u_unmon
 
+    const activePanelRef = db.collection("cloud_accounts").doc("admin_fresh")
+      .collection("panels").doc(connected.panelId);
+    const activePanelDoc = await activePanelRef.get();
+    const activeBatchId = activePanelDoc.get("lastSyncBatchId");
+    assert.equal(activeBatchId, `sync_${freshTs}`);
+    for (const key of ["u_newer", "u_absent_keep", "u_unmon"]) {
+      const batchDoc = await db.collection("subscribers").doc(key).get();
+      assert.equal(batchDoc.get("syncBatchId"), activeBatchId);
+    }
+
     // Stale incoming row did NOT overwrite u_newer
     const newerDoc = await db.collection("subscribers").doc("u_newer").get();
     assert.equal(newerDoc.get("activeOnline"), true);
@@ -2121,9 +2140,10 @@ test("CloudSyncEngine tracks unknown/totalMonitored/unmonitored, guards stale up
     assert.equal(unmonDoc.get("monitoringStatus"), "");
     assert.equal(unmonDoc.get("monitoringUpdatedAtMs"), undefined);
 
-    // A monitoring-only row for an unknown subscriber must not create a synthetic customer profile.
+    // Monitoring-only telemetry for an existing customer is retained but excluded from the authoritative client batch.
     const monOnlyDoc = await db.collection("subscribers").doc("u_mon_only").get();
-    assert.equal(monOnlyDoc.exists, false);
+    assert.equal(monOnlyDoc.exists, true);
+    assert.equal(monOnlyDoc.get("syncBatchId"), "");
     const monOnlyPanelDoc = await db
       .collection("cloud_accounts")
       .doc("admin_fresh")
@@ -2132,11 +2152,14 @@ test("CloudSyncEngine tracks unknown/totalMonitored/unmonitored, guards stale up
       .collection("subscribers")
       .doc("u_mon_only")
       .get();
-    assert.equal(monOnlyPanelDoc.exists, false);
+    assert.equal(monOnlyPanelDoc.exists, true);
+    assert.equal(monOnlyPanelDoc.get("syncBatchId"), "");
 
     // Simulate sync failure -> preserves last valid counts & flags stale on /v1/cloud/status
     failSync = true;
     await assert.rejects(() => engine.syncPanelWithRetry("admin_fresh", connected.panelId, "TEST", 1));
+    const panelAfterFailure = await activePanelRef.get();
+    assert.equal(panelAfterFailure.get("lastSyncBatchId"), activeBatchId);
 
     const fakeAuth = {
       async verifyIdToken() {
