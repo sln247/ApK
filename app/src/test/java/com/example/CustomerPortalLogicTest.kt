@@ -846,7 +846,7 @@ class CustomerPortalLogicTest {
         val afterSync = awaitVm {
             it.cloudSyncStatus == com.example.ui.CloudPanelSyncStatus.IDLE && it.autoSyncedCount == 0
         }
-        assertNull(afterSync.lastSyncedAtMillis)
+        assertEquals(null, afterSync.lastSyncedAtMillis)
         assertEquals(0, afterSync.autoSyncedCount)
 
         // Main frame error transitions cloud sync status to ERROR when online
