@@ -238,8 +238,8 @@ test("ISP panel parsers fail closed on unknown layouts and map compact headers s
   // Exact live ISP panel Client List header shape (including its leading checkbox column).
   const liveClientLayoutHtml = `
     <table id="tblMACResellerClients">
-      <thead><tr><th></th><th>C.Code</th><th>ID/IP</th><th>Password</th><th>Client Name</th><th>Mobile</th><th>Zone</th><th>Conn.Type</th><th>ClientType</th><th>Package/Speed</th><th>R.Days</th><th>M.Bill</th><th>MACAddress</th><th>Server</th><th>B.Status</th><th>M.Status</th><th>Action</th></tr></thead>
-      <tbody><tr><td></td><td>CC-TEST</td><td>test_user01</td><td></td><td>Test Subscriber</td><td>01700000000</td><td>North Zone</td><td>Optical Fiber</td><td>Home</td><td>10MB-INT/5MB</td><td>2</td><td>500</td><td>AA:BB:CC:DD:EE:FF</td><td>ROCKET-ACESS</td><td>Active</td><td></td><td><a href="/MACResellerClient/Details/2970">Details</a></td></tr></tbody>
+      <thead><tr><th></th><th>C.Code</th><th>ID/IP</th><th>Password</th><th>Client Name</th><th>Mobile</th><th>Connection Date</th><th>Address</th><th>Zone</th><th>Conn.Type</th><th>ClientType</th><th>Package/Speed</th><th>R.Days</th><th>M.Bill</th><th>MACAddress</th><th>Server</th><th>B.Status</th><th>M.Status</th><th>Action</th></tr></thead>
+      <tbody><tr><td></td><td>CC-TEST</td><td>test_user01</td><td></td><td>Test Subscriber</td><td>01700000000</td><td>2022-03-14</td><td>House 12, Road 4</td><td>North Zone</td><td>Optical Fiber</td><td>Home</td><td>10MB-INT/5MB</td><td>2</td><td>500</td><td>AA:BB:CC:DD:EE:FF</td><td>ROCKET-ACESS</td><td>Active</td><td></td><td><a href="/MACResellerClient/Details/2970">Details</a></td></tr></tbody>
     </table>
   `;
   const liveClient = extractSubscribersFromHtml(liveClientLayoutHtml);
@@ -248,6 +248,8 @@ test("ISP panel parsers fail closed on unknown layouts and map compact headers s
   assert.equal(liveClient[0].clientCode, "CC-TEST");
   assert.equal(liveClient[0].panelCustomerId, "2970");
   assert.equal(liveClient[0].packageName, "10MB-INT/5MB");
+  assert.equal(liveClient[0].connectionDate, "2022-03-14");
+  assert.equal(liveClient[0].address, "House 12, Road 4");
   assert.equal(liveClient[0].monthlyFeeBdt, 500);
   assert.equal(liveClient[0].connectionType, "Optical Fiber");
   assert.equal(liveClient[0].zoneArea, "North Zone");
