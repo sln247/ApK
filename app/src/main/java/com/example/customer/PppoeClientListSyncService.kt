@@ -1088,11 +1088,25 @@ class PppoeClientListSyncService(
                 )
             }
 
+            // A page can contain unrelated tables (summary widgets, hidden fragments, or
+            // auxiliary lists). Combining every ID-like table inflates the customer count.
+            // Select the strongest actual client-list table; pagination pages are merged later
+            // by normalized PPPoE username in fetchAllPagesFromEndpoint().
+            val eligibleCandidates = candidates.filter { cand ->
+                !anyStrongIdTable || (cand.idxId >= 0 && cand.bestIdScore >= 55 && cand.headersCount >= 3)
+            }
+            val selectedCandidate = eligibleCandidates.maxWithOrNull(
+                compareBy<TableCandidate> { cand ->
+                    listOf(
+                        cand.idxPhone, cand.idxPkg, cand.idxZone, cand.idxConnType,
+                        cand.idxMac, cand.idxStatus, cand.idxDue, cand.idxFee
+                    ).count { it >= 0 }
+                }.thenBy { it.rows.size }
+                    .thenBy { it.bestIdScore }
+                    .thenBy { it.headersCount }
+            )
             val subscribersByKey = linkedMapOf<String, ExtractedMainPanelSubscriber>()
-            for (cand in candidates) {
-                if (anyStrongIdTable && (cand.idxId < 0 || cand.bestIdScore < 55 || cand.headersCount < 3)) {
-                    continue
-                }
+            selectedCandidate?.let { cand ->
                 for (rowHtml in cand.rows) {
                     val cells = extractDirectCells(rowHtml)
                     if (cells.size < 2) continue
