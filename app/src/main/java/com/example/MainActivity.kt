@@ -81,7 +81,6 @@ import com.example.customer.AdminSyncRepository
 import com.example.customer.CustomerAuthHelper
 import com.example.customer.CustomerLocalBridgeStore
 import com.example.customer.FirestoreCacheManager
-import com.example.customer.MainPanelDomBridge
 import com.example.customer.PppoeClientListSyncService
 import com.example.customer.PppoeEndpointSyncResult
 import com.example.network.AndroidConnectivityObserver
@@ -798,11 +797,6 @@ private fun RocketIspApp(
         if (showAdminSyncDialog) {
             AdminSyncDialog(
                 initialTab = adminSyncInitialTab,
-                onCaptureFromMainPanel = { onCaptured ->
-                    webViewHolder.evaluateJs(MainPanelDomBridge.EXTRACT_SUBSCRIBERS_JS) { result ->
-                        onCaptured(result)
-                    }
-                },
                 onFreshResyncFromPanel = {
                     if (!uiState.isOnline) {
                         PppoeEndpointSyncResult(
