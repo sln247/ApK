@@ -621,7 +621,14 @@ private fun RocketIspApp(
                                         }
                                         showAdminSyncDialog = true
                                     }
-                                    else -> viewModel.syncLocalCapturedToCloudNow()
+                                    else -> scope.launch {
+                                        cloudConnectRepo.triggerServerSync().fold(
+                                            onSuccess = viewModel::emitSnackbar,
+                                            onFailure = { error ->
+                                                viewModel.emitSnackbar(error.message ?: "Cloud Connect sync failed.")
+                                            }
+                                        )
+                                    }
                                 }
                             }
                         )
