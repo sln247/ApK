@@ -573,6 +573,8 @@ class AdminSyncRepository(
                         "connectionType" to resolvedConnType,
                         "ipAddress" to resolvedIp,
                         "macAddress" to resolvedMac,
+                        "connectionDate" to resolvedConnectionDate,
+                        "address" to resolvedAddress,
                         "updatedAt" to FieldValue.serverTimestamp()
                     )
                 )
