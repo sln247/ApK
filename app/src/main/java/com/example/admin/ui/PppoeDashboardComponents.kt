@@ -160,7 +160,7 @@ internal fun PppoeUserAccountCard(
         monitoringState == PppoeDashboardViewModel.CardMonitoringState.ONLINE &&
         displayedIp.isNotBlank()
 
-    var detailsExpanded by remember(subscriber.subscriberKey) { mutableStateOf(false) }
+    var detailsExpanded by remember(subscriber.subscriberKey, selectedFilter) { mutableStateOf(selectedFilter == PppoeAccountFilter.ACTIVE) }
 
     Surface(
         color = MaterialTheme.colorScheme.surface,
@@ -234,19 +234,7 @@ internal fun PppoeUserAccountCard(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    if (canOpenRouterRemote) {
-                        IconButton(
-                            onClick = { onOpenRouter(displayedIp) },
-                            modifier = Modifier.size(36.dp).testTag("dashboard_router_remote_${subscriber.subscriberKey}")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Router,
-                                contentDescription = "Open router at ${displayedIp}:8080",
-                                tint = RoyalBlue,
-                                modifier = Modifier.size(20.dp)
-                            )
-                        }
-                    }
+
                     if (isExpired) {
                         Surface(
                             color = StatusWarning.copy(alpha = 0.15f),
@@ -355,25 +343,32 @@ internal fun PppoeUserAccountCard(
                                         .clickable(enabled = displayedIp.isNotBlank()) { onCopyLiveIp(displayedIp) }
                                 )
                             }
+                            if (canOpenRouterRemote) {
+                                IconButton(
+                                    onClick = { onOpenRouter(displayedIp) },
+                                    modifier = Modifier.size(32.dp).testTag("dashboard_router_remote_${subscriber.subscriberKey}")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Router,
+                                        contentDescription = "Open router at ${displayedIp}:8080",
+                                        tint = RoyalBlue,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
 
                         }
-                        if (subscriber.connectionDate.isNotBlank()) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text("Connection Date: ", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                Text(formatConnectionDate(subscriber.connectionDate), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.Medium)
-                            }
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text("Connection Date: ", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(subscriber.connectionDate.takeIf { it.isNotBlank() }?.let(::formatConnectionDate) ?: "Not available in panel", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.Medium)
                         }
-                        if (subscriber.zoneArea.isNotBlank()) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text("Zone: ", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                Text(subscriber.zoneArea, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.Medium)
-                            }
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text("Zone: ", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(subscriber.zoneArea.ifBlank { "Not available" }, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.Medium)
                         }
-                        if (subscriber.address.isNotBlank()) {
-                            Row(verticalAlignment = Alignment.Top) {
-                                Text("Address: ", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                Text(subscriber.address, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.Medium)
-                            }
+                        Row(verticalAlignment = Alignment.Top) {
+                            Text("Address: ", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(subscriber.address.ifBlank { "Not available in panel" }, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.Medium)
                         }
                     }
                 }
