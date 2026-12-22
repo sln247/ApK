@@ -90,7 +90,6 @@ enum class AdminSyncTab(val label: String) {
 @Composable
 fun AdminSyncDialog(
     initialTab: AdminSyncTab = AdminSyncTab.SYNC,
-    onCaptureFromMainPanel: ((String?) -> Unit) -> Unit,
     onFreshResyncFromPanel: (suspend () -> PppoeEndpointSyncResult)? = null,
     onShowMessage: (String) -> Unit,
     onDismiss: () -> Unit
@@ -127,7 +126,6 @@ fun AdminSyncDialog(
     val isAdminVerified by viewModel.isAdminVerified.collectAsStateWithLifecycle()
     val isCheckingAdmin by viewModel.isCheckingAdmin.collectAsStateWithLifecycle()
     val isBusy by viewModel.isBusy.collectAsStateWithLifecycle()
-    val extractedRows by viewModel.extractedRows.collectAsStateWithLifecycle()
     val ispConfig by viewModel.ispConfig.collectAsStateWithLifecycle()
     val subscribers by viewModel.syncedSubscribers.collectAsStateWithLifecycle()
     val payments by viewModel.customerPayments.collectAsStateWithLifecycle()
@@ -477,18 +475,10 @@ fun AdminSyncDialog(
                                 AdminSyncTab.SYNC -> {
                                     AdminSyncMainPanelTab(
                                         isBusy = isBusy,
-                                        extractedRows = extractedRows,
                                         subscribers = subscribers,
                                         canFreshResync = onFreshResyncFromPanel != null,
-                                        onCaptureFromMainPanel = {
-                                            onCaptureFromMainPanel { json ->
-                                                viewModel.onWebExtractionResult(json)
-                                            }
-                                        },
-                                        onClearCaptured = viewModel::clearExtractedRows,
-                                        onSyncCaptured = viewModel::syncCapturedRows,
                                         onApplyBatchPassword = viewModel::applyPortalPasswordToUnclaimed,
-                                        onSyncLocalToCloud = viewModel::syncLocalCapturedToCloud,
+                                        onSyncCloudNow = viewModel::triggerCloudServerSync,
                                         onDeleteSubscriber = viewModel::deleteSingleSubscriber,
                                         onDeleteAllSubscribers = { freshResync ->
                                             viewModel.clearAllSubscribersAndOptionalResync(
