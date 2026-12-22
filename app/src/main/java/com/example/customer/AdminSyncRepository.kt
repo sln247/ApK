@@ -29,6 +29,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
@@ -194,14 +195,10 @@ class AdminSyncRepository(
         val currentUser = currentAuth()?.currentUser ?: return Result.success(0)
         if (!verifyAdminStatus(currentUser)) return Result.success(0)
         return try {
-            val snapshot = requireDb().collection("subscribers")
-                .whereEqualTo("syncedByAdminUid", currentUser.uid)
-                .get()
-                .await()
-            val list = snapshot.toObjects(
-                SyncedSubscriber::class.java,
-                DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
-            ).sortedByDescending { it.updatedAt ?: Timestamp(0, 0) }
+            // Use the exact same active-batch Cloud Connect stream as Dashboard.
+            // Never count stale documents left from previous/auxiliary batches.
+            val list = observeSyncedSubscribers().first()
+                .sortedByDescending { it.updatedAt ?: Timestamp(0, 0) }
             if (list.isNotEmpty()) {
                 localStore?.mirrorSyncedSubscribers(list)
             }
