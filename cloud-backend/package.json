@@ -1,7 +1,7 @@
 {
   "name": "rocket-cloud-connect-backend",
   "version": "1.0.0",
-  "description": "Rocket Cloud Connect independent server-side sync engine, encrypted ISP panel vault, backup/restore, and FCM dispatcher",
+  "description": "Rocket Cloud Connect independent server-side sync engine, encrypted ISP panel vault, backup/restore, and FCM dispatcher (Node.js 22 runtime)",
   "main": "dist/functions.js",
   "engines": {
     "node": "22"
