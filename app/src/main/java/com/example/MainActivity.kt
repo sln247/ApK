@@ -809,6 +809,10 @@ private fun RocketIspApp(
                                 webViewHolder.loadUrl(targetUrl)
                             }
                         },
+                        onOpenRouterUrl = { routerUrl ->
+                            activePortal = PortalTab.BROWSER
+                            browserWebViewHolder.loadUrl(routerUrl)
+                        },
                         onOpenAdminSync = {
                             adminSyncInitialTab = AdminSyncTab.SYNC
                             showAdminSyncDialog = true
