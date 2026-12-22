@@ -744,13 +744,20 @@ export class CloudSyncEngine {
         const activePanelId = acc.get("activePanelId") as string;
         if (!activePanelId) continue;
         try {
-          await this.syncPanelWithRetry(acc.id, activePanelId, "CLOUD_SCHEDULER", 2);
-          if (acc.get("autoBackupEnabled") === true) {
+          const syncResult = await this.syncPanelWithRetry(acc.id, activePanelId, "CLOUD_SCHEDULER", 2);
+          // Never create an automatic backup from an empty or partial snapshot.
+          // This prevents transient ISP panel responses from filling backup history
+          // with zero-subscriber backups while preserving the last valid records.
+          if (
+            acc.get("autoBackupEnabled") === true &&
+            syncResult.syncedCount > 0 &&
+            syncResult.monitoringComplete
+          ) {
             await this.createBackupSnapshot({
               userId: acc.id,
               panelId: activePanelId,
               backupType: "AUTO",
-              reason: "Automated scheduled backup",
+              reason: "Automated scheduled backup after complete subscriber sync",
             });
           }
           syncedAccounts += 1;
