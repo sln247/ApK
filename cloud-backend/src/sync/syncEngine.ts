@@ -650,7 +650,9 @@ export class CloudSyncEngine {
         lastSyncAtMs: snapshot.fetchedAtMs,
         ...(syncBatchId ? { lastSyncBatchId: syncBatchId } : {}),
         lastSyncError: "",
-        subscriberCount: snapshot.subscribers.length,
+        subscriberCount: syncBatchId
+          ? snapshot.subscribers.length
+          : Number(activePanelSnapshot.get("subscriberCount") || 0),
         onlineCount,
         offlineCount,
         unknownCount,
