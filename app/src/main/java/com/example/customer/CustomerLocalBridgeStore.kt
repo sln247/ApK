@@ -256,8 +256,6 @@ class CustomerLocalBridgeStore(private val storageFile: File) {
                     rawPanelStatus = resolvedRawStatus,
                     connectionDate = row.connectionDate.ifBlank { existing?.connectionDate.orEmpty() },
                     address = row.address.ifBlank { existing?.address.orEmpty() },
-                    connectionDate = row.connectionDate.ifBlank { existing?.connectionDate.orEmpty() },
-                    address = row.address.ifBlank { existing?.address.orEmpty() },
                     zoneArea = row.zoneArea.ifBlank { existing?.zoneArea.orEmpty() },
                     subZoneBox = row.subZoneBox.ifBlank { existing?.subZoneBox.orEmpty() },
                     connectionType = row.connectionType.ifBlank { existing?.connectionType.orEmpty() },
