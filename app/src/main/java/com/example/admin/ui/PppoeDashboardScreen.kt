@@ -93,6 +93,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.Dialog
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
@@ -1610,3 +1611,127 @@ private fun DashboardKpiTile(
         }
     }
 }
+
+
+@Composable
+private fun CustomerDetailsDialog(
+    subscriber: SyncedSubscriber,
+    onDismiss: () -> Unit
+) {
+    val monitoringState = PppoeDashboardViewModel.resolveCardMonitoringState(subscriber)
+    val statusText = when (monitoringState) {
+        PppoeDashboardViewModel.CardMonitoringState.ONLINE -> "Online"
+        PppoeDashboardViewModel.CardMonitoringState.OFFLINE -> "Offline"
+        PppoeDashboardViewModel.CardMonitoringState.STALE -> "Stale"
+        PppoeDashboardViewModel.CardMonitoringState.UNKNOWN -> "Unknown"
+        PppoeDashboardViewModel.CardMonitoringState.UNMONITORED -> "Not monitored"
+    }
+
+    Dialog(onDismissRequest = onDismiss) {
+        Surface(
+            shape = RoundedCornerShape(20.dp),
+            color = MaterialTheme.colorScheme.surface,
+            tonalElevation = 6.dp,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 640.dp)
+                    .verticalScroll(rememberScrollState())
+                    .padding(18.dp)
+                    .testTag("customer_details_dialog")
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = subscriber.customerName.ifBlank { subscriber.subscriberId },
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = subscriber.subscriberId,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                    IconButton(onClick = onDismiss) {
+                        Icon(Icons.Rounded.Close, contentDescription = "Close customer details")
+                    }
+                }
+
+                Text("Customer Information", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                CustomerDetailRow("Mobile", subscriber.phoneNumber)
+                CustomerDetailRow("Address", subscriber.address)
+                CustomerDetailRow("Zone", subscriber.zoneArea)
+                CustomerDetailRow("Sub Zone / Box", subscriber.subZoneBox)
+
+                HorizontalDivider()
+                Text("Connection Information", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                CustomerDetailRow("PPPoE Username", subscriber.subscriberId)
+                CustomerDetailRow("Connection Status", statusText)
+                CustomerDetailRow("Connection Date", subscriber.connectionDate.takeIf { it.isNotBlank() }?.let(::formatConnectionDate).orEmpty())
+                CustomerDetailRow("Package", subscriber.packageName)
+                CustomerDetailRow("Connection Type", subscriber.connectionType)
+                CustomerDetailRow("IP Address", subscriber.liveIp.ifBlank { subscriber.ipAddress })
+                CustomerDetailRow("MAC Address", subscriber.macAddress.ifBlank { subscriber.callerIdMac })
+                CustomerDetailRow("Router / NAS Interface", subscriber.nasInterface)
+                CustomerDetailRow("Uptime", subscriber.uptime)
+
+                HorizontalDivider()
+                Text("Billing Information", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                CustomerDetailRow("Monthly Fee", "৳${subscriber.monthlyFeeBdt}")
+                CustomerDetailRow("Due Amount", "৳${subscriber.dueAmountBdt}")
+                CustomerDetailRow("Billing Cycle", subscriber.billingCycle)
+
+                HorizontalDivider()
+                Text("Live Monitoring", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                CustomerDetailRow("Download Rate", subscriber.rxRate)
+                CustomerDetailRow("Upload Rate", subscriber.txRate)
+                CustomerDetailRow("Download Total", subscriber.rxTotal)
+                CustomerDetailRow("Upload Total", subscriber.txTotal)
+                CustomerDetailRow("Ping Details", subscriber.pingDetails)
+                CustomerDetailRow("Peak Download", subscriber.peakRxRate)
+                CustomerDetailRow("Peak Upload", subscriber.peakTxRate)
+
+                Text(
+                    text = "যে তথ্য ISP Panel থেকে পাওয়া যায়নি, তা এখানে ফাঁকা রাখা হয়েছে।",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun CustomerDetailRow(label: String, value: String) {
+    if (value.isNotBlank()) {
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.Top,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text(
+                text = "$label:",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.widthIn(min = 112.dp)
+            )
+            Text(
+                text = value,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurface,
+                fontWeight = FontWeight.Medium,
+                modifier = Modifier.weight(1f)
+            )
+        }
+    }
+}
+
