@@ -267,7 +267,7 @@ object MainPanelDomBridge {
 
             var idxId = -1, bestIdScore = -1, idxName = -1, idxPhone = -1, idxPkg = -1;
             var idxFee = -1, idxDue = -1, idxStatus = -1, bestStatusScore = -1, idxPass = -1, idxExpiry = -1, bestExpiryScore = -1;
-            var idxZone = -1, idxBox = -1, idxConnType = -1, idxIp = -1, idxMac = -1;
+            var idxZone = -1, idxBox = -1, idxConnType = -1, idxIp = -1, idxMac = -1, idxConnectionDate = -1, idxAddress = -1;
             for (var i = 0; i < headers.length; i++) {
               var col = headers[i];
               if (idxPass < 0 && (col.includes('pass') || col.includes('secret') || col.includes('pwd'))) {
@@ -303,6 +303,8 @@ object MainPanelDomBridge {
               if (idxConnType < 0 && (hCol.includes('conn') || hCol.includes('service type') || hCol === 'type')) idxConnType = j;
               if (idxIp < 0 && (hCol === 'ip' || hCol.includes('ip address') || hCol.includes('remote address'))) idxIp = j;
               if (idxMac < 0 && (hCol.includes('mac') || hCol.includes('caller'))) idxMac = j;
+              if (idxConnectionDate < 0 && (hCol.includes('connection date') || hCol.includes('join date') || hCol.includes('registration date') || hCol.includes('install date') || hCol.includes('created date'))) idxConnectionDate = j;
+              if (idxAddress < 0 && hCol.includes('address') && !hCol.includes('ip address') && !hCol.includes('remote address')) idxAddress = j;
             }
             if (idxId < 0 && idxName < 0) continue;
             var bodyRows = getAllTableRows(doc, table);
@@ -459,6 +461,8 @@ object MainPanelDomBridge {
               var connType = idxConnType >= 0 && cells[idxConnType] ? clean(cells[idxConnType].innerText || cells[idxConnType].textContent) : '';
               var ipAddr = idxIp >= 0 && cells[idxIp] ? extractIpFromText(cells[idxIp].innerText || cells[idxIp].textContent) : extractIpFromText(rawIdCell);
               var macAddr = idxMac >= 0 && cells[idxMac] ? extractMacFromText(cells[idxMac].innerText || cells[idxMac].textContent) : '';
+              var connectionDate = idxConnectionDate >= 0 && cells[idxConnectionDate] ? clean(cells[idxConnectionDate].innerText || cells[idxConnectionDate].textContent).slice(0, 48) : '';
+              var address = idxAddress >= 0 && cells[idxAddress] ? clean(cells[idxAddress].innerText || cells[idxAddress].textContent).slice(0, 180) : '';
 
               var rowPass = '';
               if (idxPass >= 0 && cells[idxPass]) {
@@ -503,7 +507,9 @@ object MainPanelDomBridge {
                 subZoneBox: subZoneBox.slice(0, 60),
                 connectionType: connType.slice(0, 30),
                 ipAddress: ipAddr.slice(0, 64),
-                macAddress: macAddr.slice(0, 32)
+                macAddress: macAddr.slice(0, 32),
+                connectionDate: connectionDate,
+                address: address
               });
               if (results.length >= 600) break;
             }
@@ -860,7 +866,9 @@ object MainPanelDomBridge {
                         subZoneBox: r.subZoneBox || prev.subZoneBox || '',
                         connectionType: r.connectionType || prev.connectionType || '',
                         ipAddress: r.ipAddress || prev.ipAddress || '',
-                        macAddress: r.macAddress || prev.macAddress || ''
+                        macAddress: r.macAddress || prev.macAddress || '',
+                        connectionDate: r.connectionDate || prev.connectionDate || '',
+                        address: r.address || prev.address || ''
                       };
                     }
                   }
@@ -1451,7 +1459,9 @@ object MainPanelDomBridge {
                 subZoneBox = obj.optString("subZoneBox").trim().take(60),
                 connectionType = obj.optString("connectionType").trim().take(30),
                 ipAddress = obj.optString("ipAddress").trim().take(64),
-                macAddress = obj.optString("macAddress").trim().take(32)
+                macAddress = obj.optString("macAddress").trim().take(32),
+                connectionDate = obj.optString("connectionDate").trim().take(48),
+                address = obj.optString("address").trim().take(180)
             )
         }
         return list.distinctBy { normalizeSubscriberKey(it.subscriberId) }
