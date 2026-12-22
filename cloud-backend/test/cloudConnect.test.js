@@ -1976,6 +1976,14 @@ test("CloudSyncEngine tracks unknown/totalMonitored/unmonitored, guards stale up
         linkedUserId: "",
         claimToken: "",
       },
+      "subscribers/u_stale": {
+        subscriberKey: "u_stale",
+        subscriberId: "u_stale",
+        customerName: "Stale Previous Row",
+        syncedByAdminUid: "admin_fresh",
+        syncBatchId: "sync_old",
+        previousSyncBatchId: "",
+      },
     });
 
     let failSync = false;
@@ -2120,7 +2128,11 @@ test("CloudSyncEngine tracks unknown/totalMonitored/unmonitored, guards stale up
     for (const key of ["u_newer", "u_absent_keep", "u_unmon"]) {
       const batchDoc = await db.collection("subscribers").doc(key).get();
       assert.equal(batchDoc.get("syncBatchId"), activeBatchId);
+      assert.equal(batchDoc.get("previousSyncBatchId"), "");
     }
+    const staleOldDoc = await db.collection("subscribers").doc("u_stale").get();
+    assert.equal(staleOldDoc.exists, true);
+    assert.equal(staleOldDoc.get("syncBatchId"), "sync_old"); // preserved, but not part of the active batch
 
     // Stale incoming row did NOT overwrite u_newer
     const newerDoc = await db.collection("subscribers").doc("u_newer").get();
