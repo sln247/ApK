@@ -232,6 +232,7 @@ test("ISP panel parsers fail closed on unknown layouts and map compact headers s
   assert.equal(clients.length, 1);
   assert.equal(clients[0].subscriberId, "rocket.user01");
   assert.equal(clients[0].customerName, "Test Customer");
+  assert.equal(clients[0].phoneNumber, "01700000000");
   assert.equal(clients[0].packageName, "20 Mbps");
   assert.equal(clients[0].monthlyFeeBdt, 650);
 
@@ -245,6 +246,8 @@ test("ISP panel parsers fail closed on unknown layouts and map compact headers s
   const liveClient = extractSubscribersFromHtml(liveClientLayoutHtml);
   assert.equal(liveClient.length, 1);
   assert.equal(liveClient[0].subscriberId, "test_user01");
+  assert.equal(liveClient[0].customerName, "Test Subscriber");
+  assert.equal(liveClient[0].phoneNumber, "01700000000");
   assert.equal(liveClient[0].clientCode, "CC-TEST");
   assert.equal(liveClient[0].panelCustomerId, "2970");
   assert.equal(liveClient[0].packageName, "10MB-INT/5MB");
