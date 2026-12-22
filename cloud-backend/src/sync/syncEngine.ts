@@ -431,7 +431,10 @@ export class CloudSyncEngine {
       snapshot.subscribers.length === 0 && Object.keys(snapshot.monitoringByKey).length === 0;
     const effectiveMonitoringComplete = monitoringComplete && !isTransientEmpty;
     // Only a complete, non-empty panel snapshot becomes the dashboard's authoritative row set.
-    const syncBatchId = effectiveMonitoringComplete ? `sync_${snapshot.fetchedAtMs}` : "";
+    const syncBatchId =
+      effectiveMonitoringComplete && snapshot.subscribers.length > 0
+        ? `sync_${snapshot.fetchedAtMs}`
+        : "";
 
     const flushBatch = async () => {
       if (ops > 0) {
@@ -645,7 +648,7 @@ export class CloudSyncEngine {
         credentialStatus: "VAULT_ENCRYPTED",
         lastSuccessfulConnectionMs: snapshot.fetchedAtMs,
         lastSyncAtMs: snapshot.fetchedAtMs,
-        lastSyncBatchId: syncBatchId,
+        ...(syncBatchId ? { lastSyncBatchId: syncBatchId } : {}),
         lastSyncError: "",
         subscriberCount: snapshot.subscribers.length,
         onlineCount,
