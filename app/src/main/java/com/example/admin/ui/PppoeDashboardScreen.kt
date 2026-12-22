@@ -913,6 +913,14 @@ private fun DashboardUserListContent(
                             else -> lastClientListUrl.ifBlank { lastActiveMonitoringUrl }.ifBlank { null }
                         }
                         onOpenCloudPanelUrl(targetUrl)
+                    },
+                    onOpenRouter = { ipAddress ->
+                        val cleanIp = ipAddress.trim().removePrefix("http://").removePrefix("https://").substringBefore("/")
+                        if (cleanIp.isNotBlank() && cleanIp.none { it.isWhitespace() }) {
+                            onOpenCloudPanelUrl("http://$cleanIp:8080")
+                        } else {
+                            onShowMessage("Router IP address is invalid.")
+                        }
                     }
                 )
             }
