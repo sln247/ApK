@@ -58,16 +58,16 @@ test("execution failure is acknowledged with a sanitized code", async () => {
   const outcome = await processNextTask({ backend, leaseSecret: secret, nowMs: 1_100_000,
     executeTask: async () => { throw new Error("password=never-include-this"); } });
   assert.equal(outcome.status, "FAILED");
-  if (outcome.status === "FAILED") assert.equal(outcome.errorCode, "ERROR");
+  if (outcome.status === "FAILED") assert.equal(outcome.errorCode, "WORKER_EXECUTION_FAILED");
   assert.equal(calls.failed, 1);
-  assert.equal(calls.lastError, "ERROR");
+  assert.equal(calls.lastError, "WORKER_EXECUTION_FAILED");
 });
 
 test("rejected backend result is acknowledged as failure", async () => {
   const { backend, calls } = fakeBackend({ async submitResult() { return false; } });
   const outcome = await processNextTask({ backend, leaseSecret: secret, nowMs: 1_100_000,
     executeTask: async () => [extraction] });
-  assert.deepEqual(outcome, { status: "FAILED", taskId: lease.taskId, errorCode: "ERROR", acknowledged: true });
+  assert.deepEqual(outcome, { status: "FAILED", taskId: lease.taskId, errorCode: "WORKER_EXECUTION_FAILED", acknowledged: true });
   assert.equal(calls.failed, 1);
 });
 
