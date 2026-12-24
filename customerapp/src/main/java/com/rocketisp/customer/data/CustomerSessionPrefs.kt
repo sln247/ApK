@@ -115,7 +115,10 @@ object CustomerSessionPrefs {
     }
 
     fun clearSession(context: Context) {
-        ensureLegacyDataPurged(context.applicationContext)
+        synchronized(this) {
+            purgeLegacySubscriberData(context.applicationContext)
+            legacyDataPurged = true
+        }
         sessionFlow.value = null
     }
 
@@ -123,20 +126,23 @@ object CustomerSessionPrefs {
         if (legacyDataPurged) return
         synchronized(this) {
             if (legacyDataPurged) return
-            val prefs = appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            val editor = prefs.edit()
-                .remove(KEY_SUBSCRIBER_KEY)
-                .remove(KEY_SUBSCRIBER_ID)
-            prefs.all.keys
-                .filter {
-                    it.startsWith("cached_billing_profile_") ||
-                        it.startsWith("cached_isp_telemetry_") ||
-                        it == "cached_isp_notices_v1"
-                }
-                .forEach { editor.remove(it) }
-            editor.apply()
-            sessionFlow.value = null
+            purgeLegacySubscriberData(appCtx)
             legacyDataPurged = true
         }
+    }
+
+    private fun purgeLegacySubscriberData(appCtx: Context) {
+        val prefs = appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val editor = prefs.edit()
+            .remove(KEY_SUBSCRIBER_KEY)
+            .remove(KEY_SUBSCRIBER_ID)
+        prefs.all.keys
+            .filter {
+                it.startsWith("cached_billing_profile_") ||
+                    it.startsWith("cached_isp_telemetry_") ||
+                    it == "cached_isp_notices_v1"
+            }
+            .forEach { editor.remove(it) }
+        editor.apply()
     }
 }
