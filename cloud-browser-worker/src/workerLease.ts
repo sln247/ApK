@@ -1,4 +1,5 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
+import type { RegisteredPanelPage } from "./contracts.js";
 
 export interface SignedWorkerLease {
   protocolVersion: 1;
@@ -9,6 +10,8 @@ export interface SignedWorkerLease {
   issuedAtMs: number;
   expiresAtMs: number;
   nonce: string;
+  pageIntervalMs: number;
+  pages: RegisteredPanelPage[];
 }
 
 const MAX_LEASE_LIFETIME_MS = 5 * 60 * 1000;
@@ -17,7 +20,11 @@ const CLOCK_SKEW_MS = 30 * 1000;
 function canonicalPayload(lease: SignedWorkerLease): string {
   return [
     lease.protocolVersion, lease.taskId, lease.panelId, lease.accountId,
-    lease.authorizedOrigin, lease.issuedAtMs, lease.expiresAtMs, lease.nonce
+    lease.authorizedOrigin, lease.issuedAtMs, lease.expiresAtMs, lease.nonce,
+    lease.pageIntervalMs,
+    lease.pages.map((page) => [
+      page.pageId, page.title, page.url, page.refreshIntervalMs, page.enabled ? "1" : "0"
+    ].join("|")).join("\n")
   ].join("\n");
 }
 
@@ -36,7 +43,8 @@ export function verifyWorkerLease(
 ): void {
   if (Buffer.byteLength(secret, "utf8") < 32) throw new Error("Worker signing secret is not configured securely.");
   if (lease.protocolVersion !== 1 || !lease.taskId || !lease.panelId || !lease.accountId ||
-      !lease.nonce || lease.nonce.length < 16) throw new Error("Invalid worker lease claims.");
+      !lease.nonce || lease.nonce.length < 16 || !Number.isInteger(lease.pageIntervalMs) ||
+      !Array.isArray(lease.pages) || lease.pages.length < 1 || lease.pages.length > 40) throw new Error("Invalid worker lease claims.");
   if (!Number.isSafeInteger(lease.issuedAtMs) || !Number.isSafeInteger(lease.expiresAtMs) ||
       lease.expiresAtMs <= lease.issuedAtMs ||
       lease.expiresAtMs - lease.issuedAtMs > MAX_LEASE_LIFETIME_MS ||
