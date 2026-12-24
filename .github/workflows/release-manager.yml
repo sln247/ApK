@@ -177,7 +177,7 @@ jobs:
                       if tag.lower().startswith("care-"):
                           continue
                       body = str(rel.get("body") or "")
-                      m = re.search(r"(?:rocket_isp_manager|manager)?[_\s-]*version\s*code\s*[:=]\s*(\d+)", body, re.I)
+                      m = re.search(r"(?:rocket[_\s-]*isp[_\s-]*manager|manager)[_\s-]*version\s*code\s*[:=]\s*(\d+)", body, re.I)
                       if m:
                           max_published_code = max(max_published_code, int(m.group(1)))
                       assets = rel.get("assets") or []
