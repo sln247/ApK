@@ -418,7 +418,7 @@ internal fun AdminSyncMainPanelTab(
                         Text(
                             text = when {
                                 item.claimToken.isBlank() -> "Auto-synced • Needs Portal Password (tap to set)"
-                                item.linkedUserId.isNotBlank() -> "Linked to Customer App"
+                                item.linkedUserId.isNotBlank() -> "Subscribed"
                                 else -> "Ready for customer PPPoE login"
                             },
                             style = MaterialTheme.typography.labelSmall,
