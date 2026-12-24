@@ -181,17 +181,27 @@ export class AutopilotTaskQueue {
         payload.pages.length < 1 || payload.pages.length > 40) {
       throw new Error("Invalid Autopilot result contract.");
     }
+    const taskSnapshot = await ref.get();
+    const taskOrigin = String(taskSnapshot.get("authorizedOrigin") || "");
     for (const page of payload.pages as Array<Record<string, unknown>>) {
-      if (!page || typeof page !== "object" || page.complete !== false ||
-          typeof page.pageId !== "string" || page.pageId.length > 80 ||
-          typeof page.canonicalUrl !== "string" || typeof page.canonicalHash !== "string" ||
+      const diagnostics = page && typeof page.diagnostics === "object"
+        ? page.diagnostics as Record<string, unknown> : null;
+      if (!page || typeof page !== "object" || !diagnostics || diagnostics.complete !== false ||
+          typeof page.pageId !== "string" || !/^[a-z0-9][a-z0-9-]{0,79}$/i.test(page.pageId) ||
+          typeof page.canonicalUrl !== "string" || !/^[a-f0-9]{64}$/i.test(String(page.canonicalHash || "")) ||
           !Array.isArray(page.records) || page.records.length > 5000) {
         throw new Error("Only bounded, explicitly incomplete diagnostic results are accepted.");
       }
       const pageUrl = new URL(page.canonicalUrl);
-      const taskOrigin = await ref.get().then((snap) => String(snap.get("authorizedOrigin") || ""));
       if (pageUrl.origin !== taskOrigin || pageUrl.protocol !== "https:") {
         throw new Error("Result page URL is outside the authorized panel origin.");
+      }
+      for (const record of page.records as Array<Record<string, unknown>>) {
+        if (!record || typeof record.recordKey !== "string" || record.recordKey.length > 200 ||
+            !record.fields || typeof record.fields !== "object" || Array.isArray(record.fields) ||
+            Object.keys(record.fields as object).length > 100) {
+          throw new Error("Malformed structured record in Autopilot result.");
+        }
       }
     }
     return this.db.runTransaction(async (tx) => {
