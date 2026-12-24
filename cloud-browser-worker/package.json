@@ -3,11 +3,13 @@
   "private": true,
   "version": "0.1.0",
   "description": "Ephemeral Playwright browser worker for Rocket Cloud Connect",
-  "engines": { "node": ">=20" },
+  "engines": {
+    "node": ">=20"
+  },
   "scripts": {
     "typecheck": "tsc --noEmit",
     "build": "tsc",
-    "test": "node --test dist-test/*.test.js"
+    "test": "node --test dist/pageMonitor.test.js"
   },
   "dependencies": {
     "playwright": "1.57.0"
