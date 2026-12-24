@@ -69,7 +69,7 @@ export function parseRocketClientListPage(input: ClientListDomPage): ClientListP
       return ["page", "p", "iDisplayStart"].flatMap((key) => {
         const raw = url.searchParams.get(key);
         const parsed = raw === null ? null : Number(raw);
-        return Number.isSafeInteger(parsed) && parsed >= 0 ? [parsed] : [];
+        return parsed !== null && Number.isSafeInteger(parsed) && parsed >= 0 ? [parsed] : [];
       });
     } catch { return []; }
   });
