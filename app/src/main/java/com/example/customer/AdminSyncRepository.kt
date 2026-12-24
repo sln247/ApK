@@ -230,8 +230,7 @@ class AdminSyncRepository(
                                             .ifBlank { accountSyncError }
                                         val panelLastSyncAtMs = panelSnapshot.getLong("lastSyncAtMs") ?: 0L
                                         val panelLastSuccessfulAtMs =
-                                            (panelSnapshot.getLong("lastSuccessfulSnapshotAtMs") ?: 0L)
-                                                .let { if (it > 0L) it else panelLastSyncAtMs }
+                                            panelSnapshot.getLong("lastSuccessfulSnapshotAtMs") ?: 0L
                                         val reportedCount = (panelSnapshot.getLong("subscriberCount") ?: 0L)
                                             .coerceAtLeast(0L)
                                             .toInt()
