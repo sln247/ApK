@@ -3,12 +3,20 @@ import { FieldValue, Firestore } from "firebase-admin/firestore";
 
 export type AutopilotTaskState = "QUEUED" | "LEASED" | "COMPLETED" | "FAILED";
 
+export interface AutopilotRegisteredPage {
+  pageId: string;
+  title: string;
+  url: string;
+  refreshIntervalMs: number;
+  enabled: boolean;
+}
+
 export interface AutopilotTaskInput {
   accountId: string;
   panelId: string;
   authorizedOrigin: string;
   pageIntervalMs: number;
-  pageIds?: string[];
+  pages: AutopilotRegisteredPage[];
 }
 
 export interface AutopilotTaskLease {
@@ -21,6 +29,8 @@ export interface AutopilotTaskLease {
   expiresAtMs: number;
   nonce: string;
   signature: string;
+  pageIntervalMs: number;
+  pages: AutopilotRegisteredPage[];
 }
 
 const LEASE_MS = 5 * 60 * 1000;
@@ -73,6 +83,29 @@ export class AutopilotTaskQueue {
         input.pageIntervalMs < 15_000 || input.pageIntervalMs > 3_600_000) {
       throw new Error("Invalid Autopilot task parameters.");
     }
+    if (!Array.isArray(input.pages) || input.pages.length < 1 || input.pages.length > 40) {
+      throw new Error("Autopilot task requires 1 to 40 registered pages.");
+    }
+    const pageIds = new Set<string>();
+    const pages = input.pages.map((page) => {
+      if (!page || !/^[a-z0-9][a-z0-9-]{0,79}$/i.test(page.pageId) ||
+          pageIds.has(page.pageId) || typeof page.title !== "string" ||
+          !page.title.trim() || page.title.length > 120 || page.enabled !== true) {
+        throw new Error("Invalid or duplicate registered page.");
+      }
+      pageIds.add(page.pageId);
+      const target = new URL(page.url);
+      if (target.protocol !== "https:" || target.origin !== origin ||
+          target.username || target.password) {
+        throw new Error("Registered page must use the exact authorized HTTPS origin.");
+      }
+      const interval = page.refreshIntervalMs || input.pageIntervalMs;
+      if (!Number.isInteger(interval) || interval < 15_000 || interval > 3_600_000) {
+        throw new Error("Registered page refresh interval is outside allowed bounds.");
+      }
+      return { pageId: page.pageId, title: page.title.trim(), url: target.toString(),
+        refreshIntervalMs: interval, enabled: true };
+    });
     const collection = taskCollection(this.db, input.accountId, input.panelId);
     const taskRef = collection.doc();
     await taskRef.create({
@@ -81,9 +114,8 @@ export class AutopilotTaskQueue {
       panelId: input.panelId,
       authorizedOrigin: origin,
       pageIntervalMs: input.pageIntervalMs,
-      pageIds: (input.pageIds || [])
-        .filter((id) => /^[a-z0-9][a-z0-9-]{0,79}$/i.test(id))
-        .slice(0, 40),
+      pages,
+      pageIds: pages.map((page) => page.pageId),
       state: "QUEUED" satisfies AutopilotTaskState,
       attempts: 0,
       createdAtMs: Date.now(),
@@ -140,7 +172,9 @@ export class AutopilotTaskQueue {
           authorizedOrigin: String(data.authorizedOrigin),
           issuedAtMs: nowMs,
           expiresAtMs: nowMs + LEASE_MS,
-          nonce: randomBytes(24).toString("hex")
+          nonce: randomBytes(24).toString("hex"),
+          pageIntervalMs: Number(data.pageIntervalMs),
+          pages: Array.isArray(data.pages) ? data.pages as AutopilotRegisteredPage[] : []
         };
         tx.update(candidate.ref, {
           state: "LEASED",
@@ -181,23 +215,19 @@ export class AutopilotTaskQueue {
         payload.pages.length < 1 || payload.pages.length > 40) {
       throw new Error("Invalid Autopilot result contract.");
     }
-    const taskSnapshot = await ref.get();
-    const taskOrigin = String(taskSnapshot.get("authorizedOrigin") || "");
     for (const page of payload.pages as Array<Record<string, unknown>>) {
       const diagnostics = page && typeof page.diagnostics === "object"
         ? page.diagnostics as Record<string, unknown> : null;
       if (!page || typeof page !== "object" || !diagnostics || diagnostics.complete !== false ||
           typeof page.pageId !== "string" || !/^[a-z0-9][a-z0-9-]{0,79}$/i.test(page.pageId) ||
-          typeof page.canonicalUrl !== "string" || !/^[a-f0-9]{64}$/i.test(String(page.canonicalHash || "")) ||
+          typeof page.canonicalUrl !== "string" || !/^https:\/\//i.test(page.canonicalUrl) ||
+          !/^[a-f0-9]{64}$/i.test(String(page.canonicalHash || "")) ||
           !Array.isArray(page.records) || page.records.length > 5000) {
         throw new Error("Only bounded, explicitly incomplete diagnostic results are accepted.");
       }
-      const pageUrl = new URL(page.canonicalUrl);
-      if (pageUrl.origin !== taskOrigin || pageUrl.protocol !== "https:") {
-        throw new Error("Result page URL is outside the authorized panel origin.");
-      }
       for (const record of page.records as Array<Record<string, unknown>>) {
-        if (!record || typeof record.recordKey !== "string" || record.recordKey.length > 200 ||
+        if (!record || typeof record.recordKey !== "string" || !record.recordKey ||
+            record.recordKey.length > 200 ||
             !record.fields || typeof record.fields !== "object" || Array.isArray(record.fields) ||
             Object.keys(record.fields as object).length > 100) {
           throw new Error("Malformed structured record in Autopilot result.");
@@ -209,6 +239,20 @@ export class AutopilotTaskQueue {
       if (!snap.exists || snap.get("state") !== "LEASED" ||
           snap.get("leaseNonce") !== params.nonce ||
           Number(snap.get("leaseExpiresAtMs") || 0) <= Date.now()) return false;
+      const registeredPages = Array.isArray(snap.get("pages"))
+        ? snap.get("pages") as AutopilotRegisteredPage[] : [];
+      const allowedPages = new Map(registeredPages.map((page) => [page.pageId, page]));
+      for (const resultPage of payload.pages as Array<Record<string, unknown>>) {
+        const registered = allowedPages.get(String(resultPage.pageId));
+        if (!registered || registered.enabled !== true) return false;
+        const submittedUrl = new URL(String(resultPage.canonicalUrl));
+        const registeredUrl = new URL(registered.url);
+        const authorizedOrigin = String(snap.get("authorizedOrigin"));
+        if (submittedUrl.protocol !== "https:" || submittedUrl.origin !== authorizedOrigin ||
+            submittedUrl.origin !== registeredUrl.origin ||
+            submittedUrl.pathname !== registeredUrl.pathname ||
+            submittedUrl.search !== registeredUrl.search) return false;
+      }
       const claims = {
         protocolVersion: 1 as const,
         taskId: params.taskId,
