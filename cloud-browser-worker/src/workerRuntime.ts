@@ -1,4 +1,5 @@
 import type { PageExtraction } from "./contracts.js";
+import type { CloudBackendClient } from "./cloudBackendClient.js";
 import { toBrowserTask, toWorkerResultEnvelope, type CloudWorkerLease } from "./workerAdapter.js";
 
 export interface WorkerBackend {
@@ -92,3 +93,24 @@ export async function runWorkerLoop(options: {
   }
 }
 
+
+/** Production-facing adapter: connects the explicit runtime loop to the HTTPS Cloud Connect client.
+ * Callers must still provide a reviewed browser executor and an abort signal.
+ */
+export async function runCloudWorker(options: {
+  client: CloudBackendClient;
+  leaseSecret: string;
+  executeTask: BrowserTaskExecutor;
+  signal: AbortSignal;
+  idlePollIntervalMs?: number;
+  onOutcome?: (outcome: TaskRunOutcome) => void | Promise<void>;
+}): Promise<void> {
+  return runWorkerLoop({
+    backend: options.client,
+    leaseSecret: options.leaseSecret,
+    executeTask: options.executeTask,
+    signal: options.signal,
+    idlePollIntervalMs: options.idlePollIntervalMs,
+    onOutcome: options.onOutcome
+  });
+}
