@@ -14,7 +14,6 @@ import com.rocketisp.customer.data.CustomerSessionPrefs
 import com.rocketisp.customer.model.IspNotice
 import com.rocketisp.customer.ui.PersistentFloatingNoticeBanner
 import com.rocketisp.customer.ui.theme.RocketCareTheme
-import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
