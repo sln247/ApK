@@ -175,7 +175,7 @@ export function createCloudConnectApp(deps: {
         isStale: panelIsStale,
         monitoringFreshness,
         lastSyncBatchId: String(data.lastSyncBatchId || ""),
-        lastSuccessfulSnapshotAtMs: Number(data.lastSuccessfulSnapshotAtMs || panelLastSyncAtMs || 0),
+        lastSuccessfulSnapshotAtMs: Number(data.lastSuccessfulSnapshotAtMs || 0),
         completenessReason: String(data.completenessReason || ""),
         snapshotDiagnostics: {
           headerFound: Boolean(data.headerFound),

@@ -688,7 +688,6 @@ class PppoeDashboardViewModel(
                     lastSyncAtMs = maxOf(previous.lastSyncAtMs, incoming.lastSyncAtMs),
                     lastSuccessfulSnapshotAtMs = maxOf(
                         previous.lastSuccessfulSnapshotAtMs,
-                        previous.lastSyncAtMs,
                         incoming.lastSuccessfulSnapshotAtMs
                     ),
                     reportedSubscriberCount = maxOf(previous.reportedSubscriberCount, incoming.reportedSubscriberCount),
@@ -842,7 +841,6 @@ class PppoeDashboardViewModel(
                     (nowMillis - lastMonitoringSyncAtMs) > MONITORING_STALE_THRESHOLD_MS
                 )
             val effectiveLastSuccessMs = snapshotState.lastSuccessfulSnapshotAtMs
-                .takeIf { it > 0L } ?: snapshotState.lastSyncAtMs
             val snapshotAgeLabel = formatSnapshotAge(effectiveLastSuccessMs, nowMillis)
             val diagnosticsSummary = formatDiagnosticsSummary(snapshotState.diagnostics)
             return PppoeDashboardUiState(
