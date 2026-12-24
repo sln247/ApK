@@ -50,14 +50,16 @@ function validateTask(task: BrowserTask): string {
   return origin;
 }
 
-export async function launchPanelBrowser(): Promise<{ browser: Browser; context: BrowserContext }> {
+export async function launchPanelBrowser(authorizedOrigin: string): Promise<{ browser: Browser; context: BrowserContext }> {
   const browser = await chromium.launch({ headless: true, args: ["--no-sandbox"] });
+  const origin = normalizeOrigin(authorizedOrigin);
   const context = await browser.newContext({ ignoreHTTPSErrors: false });
   await context.route("**/*", async (route) => {
     const requestUrl = route.request().url();
     try {
       const parsed = new URL(requestUrl);
-      if (!["https:", "data:", "blob:"].includes(parsed.protocol)) return route.abort("blockedbyclient");
+      if (parsed.protocol === "data:" || parsed.protocol === "blob:") return route.continue();
+      if (parsed.protocol !== "https:" || parsed.origin !== origin) return route.abort("blockedbyclient");
       return route.continue();
     } catch {
       return route.abort("blockedbyclient");
@@ -101,7 +103,7 @@ async function extractDomRecords(page: Page): Promise<StructuredRecord[]> {
 
 export async function collectRegisteredPages(task: BrowserTask): Promise<PageExtraction[]> {
   const origin = validateTask(task);
-  const { browser, context } = await launchPanelBrowser();
+  const { browser, context } = await launchPanelBrowser(origin);
   const opened = new Map<string, Page>();
   const output: PageExtraction[] = [];
   try {
