@@ -3654,4 +3654,262 @@ test("CloudSyncEngine preserves SCHEMA_HEADER_MISMATCH over EMPTY_SNAPSHOT and /
   }
 });
 
+test("Regression: blocks mutating/action panel endpoints while fetching safe multi-page 52-subscriber dataset accurately", async () => {
+  const blockedFragments = [
+    "/MACResellerClient/IndividualMacAddressCheck/42?page=2",
+    "/MACResellerClient/MonthlyBillGenerationAsync?page=2",
+    "/MACResellerClient/Details/123?page=2",
+    "/MACResellerClient/Edit/123?page=2",
+    "/MACResellerClient/Delete/123?page=2",
+    "/MACResellerClient/Fixer?page=2",
+    "/MACResellerClient/Reset/10?page=2",
+    "/MACResellerClient/Disable/10?page=2",
+    "/MACResellerClient/Enable/10?page=2",
+    "/MACResellerClient/ChangePackage/10?page=2",
+    "/MACResellerClient/SendSms?page=2",
+    "/Account/Login?page=2",
+    "/Account/Logoff?page=2",
+  ];
+  const adversarialNavHtml = `
+    ${blockedFragments.map((u) => `<a class="page-link" href="${u}">X</a>`).join("\n")}
+    <a class="page-link" href="/MACResellerClient/Index?page=2">2</a>
+    <script>
+      $("#t").dataTable({
+        ajax: "/MACResellerClient/IndividualMacAddressCheck/99",
+        url: "/MACResellerClient/MonthlyBillGenerationAsync",
+        sAjaxSource: "/MACResellerClient/GetLegacyClients"
+      });
+    </script>
+  `;
+  const filteredPages = extractClientListPaginationUrls(
+    adversarialNavHtml,
+    "https://panel.example/MACResellerClient/Index",
+    "/MACResellerClient/Index"
+  );
+  assert.deepEqual(filteredPages, ["https://panel.example/MACResellerClient/Index?page=2"]);
 
+  const filteredAjax = extractClientDataTableAjaxUrls(
+    adversarialNavHtml,
+    "https://panel.example/MACResellerClient/Index"
+  );
+  assert.deepEqual(filteredAjax, ["https://panel.example/MACResellerClient/GetLegacyClients"]);
+
+  // Simulate 52 distinct subscribers across 3 HTML/AJAX pages + overlap duplicates
+  const originalFetch = global.fetch;
+  const fetchedUrls = [];
+  const makeRow = (n) => [
+    `sub_${String(n).padStart(2, "0")}`,
+    `Subscriber ${n}`,
+    `0170000${String(n).padStart(4, "0")}`,
+    "20 Mbps",
+    "800",
+    n % 10 === 0 ? "100" : "0",
+    "Active",
+  ];
+  const page1Rows = Array.from({ length: 20 }, (_, i) => makeRow(i + 1));
+  const page2Rows = Array.from({ length: 20 }, (_, i) => makeRow(i + 19)); // overlaps 19, 20
+  const page3Rows = Array.from({ length: 15 }, (_, i) => makeRow(i + 38)); // 38..52 (overlaps 38)
+
+  const tableHtml = (rows, nav) => `
+    <table id="tblMACResellerClients">
+      <thead><tr><th>ID/IP</th><th>Client Name</th><th>Mobile</th><th>Package</th><th>M.Bill</th><th>Due</th><th>Status</th></tr></thead>
+      <tbody>${rows.map((r) => `<tr>${r.map((c) => `<td>${c}</td>`).join("")}</tr>`).join("")}</tbody>
+    </table>
+    ${nav}
+  `;
+
+  global.fetch = async (url, init = {}) => {
+    const u = String(url);
+    fetchedUrls.push(u);
+    if (u.includes("IndividualMacAddressCheck") || u.includes("MonthlyBill")) {
+      return new Response("Forbidden mutating action", { status: 500 });
+    }
+    if (u.endsWith("/Account/Login") && (init.method || "GET") === "GET") {
+      return new Response(`<form action="/Account/Login" method="post"><input name="Username"/><input type="password" name="Password"/></form>`, {
+        status: 200,
+        headers: { "set-cookie": "ASP.NET_SessionId=s52; Path=/" },
+      });
+    }
+    if (u.endsWith("/Account/Login")) {
+      return new Response("", { status: 302, headers: { location: "/MacResellerDashboard/Index" } });
+    }
+    if (u.includes("/MacResellerDashboard/Index")) {
+      return new Response("<html><body>OK</body></html>", { status: 200 });
+    }
+    if (u.endsWith("/MACResellerClient/Index")) {
+      return new Response(
+        tableHtml(
+          page1Rows,
+          `<div>Showing 1 to 20 of 52 entries</div>
+           <a class="page-link" href="/MACResellerClient/IndividualMacAddressCheck/99?page=9">Bad</a>
+           <a class="page-link" href="/MACResellerClient/Index?page=2">2</a>
+           <a class="page-link" href="/MACResellerClient/Index?page=3">3</a>`
+        ),
+        { status: 200, headers: { "content-type": "text/html" } }
+      );
+    }
+    if (u.includes("page=2")) {
+      return new Response(tableHtml(page2Rows, ""), { status: 200, headers: { "content-type": "text/html" } });
+    }
+    if (u.includes("page=3")) {
+      return new Response(
+        `<table id="tblClients"><thead><tr><th>ID/IP</th><th>Client Name</th><th>Mobile</th><th>Package</th><th>M.Bill</th><th>Due</th><th>Status</th></tr></thead><tbody></tbody></table>
+         <script>$('#tblClients').dataTable({ ajax: '/MACResellerClient/IndividualMacAddressCheck/1', sAjaxSource: '/MACResellerClient/GetLegacyClients?p=3' });</script>`,
+        { status: 200, headers: { "content-type": "text/html" } }
+      );
+    }
+    if (u.includes("/MACResellerClient/GetLegacyClients?p=3")) {
+      return new Response(
+        JSON.stringify({
+          iTotalRecords: 52,
+          iTotalDisplayRecords: 52,
+          aoColumns: [
+            { sTitle: "ID/IP" }, { sTitle: "Client Name" }, { sTitle: "Mobile" },
+            { sTitle: "Package" }, { sTitle: "M.Bill" }, { sTitle: "Due" }, { sTitle: "Status" },
+          ],
+          aaData: page3Rows,
+        }),
+        { status: 200, headers: { "content-type": "application/json" } }
+      );
+    }
+    if (u.includes("/MACResellerMonitoring/Index")) {
+      return new Response(
+        `<table id="adminOnlineClientMonitoringList">
+           <tr><th>PPPoE ID</th><th>Conn Status</th><th>IP</th></tr>
+           <tr><td>sub_01</td><td>Connected</td><td>10.0.0.1</td></tr>
+           <tr><td>sub_02</td><td>Offline</td><td></td></tr>
+           <tr><td>sub_03</td><td>Active</td><td>10.0.0.3</td></tr>
+         </table>`,
+        { status: 200, headers: { "content-type": "text/html" } }
+      );
+    }
+    return new Response("not found", { status: 404 });
+  };
+
+  try {
+    const client = new IspPanelClient();
+    const snap = await client.fetchFullSnapshot({
+      panelUrl: "https://panel.example",
+      username: "admin",
+      password: "secret",
+    });
+    assert.equal(snap.clientListComplete, true);
+    assert.equal(snap.clientDiagnostics.completenessReason, "COMPLETE");
+    assert.equal(snap.subscribers.length, 52);
+    assert.equal(fetchedUrls.some((u) => u.includes("IndividualMacAddressCheck")), false);
+    assert.equal(snap.monitoringByKey.sub_01.activeOnline, true);
+    assert.equal(snap.monitoringByKey.sub_02.activeOnline, false);
+    assert.equal(snap.monitoringByKey.sub_03.activeOnline, false);
+    assert.equal(classifyMonitoringStatus("Active"), "UNKNOWN");
+    assert.equal(classifyMonitoringStatus("Connected"), "ONLINE");
+    assert.equal(classifyMonitoringStatus("Disconnected"), "OFFLINE");
+  } finally {
+    global.fetch = originalFetch;
+  }
+});
+
+test("CloudSyncEngine clamps all synced subscriber string and numeric fields to firestore.rules bounds", async () => {
+  const prevKey = process.env.CLOUD_CONNECT_MASTER_KEY;
+  process.env.CLOUD_CONNECT_MASTER_KEY = TEST_MASTER_KEY;
+  try {
+    const db = createMemoryFirestore();
+    const now = 1_700_400_000_000;
+    const mockClient = {
+      async verifyAndProbe(creds) {
+        return {
+          authenticated: true,
+          code: "AUTH_SUCCESS",
+          statusLabel: "OK",
+          normalizedBaseUrl: creds.panelUrl,
+          clientCount: 1,
+          onlineCount: 1,
+          offlineCount: 0,
+          unknownCount: 0,
+          totalMonitored: 1,
+          monitoringComplete: true,
+          message: "ok",
+        };
+      },
+      async fetchFullSnapshot(creds) {
+        return {
+          normalizedBaseUrl: creds.panelUrl,
+          fetchedAtMs: now,
+          monitoringComplete: true,
+          monitoringPagesFetched: 1,
+          clientListComplete: true,
+          subscribers: [
+            {
+              subscriberKey: "clamp_u1",
+              subscriberId: "clamp_u1",
+              panelCustomerId: "not-digits-123",
+              customerName: "A".repeat(120),
+              phoneNumber: "0".repeat(40),
+              packageName: "P".repeat(100),
+              monthlyFeeBdt: 99_999_999,
+              dueAmountBdt: -50,
+              billingCycle: "B".repeat(60),
+              connectionStatus: "ACTIVE",
+              rawPanelStatus: "S".repeat(80),
+              zoneArea: "Z".repeat(90),
+              subZoneBox: "X".repeat(110),
+              connectionType: "C".repeat(60),
+              ipAddress: "1".repeat(90),
+              macAddress: "M".repeat(60),
+              connectionDate: "D".repeat(70),
+              address: "L".repeat(250),
+            },
+          ],
+          monitoringByKey: {
+            clamp_u1: {
+              subscriberKey: "clamp_u1",
+              subscriberId: "clamp_u1",
+              activeOnline: true,
+              monitoringStatus: "Connected",
+              liveIp: "2".repeat(90),
+              uptime: "U".repeat(70),
+              callerIdMac: "K".repeat(70),
+              rxRate: "R".repeat(60),
+              txRate: "T".repeat(60),
+              rxTotal: "X".repeat(60),
+              txTotal: "Y".repeat(60),
+              nasInterface: "N".repeat(90),
+              pingDetails: "G".repeat(180),
+              observedAtMs: now,
+            },
+          },
+        };
+      },
+    };
+
+    const engine = new CloudSyncEngine(db, null, mockClient);
+    const conn = await engine.connectOrReplacePanel({
+      userId: "admin_clamp",
+      email: "admin@example.test",
+      displayName: "Admin",
+      panelName: "Clamp Panel",
+      panelUrl: "https://rocketinternet.ispdigital.cloud",
+      username: "u",
+      password: "p",
+    });
+    assert.equal(conn.syncedCount, 1);
+
+    const doc = await db.collection("subscribers").doc("clamp_u1").get();
+    assert.equal(doc.get("customerName").length, 80);
+    assert.equal(doc.get("phoneNumber").length, 20);
+    assert.equal(doc.get("packageName").length, 60);
+    assert.equal(doc.get("monthlyFeeBdt"), 1_000_000);
+    assert.equal(doc.get("dueAmountBdt"), 0);
+    assert.equal(doc.get("subZoneBox").length, 60);
+    assert.equal(doc.get("connectionType").length, 30);
+    assert.equal(doc.get("macAddress").length, 32);
+    assert.equal(doc.get("callerIdMac").length, 40);
+    assert.equal(doc.get("nasInterface").length, 60);
+    assert.equal(doc.get("connectionDate").length, 48);
+    assert.equal(doc.get("address").length, 180);
+    assert.equal(doc.get("pingDetails").length, 120);
+    assert.equal(doc.get("panelCustomerId"), undefined);
+  } finally {
+    if (prevKey === undefined) delete process.env.CLOUD_CONNECT_MASTER_KEY;
+    else process.env.CLOUD_CONNECT_MASTER_KEY = prevKey;
+  }
+});

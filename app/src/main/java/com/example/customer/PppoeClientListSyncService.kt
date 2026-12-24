@@ -198,14 +198,14 @@ class PppoeClientListSyncService(
             fallbackSnapshot != null &&
             fallbackSnapshot.hasActiveMonitoringSnapshot &&
             fallbackSnapshot.activeMonitoringEntries.isNotEmpty()
-        if (result.success && hasUsableFallbackMonitoring && fallbackSnapshot != null) {
+        if (result.syncedCount > 0 && hasUsableFallbackMonitoring && fallbackSnapshot != null) {
             val monOnly = fallbackSnapshot.copy(
                 subscribers = emptyList(),
                 isAuthoritativeClientList = false
             )
             localStore.applyAutoSyncSnapshot(monOnly, fallbackPortalPassword)
             adminSyncRepository?.syncAutoCapturedSnapshotToCloud(monOnly, fallbackPortalPassword)
-        } else if (result.success && monitoringEndpointUrl.isNotBlank()) {
+        } else if (result.syncedCount > 0 && monitoringEndpointUrl.isNotBlank()) {
             var monEntries = runCatching {
                 fetchMonitoringEntriesFromEndpoint(monitoringEndpointUrl)
             }.getOrElse { err ->
@@ -364,15 +364,20 @@ class PppoeClientListSyncService(
             includeAtomicPppoeUsers = syncPppoeUsersCollection
         )
 
+        val cloudError = resolveCustomerCloudSyncError(
+            adminSyncRepositoryPresent = adminSyncRepository != null,
+            cloudOutcome = cloudOutcome
+        )
+
         return PppoeEndpointSyncResult(
-            success = true,
+            success = cloudError == null,
             syncedCount = applyResult.totalSubscribersSynced,
             clearedFirestoreCache = firestoreClearResult.isSuccess,
             clearedLocalCache = true,
             cloudUploadedCount = cloudOutcome?.uploadedSubscribers ?: 0,
             needsAdminGoogleAuth = cloudOutcome?.needsAdminAuth ?: false,
             usedWebViewFallback = usedWebViewFallback,
-            errorMessage = cloudOutcome?.errorMessage
+            errorMessage = cloudError
         )
     }
 
@@ -569,7 +574,7 @@ class PppoeClientListSyncService(
                 }
             }
             if (parsedMon.entries.isEmpty()) {
-                extractDataTableAjaxUrls(outcome.body, outcome.finalUrl.ifBlank { url }).forEach { ajaxUrl ->
+                extractDataTableAjaxUrls(outcome.body, outcome.finalUrl.ifBlank { url }, isMonitoring = true).forEach { ajaxUrl ->
                     if (ajaxUrl !in visited && queue.size < MAX_PAGINATION_PAGES) {
                         queue.add(ajaxUrl)
                     }
@@ -716,6 +721,49 @@ class PppoeClientListSyncService(
             "^(total\\s|grand\\s*total|showing\\s+\\d+|no\\s+data\\s+available|no\\s+matching\\s+records)",
             RegexOption.IGNORE_CASE
         )
+        private val BLOCKED_PANEL_ACTION_REGEX = Regex(
+            "(?i)(?:^|/)(?:individualmacaddresscheck|macaddresscheck|maccheck|details|edit|update|delete|remove|create|add|reset|disable|enable|suspend|activate|changepackage|packagechange|sendsms|scheduler|monthlybill(?:generation(?:async)?)?|fixer|export|print|invoice|checkduplicate|validation|verify|kick|disconnect|login|logout|logoff|logon)(?:/|$)"
+        )
+
+        internal fun resolveCustomerCloudSyncError(
+            adminSyncRepositoryPresent: Boolean,
+            cloudOutcome: AdminSyncRepository.CloudAutoSyncOutcome?
+        ): String? = when {
+            !adminSyncRepositoryPresent || cloudOutcome == null ->
+                "Customer cloud sync repository is unavailable; records were not synced to Rocket Care."
+            cloudOutcome.needsAdminAuth ->
+                cloudOutcome.errorMessage?.takeIf { it.isNotBlank() }
+                    ?: "Admin Google Sign-In required before syncing subscribers to Rocket Care."
+            !cloudOutcome.errorMessage.isNullOrBlank() ->
+                cloudOutcome.errorMessage
+            else -> null
+        }
+
+        internal fun isSafeReadOnlyClientPath(pathname: String): Boolean {
+            val lower = pathname.trim().lowercase(Locale.US)
+            if (lower.isBlank() || BLOCKED_PANEL_ACTION_REGEX.containsMatchIn(lower)) return false
+            if (lower.contains("login") || lower.contains("logout") || lower.contains("logoff")) return false
+            return lower == "/macresellerclient" ||
+                lower == "/macresellerclient/" ||
+                lower == "/client" ||
+                lower == "/client/" ||
+                Regex("^/(?:macresellerclient|client)/(?:index|list|clientlist|clients|allclients|getclient[a-z0-9_-]*|loadclient[a-z0-9_-]*|getlegacyclients[a-z0-9_-]*|fetchclient[a-z0-9_-]*|ajax[a-z0-9_-]*|data[a-z0-9_-]*)/?$", RegexOption.IGNORE_CASE)
+                    .matches(lower) ||
+                Regex("(?:^|/)(?:getclient[a-z0-9_-]*|loadclient[a-z0-9_-]*|clientlist|getlegacyclients[a-z0-9_-]*)/?$", RegexOption.IGNORE_CASE)
+                    .containsMatchIn(lower)
+        }
+
+        internal fun isSafeReadOnlyMonitoringPath(pathname: String): Boolean {
+            val lower = pathname.trim().lowercase(Locale.US)
+            if (lower.isBlank() || BLOCKED_PANEL_ACTION_REGEX.containsMatchIn(lower)) return false
+            if (lower.contains("login") || lower.contains("logout") || lower.contains("logoff")) return false
+            return lower == "/macresellermonitoring" ||
+                lower == "/macresellermonitoring/" ||
+                Regex("^/macresellermonitoring/(?:index|list|monitoring|active|online|getonline[a-z0-9_-]*|getactive[a-z0-9_-]*|loadmonitoring[a-z0-9_-]*|getmonitoring[a-z0-9_-]*|ajax[a-z0-9_-]*|data[a-z0-9_-]*)/?$", RegexOption.IGNORE_CASE)
+                    .matches(lower) ||
+                Regex("(?:^|/)(?:getonline[a-z0-9_-]*|getactive[a-z0-9_-]*|loadmonitoring[a-z0-9_-]*|getmonitoring[a-z0-9_-]*)/?$", RegexOption.IGNORE_CASE)
+                    .containsMatchIn(lower)
+        }
 
         private fun defaultWebViewCookieProvider(url: String): String? = runCatching {
             CookieManager.getInstance()?.getCookie(url)
@@ -1521,22 +1569,31 @@ class PppoeClientListSyncService(
             }
         }
 
-        private fun extractDataTableAjaxUrls(rawHtml: String, baseUrl: String): List<String> {
+        internal fun extractDataTableAjaxUrls(
+            rawHtml: String,
+            baseUrl: String,
+            isMonitoring: Boolean = false
+        ): List<String> {
             val base = runCatching { URL(baseUrl) }.getOrNull() ?: return emptyList()
             val found = linkedSetOf<String>()
             val ajaxPatterns = listOf(
-                Regex("(?is)(?:ajax|url)\\s*:\\s*[\"']([^\"']*(?:macresellerclient|macresellermonitoring|client|monitoring|active|getclient|loadclient|getactive|loadmonitoring)[^\"']*)[\"']"),
-                Regex("(?is)[\"']ajax[\"']\\s*:\\s*\\{\\s*[\"']url[\"']\\s*:\\s*[\"']([^\"']+)[\"']")
+                Regex("(?is)[\"']?(?:ajax|url|sAjaxSource)[\"']?\\s*:\\s*[\"']([^\"']*(?:macresellerclient|macresellermonitoring|getclient|loadclient|clientlist|getlegacyclients|getactive|getonline|loadmonitoring|getmonitoring|client/index|client/list)[^\"']*)[\"']"),
+                Regex("(?is)[\"']sAjaxSource[\"']\\s*:\\s*[\"']([^\"']+)[\"']"),
+                Regex("(?is)[\"']?ajax[\"']?\\s*:\\s*\\{\\s*[\"']?url[\"']?\\s*:\\s*[\"']([^\"']+)[\"']")
             )
             ajaxPatterns.forEach { regex ->
                 regex.findAll(rawHtml).forEach { match ->
-                    val rawPath = match.groupValues.getOrNull(1).orEmpty().trim()
+                    val rawPath = match.groupValues.getOrNull(1).orEmpty().trim().replace("&amp;", "&", ignoreCase = true)
                     if (rawPath.isBlank() || rawPath.startsWith("#")) return@forEach
                     val resolved = runCatching { URL(base, rawPath) }.getOrNull() ?: return@forEach
                     if (!resolved.protocol.equals("https", ignoreCase = true)) return@forEach
                     if (!resolved.host.equals(base.host, ignoreCase = true)) return@forEach
-                    val lower = resolved.path.lowercase(Locale.US)
-                    if (lower.contains("login") || lower.contains("delete") || lower.contains("logout")) return@forEach
+                    val safe = if (isMonitoring) {
+                        isSafeReadOnlyMonitoringPath(resolved.path)
+                    } else {
+                        isSafeReadOnlyClientPath(resolved.path)
+                    }
+                    if (!safe) return@forEach
                     found += resolved.toString()
                 }
             }
@@ -1589,31 +1646,55 @@ class PppoeClientListSyncService(
             return res
         }
 
-        private fun extractPaginationUrls(html: String, baseUrl: String): List<String> {
+        internal fun extractPaginationUrls(
+            html: String,
+            baseUrl: String,
+            isMonitoring: Boolean = false
+        ): List<String> {
             val base = runCatching { URL(baseUrl) }.getOrNull() ?: return emptyList()
-            val results = linkedSetOf<String>()
+            val urls = linkedSetOf<String>()
             HREF_REGEX.findAll(html).forEach { match ->
                 val attrsBefore = match.groupValues[1]
-                val rawHref = decodeHtmlEntities(match.groupValues[2]).trim()
+                val rawHref = match.groupValues[2].trim().replace("&amp;", "&", ignoreCase = true)
                 val attrsAfter = match.groupValues[3]
-                val combinedAttrs = "$attrsBefore $attrsAfter".lowercase(Locale.US)
-                val looksLikePageLink = combinedAttrs.contains("page-link") ||
-                    rawHref.contains("page=", ignoreCase = true) ||
-                    rawHref.contains("pageindex", ignoreCase = true)
-                if (!looksLikePageLink) return@forEach
-                if (rawHref.isBlank() || rawHref.startsWith("#") || rawHref.startsWith("javascript:", ignoreCase = true)) {
+                val attrsLower = "$attrsBefore $attrsAfter".lowercase(Locale.US)
+                val hrefLower = rawHref.lowercase(Locale.US)
+
+                if (rawHref.isBlank() ||
+                    hrefLower.startsWith("#") ||
+                    hrefLower.startsWith("javascript:") ||
+                    hrefLower.startsWith("mailto:") ||
+                    hrefLower.startsWith("tel:")
+                ) {
                     return@forEach
                 }
+
+                val isPaginationLink = attrsLower.contains("page") ||
+                    attrsLower.contains("pagination") ||
+                    attrsLower.contains("paginate") ||
+                    attrsLower.contains("next") ||
+                    hrefLower.contains("page=") ||
+                    hrefLower.contains("pagenum=") ||
+                    hrefLower.contains("pageno=") ||
+                    hrefLower.contains("p=") ||
+                    hrefLower.contains("/page/") ||
+                    hrefLower.contains("offset=") ||
+                    hrefLower.contains("start=")
+                if (!isPaginationLink) return@forEach
+
                 val resolved = runCatching { URL(base, rawHref) }.getOrNull() ?: return@forEach
                 if (!resolved.protocol.equals("https", ignoreCase = true)) return@forEach
                 if (!resolved.host.equals(base.host, ignoreCase = true)) return@forEach
-                if (!resolved.path.equals(base.path, ignoreCase = true)) return@forEach
-                val resolvedStr = resolved.toString()
-                if (resolvedStr != base.toString()) {
-                    results += resolvedStr
+
+                val safe = if (isMonitoring) {
+                    isSafeReadOnlyMonitoringPath(resolved.path)
+                } else {
+                    isSafeReadOnlyClientPath(resolved.path)
                 }
+                if (!safe) return@forEach
+                urls += resolved.toString()
             }
-            return results.take(14)
+            return urls.take(MAX_PAGINATION_PAGES)
         }
 
         data class ParsedMonitoringPage(
@@ -1870,7 +1951,7 @@ class PppoeClientListSyncService(
 
             return ParsedMonitoringPage(
                 entries = entriesByKey.values.toList(),
-                paginationUrls = extractPaginationUrls(cleanedHtml, baseUrl),
+                paginationUrls = extractPaginationUrls(cleanedHtml, baseUrl, isMonitoring = true),
                 isLoginPage = false
             )
         }

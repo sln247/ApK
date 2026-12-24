@@ -312,7 +312,7 @@ internal fun PppoeUserAccountCard(
                     if (canOpenRouterRemote) {
                         IconButton(
                             onClick = { onOpenRouter(displayedIp) },
-                            modifier = Modifier.size(30.dp).testTag("dashboard_router_remote_${subscriber.subscriberKey}")
+                            modifier = Modifier.size(48.dp).testTag("dashboard_router_remote_${subscriber.subscriberKey}")
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.Router,

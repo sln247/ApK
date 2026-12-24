@@ -546,4 +546,119 @@ class CustomerInAppUpdateTest {
             )
         )
     }
+
+    @Test
+    fun githubUpdater_supportsPaginationPrereleaseSkipCrossAppGuardAndManifestErrorPropagation() =
+        kotlinx.coroutines.test.runTest {
+            // 1. Cross-app prefix rejection in extractVersionCodeFromBody
+            val mixedBody = """
+                manager-versionCode: 58
+                care-versionCode: 41
+            """.trimIndent()
+            assertEquals(
+                41,
+                GitHubReleaseUpdater.extractVersionCodeFromBody(mixedBody, AppUpdateConstants.APP_ID_CARE)
+            )
+            val managerOnlyBody = "manager-versionCode: 58"
+            assertNull(
+                GitHubReleaseUpdater.extractVersionCodeFromBody(managerOnlyBody, AppUpdateConstants.APP_ID_CARE)
+            )
+
+            // 2. Multi-page Link header + prerelease/draft skipping discovers Care on page 2
+            val page1Url = "https://api.github.com/repos/sln247/ApK/releases?per_page=100"
+            val page2Url = "https://api.github.com/repos/sln247/ApK/releases?per_page=100&page=2"
+            val page1Json = """
+                [
+                  {
+                    "tag_name": "care-v1.4.0-rc1",
+                    "name": "Rocket Care RC",
+                    "draft": false,
+                    "prerelease": true,
+                    "published_at": "2026-12-23T00:00:00Z",
+                    "assets": [
+                      {"name": "RocketCare.apk", "browser_download_url": "https://github.com/sln247/ApK/releases/download/care-v1.4.0-rc1/RocketCare.apk", "size": 18000000}
+                    ]
+                  },
+                  {
+                    "tag_name": "manager-v1.3.23",
+                    "name": "Rocket ISP Manager",
+                    "draft": false,
+                    "prerelease": false,
+                    "published_at": "2026-12-22T00:00:00Z",
+                    "assets": [
+                      {"name": "RocketISPManager.apk", "browser_download_url": "https://github.com/sln247/ApK/releases/download/manager-v1.3.23/RocketISPManager.apk", "size": 18900000}
+                    ]
+                  }
+                ]
+            """.trimIndent()
+            val page2Json = """
+                [
+                  {
+                    "tag_name": "care-v1.3.1",
+                    "name": "Rocket Care v1.3.1",
+                    "draft": false,
+                    "prerelease": false,
+                    "published_at": "2026-12-21T00:00:00Z",
+                    "assets": [
+                      {"name": "care-release-manifest.json", "browser_download_url": "https://github.com/sln247/ApK/releases/download/care-v1.3.1/care-release-manifest.json", "size": 500},
+                      {"name": "RocketCare.apk", "browser_download_url": "https://github.com/sln247/ApK/releases/download/care-v1.3.1/RocketCare.apk", "size": 17000000}
+                    ]
+                  }
+                ]
+            """.trimIndent()
+            val careManifestUrl = "https://github.com/sln247/ApK/releases/download/care-v1.3.1/care-release-manifest.json"
+            val careManifest = """
+                {
+                  "apps": {
+                    "rocket_care": {
+                      "appId": "rocket_care",
+                      "appName": "Rocket Care",
+                      "packageName": "com.rocketisp.customer",
+                      "versionCode": 38,
+                      "versionName": "1.3.1",
+                      "assetName": "RocketCare.apk",
+                      "sha256": "${"a".repeat(64)}",
+                      "sizeBytes": 17000000
+                    }
+                  }
+                }
+            """.trimIndent()
+
+            val paginatedRes = GitHubReleaseUpdater.fetchLatestReleaseCheckForAppWithFetcher(
+                repo = "sln247/ApK",
+                appId = AppUpdateConstants.APP_ID_CARE,
+                currentVersionCode = 37,
+                currentVersionName = "1.3.0"
+            ) { url, _ ->
+                when (url) {
+                    page1Url -> GitHubReleaseUpdater.GitHubHttpResponse(
+                        code = 200,
+                        body = page1Json,
+                        linkHeader = """<$page2Url>; rel="next""""
+                    )
+                    page2Url -> GitHubReleaseUpdater.GitHubHttpResponse(code = 200, body = page2Json)
+                    careManifestUrl -> GitHubReleaseUpdater.GitHubHttpResponse(code = 200, body = careManifest)
+                    else -> error("Unexpected URL: $url")
+                }
+            }
+            assertTrue(paginatedRes.isSuccess)
+            val checkResult = paginatedRes.getOrThrow()
+            assertEquals("care-v1.3.1", checkResult.latestTag)
+            assertEquals(38, checkResult.release?.versionCode)
+
+            // 3. Manifest fetch failure propagates Result.failure instead of silently swallowing
+            val failedManifestRes = GitHubReleaseUpdater.fetchLatestReleaseCheckForAppWithFetcher(
+                repo = "sln247/ApK",
+                appId = AppUpdateConstants.APP_ID_CARE,
+                currentVersionCode = 37,
+                currentVersionName = "1.3.0"
+            ) { url, _ ->
+                when (url) {
+                    page1Url -> GitHubReleaseUpdater.GitHubHttpResponse(code = 200, body = page2Json)
+                    careManifestUrl -> throw IllegalStateException("Simulated manifest HTTP 503")
+                    else -> error("Unexpected URL: $url")
+                }
+            }
+            assertTrue(failedManifestRes.isFailure)
+        }
 }

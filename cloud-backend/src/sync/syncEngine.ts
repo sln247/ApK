@@ -548,6 +548,13 @@ export class CloudSyncEngine {
         globalSubSnap.get("linkedUserId") || existingSubSnap.get("linkedUserId") || ""
       );
 
+      const clampStr = (v: unknown, max: number): string => String(v ?? "").trim().slice(0, max);
+      const clampBdt = (v: unknown): number => {
+        const n = Math.trunc(Number(v) || 0);
+        return Math.max(0, Math.min(1_000_000, n));
+      };
+      const safePanelCustId = String(row.panelCustomerId || "").trim();
+
       const payload: Record<string, unknown> =
         isMonitoringOnly
           ? {
@@ -559,30 +566,30 @@ export class CloudSyncEngine {
               updatedAt: FieldValue.serverTimestamp(),
             }
           : {
-              subscriberKey: row.subscriberKey,
+              subscriberKey: clampStr(row.subscriberKey, 40),
               panelId,
               ...(syncBatchId ? { syncBatchId, previousSyncBatchId: previousActiveBatchId } : {}),
-              subscriberId: row.subscriberId,
-              clientCode: row.clientCode || "",
-              ...(row.panelCustomerId ? { panelCustomerId: row.panelCustomerId } : {}),
-              customerName: row.customerName,
-              phoneNumber: row.phoneNumber,
-              packageName: row.packageName,
-              monthlyFeeBdt: row.monthlyFeeBdt,
-              dueAmountBdt: row.dueAmountBdt,
-              billingCycle: row.billingCycle,
+              subscriberId: clampStr(row.subscriberId, 40),
+              clientCode: clampStr(row.clientCode, 40),
+              ...(/^[0-9]{1,20}$/.test(safePanelCustId) ? { panelCustomerId: safePanelCustId } : {}),
+              customerName: clampStr(row.customerName, 80),
+              phoneNumber: clampStr(row.phoneNumber, 20),
+              packageName: clampStr(row.packageName, 60),
+              monthlyFeeBdt: clampBdt(row.monthlyFeeBdt),
+              dueAmountBdt: clampBdt(row.dueAmountBdt),
+              billingCycle: clampStr(row.billingCycle, 40),
               connectionStatus: row.connectionStatus,
               claimToken: resolvedClaimToken,
               linkedUserId: resolvedLinkedUserId,
               syncedByAdminUid: userId,
-              rawPanelStatus: row.rawPanelStatus,
-              zoneArea: row.zoneArea,
-              subZoneBox: row.subZoneBox,
-              connectionType: row.connectionType,
-              ipAddress: row.ipAddress,
-              macAddress: row.macAddress,
-              ...(row.connectionDate ? { connectionDate: row.connectionDate } : {}),
-              ...(row.address ? { address: row.address } : {}),
+              rawPanelStatus: clampStr(row.rawPanelStatus, 40),
+              zoneArea: clampStr(row.zoneArea, 60),
+              subZoneBox: clampStr(row.subZoneBox, 60),
+              connectionType: clampStr(row.connectionType, 30),
+              ipAddress: clampStr(row.ipAddress, 64),
+              macAddress: clampStr(row.macAddress, 32),
+              ...(row.connectionDate ? { connectionDate: clampStr(row.connectionDate, 48) } : {}),
+              ...(row.address ? { address: clampStr(row.address, 180) } : {}),
               isMonitoringOnly: false,
               updatedAt: FieldValue.serverTimestamp(),
             };
@@ -599,16 +606,16 @@ export class CloudSyncEngine {
         const classification = classifyMonitoringStatus(mon.monitoringStatus);
         payload.activeOnline = classification === "ONLINE";
         payload.hasMonitoringSnapshot = true;
-        payload.monitoringStatus = (mon.monitoringStatus || "").trim();
-        payload.liveIp = mon.liveIp;
-        payload.uptime = mon.uptime;
-        payload.callerIdMac = mon.callerIdMac;
-        payload.rxRate = mon.rxRate;
-        payload.txRate = mon.txRate;
-        payload.rxTotal = mon.rxTotal;
-        payload.txTotal = mon.txTotal;
-        payload.nasInterface = mon.nasInterface;
-        payload.pingDetails = mon.pingDetails;
+        payload.monitoringStatus = clampStr(mon.monitoringStatus, 32);
+        payload.liveIp = clampStr(mon.liveIp, 64);
+        payload.uptime = clampStr(mon.uptime, 40);
+        payload.callerIdMac = clampStr(mon.callerIdMac, 40);
+        payload.rxRate = clampStr(mon.rxRate, 32);
+        payload.txRate = clampStr(mon.txRate, 32);
+        payload.rxTotal = clampStr(mon.rxTotal, 32);
+        payload.txTotal = clampStr(mon.txTotal, 32);
+        payload.nasInterface = clampStr(mon.nasInterface, 60);
+        payload.pingDetails = clampStr(mon.pingDetails, 120);
         payload.monitoringUpdatedAtMs = incomingMonTs;
       } else if (!mon && !existingSubSnap.exists && !globalSubSnap.exists) {
         // Brand-new subscriber absent from monitoring: initialize explicit unmonitored defaults

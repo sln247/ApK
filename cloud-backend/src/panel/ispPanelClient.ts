@@ -946,10 +946,10 @@ export function extractSubscribersFromHtmlWithDiagnostics(html: string): {
       ]
         .filter(Boolean)
         .join(" / ")
-        .slice(0, 120),
-      connectionType: connectionTypeIdx >= 0 ? (row[connectionTypeIdx] || "").slice(0, 40) : "",
+        .slice(0, 60),
+      connectionType: connectionTypeIdx >= 0 ? (row[connectionTypeIdx] || "").slice(0, 30) : "",
       ipAddress: "",
-      macAddress: macAddressIdx >= 0 ? (row[macAddressIdx] || "").slice(0, 40) : "",
+      macAddress: macAddressIdx >= 0 ? (row[macAddressIdx] || "").slice(0, 32) : "",
       connectionDate: connectionDateIdx >= 0 ? (row[connectionDateIdx] || "").trim().slice(0, 48) : "",
       address: addressIdx >= 0 ? (row[addressIdx] || "").trim().slice(0, 180) : "",
     };
@@ -1149,10 +1149,10 @@ export function extractSubscribersFromJsonWithDiagnostics(
         subZoneBox: [cellText(item, arrSubZoneIdx), cellText(item, arrBoxIdx)]
           .filter(Boolean)
           .join(" / ")
-          .slice(0, 120),
-        connectionType: cellText(item, arrConnTypeIdx).slice(0, 40),
+          .slice(0, 60),
+        connectionType: cellText(item, arrConnTypeIdx).slice(0, 30),
         ipAddress: "",
-        macAddress: cellText(item, arrMacIdx).slice(0, 40),
+        macAddress: cellText(item, arrMacIdx).slice(0, 32),
         connectionDate: cellText(item, arrConnDateIdx).slice(0, 48),
         address: cellText(item, arrAddressIdx).slice(0, 180),
       };
@@ -1205,10 +1205,10 @@ export function extractSubscribersFromJsonWithDiagnostics(
       continue;
     }
 
-    const rawStatus = pickStr(obj, ["rawPanelStatus", "clientStatus", "ClientStatus", "status", "Status", "connectionStatus"]);
+    const rawStatus = pickStr(obj, ["rawPanelStatus", "clientStatus", "ClientStatus", "status", "Status", "connectionStatus", "ConnectionStatus"]);
     const statusLower = rawStatus.toLowerCase();
     const dueBdt = parseMoneyBdt(
-      pickStr(obj, ["dueAmountBdt", "dueAmount", "DueAmount", "due", "Due", "balance", "Balance"]) || "0"
+      pickStr(obj, ["dueAmountBdt", "dueAmount", "DueAmount", "due", "Due", "balanceDue", "BalanceDue", "balance", "Balance"]) || "0"
     );
     const connStatus: "ACTIVE" | "DUE" | "SUSPENDED" | "UNKNOWN" =
       statusLower.includes("suspend") ||
@@ -1227,20 +1227,20 @@ export function extractSubscribersFromJsonWithDiagnostics(
       subscriberId: rawId.slice(0, 40),
       clientCode: pickStr(obj, ["clientCode", "ClientCode", "cCode", "CCode"]).slice(0, 40),
       customerName: pickStr(obj, ["customerName", "customer_name", "CustomerName", "clientName", "client_name", "ClientName", "fullName", "full_name", "FullName", "name", "Name", "client"]).slice(0, 80) || rawId,
-      phoneNumber: pickStr(obj, ["phoneNumber", "phone_number", "PhoneNumber", "mobileNo", "mobile_no", "MobileNo", "mobile", "Mobile", "phone", "Phone", "contact", "contact_no", "contactNo", "ContactNumber"]).replace(/[^0-9+]/g, "").slice(0, 20),
+      phoneNumber: pickStr(obj, ["phoneNumber", "phone_number", "PhoneNumber", "mobileNumber", "mobile_number", "MobileNumber", "mobileNo", "mobile_no", "MobileNo", "mobile", "Mobile", "phone", "Phone", "contact", "contact_no", "contactNo", "ContactNumber"]).replace(/[^0-9+]/g, "").slice(0, 20),
       packageName: pickStr(obj, ["packageName", "package_name", "PackageName", "package", "Package", "profile", "Profile", "plan"]).slice(0, 60),
       monthlyFeeBdt: parseMoneyBdt(
-        pickStr(obj, ["monthlyFeeBdt", "monthlyFee", "monthly_fee", "monthly_bill", "MonthlyBill", "bill", "Bill", "fee"]) || "0"
+        pickStr(obj, ["monthlyFeeBdt", "monthlyFee", "monthly_fee", "monthly_bill", "MonthlyBill", "PayabaleBill", "PayableBill", "payableBill", "payable_bill", "bill", "Bill", "fee"]) || "0"
       ),
       dueAmountBdt: dueBdt,
       billingCycle: pickStr(obj, ["billingCycle", "expiryDate", "ExpireDate"]).slice(0, 40),
       connectionStatus: connStatus,
       rawPanelStatus: rawStatus.slice(0, 40),
       zoneArea: pickStr(obj, ["zoneArea", "zone", "Zone", "ZoneName"]).slice(0, 60),
-      subZoneBox: pickStr(obj, ["subZoneBox", "subZone", "SubZone", "box", "Box"]).slice(0, 120),
-      connectionType: pickStr(obj, ["connectionType", "ConnectionType", "connType"]).slice(0, 40),
+      subZoneBox: pickStr(obj, ["subZoneBox", "subZone", "SubZone", "box", "Box"]).slice(0, 60),
+      connectionType: pickStr(obj, ["connectionType", "ConnectionType", "connType"]).slice(0, 30),
       ipAddress: pickStr(obj, ["ipAddress", "IpAddress", "ip"]).slice(0, 64),
-      macAddress: pickStr(obj, ["macAddress", "MacAddress", "mac"]).slice(0, 40),
+      macAddress: pickStr(obj, ["macAddress", "MacAddress", "mac"]).slice(0, 32),
       connectionDate: pickStr(obj, ["connectionDate", "ConnectionDate", "joinDate", "createdDate"]).slice(0, 48),
       address: pickStr(obj, ["address", "Address", "customerAddress", "CustomerAddress"]).slice(0, 180),
     };
@@ -1334,7 +1334,7 @@ export function extractMonitoringFromHtml(
       txRate: txIdx >= 0 ? (row[txIdx] || "").slice(0, 32) : "",
       rxTotal: rxTotalIdx >= 0 ? (row[rxTotalIdx] || "").slice(0, 32) : "",
       txTotal: txTotalIdx >= 0 ? (row[txTotalIdx] || "").slice(0, 32) : "",
-      nasInterface: serverIdx >= 0 ? (row[serverIdx] || "").slice(0, 80) : "",
+      nasInterface: serverIdx >= 0 ? (row[serverIdx] || "").slice(0, 60) : "",
       pingDetails: pingIdx >= 0 ? (row[pingIdx] || "").slice(0, 120) : "",
       observedAtMs,
     };
@@ -1416,7 +1416,7 @@ export function extractMonitoringFromJson(
         txRate: cellText(item, arrTxIdx).slice(0, 32),
         rxTotal: cellText(item, arrRxTotalIdx).slice(0, 32),
         txTotal: cellText(item, arrTxTotalIdx).slice(0, 32),
-        nasInterface: cellText(item, arrServerIdx).slice(0, 80),
+        nasInterface: cellText(item, arrServerIdx).slice(0, 60),
         pingDetails: cellText(item, arrPingIdx).slice(0, 120),
         observedAtMs,
       };
@@ -1479,7 +1479,7 @@ export function extractMonitoringFromJson(
       txRate: pickStr(obj, ["txRate", "TxRate", "upload", "uploadRate"]).slice(0, 32),
       rxTotal: pickStr(obj, ["rxTotal", "RxTotal", "downTotal"]).slice(0, 32),
       txTotal: pickStr(obj, ["txTotal", "TxTotal", "upTotal"]).slice(0, 32),
-      nasInterface: pickStr(obj, ["nasInterface", "serverName", "ServerName", "server", "nas"]).slice(0, 80),
+      nasInterface: pickStr(obj, ["nasInterface", "serverName", "ServerName", "server", "nas"]).slice(0, 60),
       pingDetails: pickStr(obj, ["pingDetails", "ping", "latency"]).slice(0, 120),
       observedAtMs,
     };
@@ -1896,6 +1896,14 @@ export class IspPanelClient {
           const extraParsed = extractSubscribersFromHtmlWithDiagnostics(extraPage.body);
           ingestClientParseResult(extraParsed);
           enqueueClientUrls(extractClientListPaginationUrls(extraPage.body, baseUrl, clientPath));
+          if (extraParsed.subscribers.length === 0) {
+            const ajaxUrls = extractClientDataTableAjaxUrls(extraPage.body, nextUrl);
+            if (ajaxUrls.length > 0) {
+              usedAjaxFallback = true;
+              ajaxUrls.forEach((u) => ajaxClientUrls.add(u));
+              enqueueClientUrls(ajaxUrls);
+            }
+          }
         }
       } catch (err) {
         clientListComplete = false;
@@ -2191,6 +2199,47 @@ export class IspPanelClient {
   }
 }
 
+const BLOCKED_PANEL_ACTION_RE =
+  /(?:^|\/)(?:individualmacaddresscheck|macaddresscheck|maccheck|details|edit|update|delete|remove|create|add|reset|disable|enable|suspend|activate|changepackage|packagechange|sendsms|scheduler|monthlybill(?:generation(?:async)?)?|fixer|export|print|invoice|checkduplicate|validation|verify|kick|disconnect|login|logout|logoff|logon)(?:\/|$)/i;
+
+export function isSafeReadOnlyClientPath(pathname: string): boolean {
+  const lower = pathname.trim().toLowerCase();
+  if (!lower || BLOCKED_PANEL_ACTION_RE.test(lower)) return false;
+  if (lower.includes("login") || lower.includes("logout") || lower.includes("logoff")) {
+    return false;
+  }
+  return (
+    lower === "/macresellerclient" ||
+    lower === "/macresellerclient/" ||
+    lower === "/client" ||
+    lower === "/client/" ||
+    /^\/(?:macresellerclient|client)\/(?:index|list|clientlist|clients|allclients|getclient[a-z0-9_-]*|loadclient[a-z0-9_-]*|getlegacyclients[a-z0-9_-]*|fetchclient[a-z0-9_-]*|ajax[a-z0-9_-]*|data[a-z0-9_-]*)\/?$/i.test(
+      lower
+    ) ||
+    /(?:^|\/)(?:getclient[a-z0-9_-]*|loadclient[a-z0-9_-]*|clientlist|getlegacyclients[a-z0-9_-]*)\/?$/i.test(
+      lower
+    )
+  );
+}
+
+export function isSafeReadOnlyMonitoringPath(pathname: string): boolean {
+  const lower = pathname.trim().toLowerCase();
+  if (!lower || BLOCKED_PANEL_ACTION_RE.test(lower)) return false;
+  if (lower.includes("login") || lower.includes("logout") || lower.includes("logoff")) {
+    return false;
+  }
+  return (
+    lower === "/macresellermonitoring" ||
+    lower === "/macresellermonitoring/" ||
+    /^\/macresellermonitoring\/(?:index|list|monitoring|active|online|getonline[a-z0-9_-]*|getactive[a-z0-9_-]*|loadmonitoring[a-z0-9_-]*|getmonitoring[a-z0-9_-]*|ajax[a-z0-9_-]*|data[a-z0-9_-]*)\/?$/i.test(
+      lower
+    ) ||
+    /(?:^|\/)(?:getonline[a-z0-9_-]*|getactive[a-z0-9_-]*|loadmonitoring[a-z0-9_-]*|getmonitoring[a-z0-9_-]*)\/?$/i.test(
+      lower
+    )
+  );
+}
+
 export function extractClientListPaginationUrls(
   html: string,
   baseUrl: string,
@@ -2209,22 +2258,7 @@ export function extractClientListPaginationUrls(
       const resolved = new URL(rawHref, `${baseUrl}${basePath}`);
       if (resolved.origin !== baseOrigin) continue;
       if (resolved.protocol !== "https:") continue;
-      const lowerPath = resolved.pathname.toLowerCase();
-      if (
-        !lowerPath.startsWith("/macresellerclient") &&
-        !lowerPath.startsWith("/client/") &&
-        lowerPath !== "/client"
-      ) {
-        continue;
-      }
-      if (
-        lowerPath.includes("/details") ||
-        lowerPath.includes("/edit") ||
-        lowerPath.includes("/delete") ||
-        lowerPath.includes("login") ||
-        lowerPath.includes("logout") ||
-        lowerPath.includes("logoff")
-      ) {
+      if (!isSafeReadOnlyClientPath(resolved.pathname)) {
         continue;
       }
       const hasPaginationParam =
@@ -2258,9 +2292,9 @@ export function extractClientDataTableAjaxUrls(
     return [];
   }
   const patterns = [
-    /(?:ajax|url|sAjaxSource)\s*:\s*["']([^"']*(?:macresellerclient|getclient|loadclient|clientlist|getlegacyclients|client\/index|client\/list)[^"']*)["']/gi,
+    /["']?(?:ajax|url|sAjaxSource)["']?\s*:\s*["']([^"']*(?:macresellerclient|getclient|loadclient|clientlist|getlegacyclients|client\/index|client\/list)[^"']*)["']/gi,
     /["']sAjaxSource["']\s*:\s*["']([^"']+)["']/gi,
-    /["']ajax["']\s*:\s*\{\s*["']url["']\s*:\s*["']([^"']+)["']/gi,
+    /["']?ajax["']?\s*:\s*\{\s*["']?url["']?\s*:\s*["']([^"']+)["']/gi,
   ];
   for (const regex of patterns) {
     for (const match of rawHtml.matchAll(regex)) {
@@ -2270,14 +2304,7 @@ export function extractClientDataTableAjaxUrls(
         const resolved = new URL(rawPath, base);
         if (resolved.protocol !== "https:") continue;
         if (resolved.origin !== base.origin) continue;
-        const lower = resolved.pathname.toLowerCase();
-        if (
-          lower.includes("login") ||
-          lower.includes("logout") ||
-          lower.includes("logoff") ||
-          lower.includes("delete") ||
-          lower.includes("remove")
-        ) {
+        if (!isSafeReadOnlyClientPath(resolved.pathname)) {
           continue;
         }
         urls.add(resolved.toString());
@@ -2301,9 +2328,9 @@ export function extractMonitoringDataTableAjaxUrls(
     return [];
   }
   const patterns = [
-    /(?:ajax|url|sAjaxSource)\s*:\s*["']([^"']*(?:macresellermonitoring|monitoring|getactive|getonline|onlineclient|loadmonitoring)[^"']*)["']/gi,
+    /["']?(?:ajax|url|sAjaxSource)["']?\s*:\s*["']([^"']*(?:macresellermonitoring|monitoring|getactive|getonline|onlineclient|loadmonitoring)[^"']*)["']/gi,
     /["']sAjaxSource["']\s*:\s*["']([^"']+)["']/gi,
-    /["']ajax["']\s*:\s*\{\s*["']url["']\s*:\s*["']([^"']+)["']/gi,
+    /["']?ajax["']?\s*:\s*\{\s*["']?url["']?\s*:\s*["']([^"']+)["']/gi,
   ];
   for (const regex of patterns) {
     for (const match of rawHtml.matchAll(regex)) {
@@ -2313,14 +2340,7 @@ export function extractMonitoringDataTableAjaxUrls(
         const resolved = new URL(rawPath, base);
         if (resolved.protocol !== "https:") continue;
         if (resolved.origin !== base.origin) continue;
-        const lower = resolved.pathname.toLowerCase();
-        if (
-          lower.includes("login") ||
-          lower.includes("logout") ||
-          lower.includes("logoff") ||
-          lower.includes("delete") ||
-          lower.includes("remove")
-        ) {
+        if (!isSafeReadOnlyMonitoringPath(resolved.pathname)) {
           continue;
         }
         urls.add(resolved.toString());
@@ -2348,7 +2368,8 @@ export function extractMonitoringPaginationUrls(
     try {
       const resolved = new URL(rawHref, `${baseUrl}${basePath}`);
       if (resolved.origin !== baseOrigin) continue;
-      if (!resolved.pathname.toLowerCase().startsWith("/macresellermonitoring")) continue;
+      if (resolved.protocol !== "https:") continue;
+      if (!isSafeReadOnlyMonitoringPath(resolved.pathname)) continue;
       const hasPaginationParam =
         resolved.searchParams.has("page") ||
         resolved.searchParams.has("Page") ||

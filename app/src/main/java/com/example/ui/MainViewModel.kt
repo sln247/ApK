@@ -360,16 +360,16 @@ class MainViewModel(
                 !state.isOnline -> state.copy(
                     cloudSyncStatus = CloudPanelSyncStatus.OFFLINE
                 )
-                !syncResult.success -> state.copy(
-                    cloudSyncStatus = if (state.lastSyncedAtMillis != null) CloudPanelSyncStatus.SYNCED else CloudPanelSyncStatus.IDLE,
-                    cloudSyncError = syncResult.errorMessage,
-                    needsPanelLogin = syncResult.needsPanelLogin
-                )
                 syncResult.needsAdminGoogleAuth -> state.copy(
                     cloudSyncStatus = CloudPanelSyncStatus.ADMIN_AUTH_REQUIRED,
-                    cloudSyncError = null,
+                    cloudSyncError = syncResult.errorMessage,
                     isAdminCloudConnected = false,
                     needsPanelLogin = false
+                )
+                !syncResult.success -> state.copy(
+                    cloudSyncStatus = if (syncResult.errorMessage != null) CloudPanelSyncStatus.ERROR else if (state.lastSyncedAtMillis != null) CloudPanelSyncStatus.SYNCED else CloudPanelSyncStatus.IDLE,
+                    cloudSyncError = syncResult.errorMessage,
+                    needsPanelLogin = syncResult.needsPanelLogin
                 )
                 syncResult.errorMessage != null -> state.copy(
                     cloudSyncStatus = CloudPanelSyncStatus.ERROR,

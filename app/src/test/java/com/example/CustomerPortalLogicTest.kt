@@ -1275,7 +1275,8 @@ class CustomerPortalLogicTest {
         )
 
         val result = syncService.synchronizeFromEndpoint()
-        assertTrue(result.success)
+        assertFalse(result.success)
+        assertTrue(!result.errorMessage.isNullOrBlank())
         assertTrue(result.clearedLocalCache)
         assertTrue(result.clearedFirestoreCache)
         assertEquals(1, cacheClearCalls)
@@ -1868,7 +1869,8 @@ class CustomerPortalLogicTest {
         )
 
         val result = syncService.synchronizeFromEndpoint()
-        assertTrue(result.success)
+        assertFalse(result.success)
+        assertTrue(!result.errorMessage.isNullOrBlank())
         assertEquals(3, result.syncedCount)
 
         val subs = store.getLocalSubscribersSnapshot().associateBy { it.subscriberKey }
@@ -2005,7 +2007,8 @@ class CustomerPortalLogicTest {
                 )
             }
         )
-        assertTrue(fallbackRes.success)
+        assertFalse(fallbackRes.success)
+        assertTrue(!fallbackRes.errorMessage.isNullOrBlank())
         assertTrue(fallbackRes.usedWebViewFallback)
         assertEquals(1, fallbackRes.syncedCount)
         assertFalse(store.getLocalSubscribersSnapshot().first().activeOnline)
@@ -2072,7 +2075,8 @@ class CustomerPortalLogicTest {
             }
         )
 
-        assertTrue(result.success)
+        assertFalse(result.success)
+        assertTrue(!result.errorMessage.isNullOrBlank())
         assertTrue(monFallbackCalled)
         assertEquals(53, result.syncedCount)
 

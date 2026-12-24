@@ -22,7 +22,15 @@ data class GitHubReleaseCheckResult(
 object GitHubReleaseUpdater {
     private const val PREFS_NAME = "rocket_care_github_updater"
     private const val KEY_GITHUB_REPO = "github_releases_repo"
-    private const val USER_AGENT = "RocketCare-Updater/1.2"
+    private const val USER_AGENT = "RocketCare-Updater/1.3"
+    private const val RELEASES_PER_PAGE = 100
+    private const val MAX_RELEASE_PAGES = 5
+
+    internal data class GitHubHttpResponse(
+        val code: Int,
+        val body: String,
+        val linkHeader: String = ""
+    )
 
     fun normalizeGitHubRepo(raw: String?): String? {
         if (raw.isNullOrBlank()) return null
@@ -129,42 +137,65 @@ object GitHubReleaseUpdater {
             currentVersionName = currentVersionName
         ).map { it.release }
 
+    internal fun parseNextLinkUrl(linkHeader: String?): String? {
+        if (linkHeader.isNullOrBlank()) return null
+        val parts = linkHeader.split(',')
+        for (part in parts) {
+            val segments = part.split(';').map { it.trim() }
+            if (segments.size < 2) continue
+            val isNext = segments.drop(1).any {
+                it.equals("""rel="next"""", ignoreCase = true) ||
+                    it.equals("rel=next", ignoreCase = true)
+            }
+            if (!isNext) continue
+            val rawUrl = segments[0].removePrefix("<").removeSuffix(">").trim()
+            if (rawUrl.startsWith("https://api.github.com/", ignoreCase = true)) {
+                return rawUrl
+            }
+        }
+        return null
+    }
+
     suspend fun fetchLatestReleaseCheckForApp(
         repo: String,
         appId: String = AppUpdateConstants.APP_ID_CARE,
         currentVersionCode: Int,
         currentVersionName: String
     ): Result<GitHubReleaseCheckResult> = withContext(Dispatchers.IO) {
-        try {
+        fetchLatestReleaseCheckForAppWithFetcher(
+            repo = repo,
+            appId = appId,
+            currentVersionCode = currentVersionCode,
+            currentVersionName = currentVersionName,
+            fetcher = { url, acceptHeader ->
+                fetchHttpsResponse(url, acceptHeader)
+            }
+        )
+    }
+
+    internal suspend fun fetchLatestReleaseCheckForAppWithFetcher(
+        repo: String,
+        appId: String = AppUpdateConstants.APP_ID_CARE,
+        currentVersionCode: Int,
+        currentVersionName: String,
+        fetcher: suspend (url: String, acceptHeader: String) -> GitHubHttpResponse
+    ): Result<GitHubReleaseCheckResult> {
+        return try {
             val normalizedRepo = normalizeGitHubRepo(repo)
                 ?: throw IllegalArgumentException("GitHub repository is not configured in project settings.")
-            val listUrl = "https://api.github.com/repos/$normalizedRepo/releases?per_page=15"
-            val releasesArrayRaw = runCatching {
-                withTimeout(18_000L) {
-                    fetchHttpsText(listUrl, acceptHeader = "application/vnd.github+json")
-                }
-            }.getOrNull()
-            val rollingLatestRaw = runCatching {
-                withTimeout(12_000L) {
-                    fetchHttpsText(
-                        "https://api.github.com/repos/$normalizedRepo/releases/tags/latest-build",
-                        acceptHeader = "application/vnd.github+json"
-                    )
-                }
-            }.getOrNull()
 
             val candidateObjects = mutableListOf<JSONObject>()
             val seenTags = mutableSetOf<String>()
-            rollingLatestRaw?.let { raw ->
-                runCatching { JSONObject(raw) }.getOrNull()?.let { obj ->
-                    val t = obj.optString("tag_name").trim()
-                    if (t.isNotEmpty() && seenTags.add(t.lowercase(Locale.US))) {
-                        candidateObjects += obj
-                    }
+            var nextUrl: String? = "https://api.github.com/repos/$normalizedRepo/releases?per_page=$RELEASES_PER_PAGE"
+            var pageCount = 0
+
+            while (nextUrl != null && pageCount < MAX_RELEASE_PAGES) {
+                val pageResp = withTimeout(18_000L) {
+                    fetcher(nextUrl!!, "application/vnd.github+json")
                 }
-            }
-            val parsedArray = releasesArrayRaw?.let { runCatching { org.json.JSONArray(it) }.getOrNull() }
-            if (parsedArray != null) {
+                pageCount += 1
+                val parsedArray = runCatching { org.json.JSONArray(pageResp.body) }.getOrNull()
+                    ?: throw IllegalStateException("GitHub API returned an invalid releases list response.")
                 for (i in 0 until parsedArray.length()) {
                     val obj = parsedArray.optJSONObject(i) ?: continue
                     val t = obj.optString("tag_name").trim()
@@ -172,6 +203,7 @@ object GitHubReleaseUpdater {
                         candidateObjects += obj
                     }
                 }
+                nextUrl = parseNextLinkUrl(pageResp.linkHeader)
             }
 
             if (candidateObjects.isNotEmpty()) {
@@ -179,14 +211,35 @@ object GitHubReleaseUpdater {
                 var fallbackTitle = ""
                 var fallbackPublishedAt = ""
                 var fallbackNotes = ""
+                var latestTagCandidate = ""
+                var latestCandidateTitle = ""
+                var latestCandidatePublishedAt = ""
+                var latestCandidateVersion = ""
                 var bestCandidate: AppReleaseInfo? = null
                 var bestTag = ""
                 var bestTitle = ""
                 var bestPublishedAt = ""
-                val manifestCache = mutableMapOf<String, String?>()
+                var manifestError: Pair<String, Throwable>? = null
+                val manifestCache = mutableMapOf<String, Result<String>>()
+
+                suspend fun loadManifest(url: String): Result<String> {
+                    return manifestCache.getOrPut(url) {
+                        try {
+                            val resp = withTimeout(12_000L) {
+                                fetcher(url, "application/json")
+                            }
+                            Result.success(resp.body)
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            Result.failure(e)
+                        }
+                    }
+                }
 
                 for (obj in candidateObjects) {
                     if (obj.optBoolean("draft", false)) continue
+                    if (obj.optBoolean("prerelease", false)) continue
                     val tag = obj.optString("tag_name").trim()
                     if (appId == AppUpdateConstants.APP_ID_CARE && tag.startsWith("manager-", ignoreCase = true)) {
                         continue
@@ -202,17 +255,36 @@ object GitHubReleaseUpdater {
                         fallbackPublishedAt = publishedAt
                         fallbackNotes = obj.optString("body").trim()
                     }
+                    val appPrefix = if (appId == AppUpdateConstants.APP_ID_CARE) "care-" else "manager-"
+                    if (tag.startsWith(appPrefix, ignoreCase = true)) {
+                        val candidateSemver = extractVersionNameFromTag(tag)
+                        if (latestTagCandidate.isBlank() ||
+                            compareSemanticVersions(candidateSemver, latestCandidateVersion) > 0
+                        ) {
+                            latestTagCandidate = tag
+                            latestCandidateTitle = title
+                            latestCandidatePublishedAt = publishedAt
+                            latestCandidateVersion = candidateSemver
+                        }
+                    }
+
                     val releaseJson = obj.toString()
                     val manifestUrl = findManifestAssetUrl(releaseJson, appId)
                     val manifestJson = if (!manifestUrl.isNullOrBlank()) {
-                        manifestCache.getOrPut(manifestUrl) {
-                            runCatching {
-                                withTimeout(12_000L) {
-                                    fetchHttpsText(manifestUrl, acceptHeader = "application/json")
-                                }
-                            }.getOrNull()
-                        }.orEmpty()
+                        val fetched = loadManifest(manifestUrl)
+                        if (fetched.isFailure) {
+                            val err = fetched.exceptionOrNull()
+                                ?: IllegalStateException("Failed to fetch manifest for $tag.")
+                            val errTagVer = extractVersionNameFromTag(tag)
+                            val curErrVer = manifestError?.first?.let { extractVersionNameFromTag(it) }.orEmpty()
+                            if (manifestError == null || compareSemanticVersions(errTagVer, curErrVer) > 0) {
+                                manifestError = tag to err
+                            }
+                            continue
+                        }
+                        fetched.getOrThrow()
                     } else null
+
                     val candidate = parseGitHubReleaseJson(
                         releaseJson = releaseJson,
                         manifestJson = manifestJson,
@@ -231,24 +303,46 @@ object GitHubReleaseUpdater {
                         }
                     }
                 }
+
+                if (manifestError != null) {
+                    val (errTag, err) = manifestError!!
+                    val errTagVer = extractVersionNameFromTag(errTag)
+                    val bestVer = bestCandidate?.versionName.orEmpty()
+                    if (bestCandidate == null || compareSemanticVersions(errTagVer, bestVer) >= 0) {
+                        throw IllegalStateException(
+                            "Failed to download release manifest for $errTag: ${err.message ?: "network error"}",
+                            err
+                        )
+                    }
+                }
+
                 if (bestCandidate != null) {
-                    return@withContext Result.success(
+                    val displayTag = if (latestTagCandidate.isNotBlank() &&
+                        compareSemanticVersions(latestCandidateVersion, bestCandidate.versionName) > 0
+                    ) {
+                        latestTagCandidate
+                    } else {
+                        bestTag
+                    }
+                    val displayTitle = if (displayTag == latestTagCandidate) latestCandidateTitle else bestTitle
+                    val displayPublishedAt = if (displayTag == latestTagCandidate) latestCandidatePublishedAt else bestPublishedAt
+                    return Result.success(
                         GitHubReleaseCheckResult(
                             repo = normalizedRepo,
-                            latestTag = bestTag,
-                            releaseTitle = bestTitle,
-                            publishedAt = bestPublishedAt,
+                            latestTag = displayTag,
+                            releaseTitle = displayTitle,
+                            publishedAt = displayPublishedAt,
                             releaseNotes = bestCandidate.releaseNotes,
                             release = bestCandidate
                         )
                     )
                 }
-                return@withContext Result.success(
+                return Result.success(
                     GitHubReleaseCheckResult(
                         repo = normalizedRepo,
-                        latestTag = fallbackTag,
-                        releaseTitle = fallbackTitle,
-                        publishedAt = fallbackPublishedAt,
+                        latestTag = latestTagCandidate.ifBlank { fallbackTag },
+                        releaseTitle = if (latestTagCandidate.isNotBlank()) latestCandidateTitle else fallbackTitle,
+                        publishedAt = if (latestTagCandidate.isNotBlank()) latestCandidatePublishedAt else fallbackPublishedAt,
                         releaseNotes = fallbackNotes,
                         release = null
                     )
@@ -256,16 +350,15 @@ object GitHubReleaseUpdater {
             }
 
             val apiUrl = "https://api.github.com/repos/$normalizedRepo/releases/latest"
-            val releaseJson = withTimeout(18_000L) {
-                fetchHttpsText(apiUrl, acceptHeader = "application/vnd.github+json")
+            val releaseResp = withTimeout(18_000L) {
+                fetcher(apiUrl, "application/vnd.github+json")
             }
+            val releaseJson = releaseResp.body
             val manifestUrl = findManifestAssetUrl(releaseJson, appId)
             val manifestJson = if (!manifestUrl.isNullOrBlank()) {
-                runCatching {
-                    withTimeout(15_000L) {
-                        fetchHttpsText(manifestUrl, acceptHeader = "application/json")
-                    }
-                }.getOrNull().orEmpty()
+                withTimeout(15_000L) {
+                    fetcher(manifestUrl, "application/json").body
+                }
             } else {
                 null
             }
@@ -339,6 +432,7 @@ object GitHubReleaseUpdater {
         val normalizedRepo = normalizeGitHubRepo(repo) ?: return null
         val root = runCatching { JSONObject(releaseJson) }.getOrNull() ?: return null
         if (root.optBoolean("draft", false)) return null
+        if (root.optBoolean("prerelease", false)) return null
 
         val tagName = root.optString("tag_name").trim()
         val releaseName = root.optString("name").trim()
@@ -501,8 +595,19 @@ object GitHubReleaseUpdater {
             .find(body)
         specificMatch?.groupValues?.getOrNull(1)?.toIntOrNull()?.takeIf { it > 0 }?.let { return it }
 
-        val genericMatch = Regex("""(?im)\bversion\s*code\s*[:=]\s*(\d+)""").find(body)
-        return genericMatch?.groupValues?.getOrNull(1)?.toIntOrNull()?.takeIf { it > 0 }
+        val otherPrefix = if (appId == AppUpdateConstants.APP_ID_CARE) {
+            "(?:rocket_isp_manager|manager)"
+        } else {
+            "(?:rocket_care|care)"
+        }
+        val genericMatch = Regex("""(?im)^\s*[-*]?\s*version\s*code\s*[:=]\s*(\d+)""")
+            .find(body)
+        if (genericMatch != null) {
+            return genericMatch.groupValues.getOrNull(1)?.toIntOrNull()?.takeIf { it > 0 }
+        }
+        val fallbackMatch = Regex("""(?im)(?<!${otherPrefix}[_\s-])\bversion\s*code\s*[:=]\s*(\d+)""")
+            .find(body)
+        return fallbackMatch?.groupValues?.getOrNull(1)?.toIntOrNull()?.takeIf { it > 0 }
     }
 
     private fun extractSha256FromBody(body: String, appId: String): String? {
@@ -543,7 +648,7 @@ object GitHubReleaseUpdater {
         }
     }
 
-    private fun fetchHttpsText(urlString: String, acceptHeader: String): String {
+    private fun fetchHttpsResponse(urlString: String, acceptHeader: String): GitHubHttpResponse {
         var currentUrl = urlString
         var redirects = 0
         while (true) {
@@ -573,11 +678,13 @@ object GitHubReleaseUpdater {
                 if (code == 404) {
                     throw IllegalStateException("GitHub release not found yet (HTTP 404).")
                 }
-                if (code == 403) {
-                    throw IllegalStateException("GitHub API rate limit reached (HTTP 403).")
+                if (code == 403 || code == 429) {
+                    throw IllegalStateException("GitHub API rate limit reached (HTTP $code).")
                 }
                 require(code in 200..299) { "GitHub server returned HTTP $code." }
-                return conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                val body = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                val linkHeader = conn.getHeaderField("Link").orEmpty()
+                return GitHubHttpResponse(code = code, body = body, linkHeader = linkHeader)
             } finally {
                 conn.disconnect()
             }

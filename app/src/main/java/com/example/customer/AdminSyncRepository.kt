@@ -599,8 +599,8 @@ class AdminSyncRepository(
                 .ifBlank { existingSnap.getString("macAddress").orEmpty().take(32) }
             // Preserve existing panel-derived metadata when this upsert does not carry it.
             // The current list endpoint does not expose connection date or street address.
-            val resolvedConnectionDate = existingSnap.getString("connectionDate").orEmpty().take(40)
-            val resolvedAddress = existingSnap.getString("address").orEmpty().take(240)
+            val resolvedConnectionDate = existingSnap.getString("connectionDate").orEmpty().take(48)
+            val resolvedAddress = existingSnap.getString("address").orEmpty().take(180)
 
             val existingActiveOnline = existingSnap.getBoolean("activeOnline") ?: false
             val existingHasMon = existingSnap.getBoolean("hasMonitoringSnapshot") ?: false
