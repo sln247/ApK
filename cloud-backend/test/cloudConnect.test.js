@@ -3054,6 +3054,23 @@ test("CloudSyncEngine guards partial multi-page client lists and verifies panel 
             },
           };
         }
+        if (mode === "empty_snapshot") {
+          return {
+            normalizedBaseUrl: creds.panelUrl,
+            fetchedAtMs: t2 + 30_000,
+            monitoringComplete: true,
+            monitoringPagesFetched: 1,
+            clientListComplete: true,
+            subscribers: [],
+            monitoringByKey: {},
+            clientDiagnostics: {
+              expectedPages: 1, pagesFetched: 1, expectedTotalEntries: 0, rowsParsed: 0, uniqueSubscribers: 0,
+              rejectedRows: 0, duplicateRows: 0, rejectedBlankId: 0, rejectedShortId: 0, headerFound: true,
+              clientListComplete: true, completenessReason: "COMPLETE", usedAjaxFallback: true,
+              sessionExpiredOnPage: false, truncatedAtPageLimit: false, lastPageError: "",
+            },
+          };
+        }
         if (mode === "partial_multipage") {
           return {
             normalizedBaseUrl: creds.panelUrl,
@@ -3116,6 +3133,18 @@ test("CloudSyncEngine guards partial multi-page client lists and verifies panel 
     assert.equal(panelAfterPartial.get("lastSuccessfulSnapshotAtMs"), t1);
     assert.equal(panelAfterPartial.get("subscriberCount"), 2);
     assert.equal(panelAfterPartial.get("completenessReason"), "CLIENT_PAGE_FETCH_ERROR");
+
+    // An apparently complete but empty parser result must also preserve the prior valid snapshot.
+    mode = "empty_snapshot";
+    const emptyRes = await engine.syncPanelWithRetry("admin_mirror", conn.panelId, "EMPTY_SNAPSHOT_TEST", 1);
+    assert.equal(emptyRes.monitoringComplete, false);
+    const emptySub = await db.collection("subscribers").doc("m1").get();
+    assert.equal(emptySub.get("customerName"), "Mirror One");
+    const panelAfterEmpty = await db.collection("cloud_accounts").doc("admin_mirror").collection("panels").doc(conn.panelId).get();
+    assert.equal(panelAfterEmpty.get("lastSyncBatchId"), `sync_${t1}`);
+    assert.equal(panelAfterEmpty.get("lastSuccessfulSnapshotAtMs"), t1);
+    assert.equal(panelAfterEmpty.get("subscriberCount"), 2);
+    assert.equal(panelAfterEmpty.get("completenessReason"), "EMPTY_SNAPSHOT");
 
     // Simulate global mirror dropping 1 document for candidate batch sync_t3 -> MUST block advancing lastSyncBatchId
     const origCollection = db.collection.bind(db);
