@@ -90,7 +90,12 @@ async function extractDomRecords(page: Page): Promise<StructuredRecord[]> {
         const cells = Array.from(tr.querySelectorAll("th,td")).map((cell) => (cell.textContent || "").trim());
         if (!cells.some(Boolean)) continue;
         const fields: Record<string, string | number | boolean | null> = {};
-        cells.forEach((value, i) => { fields[headers[i] || `column_${i + 1}`] = value; });
+        cells.forEach((value, i) => {
+          const header = (headers[i] || "").trim();
+          // Never collect credential-like columns, including in generic fallback tables.
+          if (!header || /(password|passwd|secret|token|credential|api.?key)/i.test(header)) return;
+          fields[header] = value;
+        });
         const stable = tr.getAttribute("data-id") || tr.getAttribute("data-key") ||
           tr.querySelector("[data-id],[data-key]")?.getAttribute("data-id") ||
           tr.querySelector("[data-id],[data-key]")?.getAttribute("data-key");
