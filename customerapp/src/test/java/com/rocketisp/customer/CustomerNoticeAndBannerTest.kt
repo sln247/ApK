@@ -31,34 +31,16 @@ class CustomerNoticeAndBannerTest {
     val composeRule = createComposeRule()
 
     @Test
-    fun customerSessionPrefs_cachesNoticesAcrossRestarts_andDeduplicatesPushRevisions() {
+    fun customerSessionPrefs_deduplicatesNoticeRevisionsWithoutPersistingNoticeContent() {
         val context = ApplicationProvider.getApplicationContext<Context>()
-        val notices = listOf(
-            IspNotice(
-                id = "notice_alpha",
-                title = "Core Fiber Maintenance",
-                description = "Downtime from 2:00 AM to 2:30 AM.",
-                publishedDateLabel = "06 Dec 2026",
-                publishedAtMs = 1_700_000_000_000L,
-                updatedAtMs = 1_700_000_000_500L,
-                active = true,
-                pushSequence = 2L
-            )
-        )
-
-        CustomerSessionPrefs.saveCachedNotices(context, notices)
-        val restored = CustomerSessionPrefs.loadCachedNotices(context)
-        assertEquals(1, restored.size)
-        assertEquals("notice_alpha", restored.first().id)
-        assertEquals("Core Fiber Maintenance", restored.first().title)
-        assertTrue(restored.first().active)
+        val prefs = context.getSharedPreferences("rocket_care_session", Context.MODE_PRIVATE)
+        prefs.edit().remove("cached_isp_notices_v1").apply()
 
         assertFalse(CustomerSessionPrefs.hasNotifiedNotice(context, "notice_alpha", 2L, 1_700_000_000_500L))
         CustomerSessionPrefs.markNoticeNotified(context, "notice_alpha", 2L, 1_700_000_000_500L)
         assertTrue(CustomerSessionPrefs.hasNotifiedNotice(context, "notice_alpha", 2L, 1_700_000_000_500L))
-
-        // Re-pushing with bumped pushSequence must be treated as a fresh alert
         assertFalse(CustomerSessionPrefs.hasNotifiedNotice(context, "notice_alpha", 3L, 1_700_000_000_900L))
+        assertFalse(prefs.contains("cached_isp_notices_v1"))
     }
 
     @Test
