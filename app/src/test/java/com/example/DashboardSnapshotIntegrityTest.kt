@@ -288,4 +288,28 @@ class DashboardSnapshotIntegrityTest {
         assertTrue(uiState.diagnosticsSummary.contains("Pages 2/3"))
         assertTrue(uiState.diagnosticsSummary.contains("Rejected 1"))
     }
+    @Test
+    fun failedSyncDoesNotRefreshSuccessfulSnapshotAge() {
+        val now = 1_700_000_000_000L
+        val previous = AdminSyncRepository.ActivePanelSnapshotState(
+            subscribers = listOf(sub("u1")),
+            activePanelId = "panel_a",
+            lastSyncAtMs = now - 60_000L,
+            lastSuccessfulSnapshotAtMs = now - 7_200_000L
+        )
+        val incoming = AdminSyncRepository.ActivePanelSnapshotState(
+            activePanelId = "panel_a",
+            lastSyncAtMs = now,
+            lastSyncStatus = "PARTIAL",
+            isStale = true
+        )
+        val preserved = PppoeDashboardViewModel.preserveLastValidSnapshot(previous, incoming)
+        assertEquals(now - 7_200_000L, preserved.lastSuccessfulSnapshotAtMs)
+        assertEquals("2h ago", PppoeDashboardViewModel.buildDashboardUiState(preserved, "", nowMillis = now).snapshotAgeLabel)
+        val unknown = PppoeDashboardViewModel.buildDashboardUiState(
+            incoming, "", nowMillis = now
+        )
+        assertEquals(0L, unknown.lastSuccessfulSnapshotAtMs)
+        assertEquals("", unknown.snapshotAgeLabel)
+    }
 }
