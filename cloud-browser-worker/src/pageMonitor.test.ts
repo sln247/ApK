@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { classifyRecords } from "./pageMonitor.js";
+import { classifyRecords, leaseBoundedRefreshDelay } from "./pageMonitor.js";
 import { assertAllowedNavigation, canonicalJson, hashRecords, normalizeOrigin } from "./browserEngine.js";
 
 test("canonical JSON sorts object keys and hash is stable", () => {
@@ -32,4 +32,11 @@ test("navigation is limited to the exact HTTPS panel origin", () => {
   assert.equal(assertAllowedNavigation("/Clients", origin).href, "https://panel.example.com/Clients");
   assert.throws(() => assertAllowedNavigation("https://evil.example/path", origin));
   assert.throws(() => normalizeOrigin("http://panel.example.com"));
+});
+
+test("page refresh is bounded by the short-lived task lease", () => {
+  assert.equal(leaseBoundedRefreshDelay(60_000, 1_030_000, 1_000_000), 30_000);
+  assert.equal(leaseBoundedRefreshDelay(15_000, 1_060_000, 1_000_000), 15_000);
+  assert.equal(leaseBoundedRefreshDelay(15_000, 999_000, 1_000_000), 0);
+  assert.throws(() => leaseBoundedRefreshDelay(Number.NaN, 1_030_000, 1_000_000));
 });
