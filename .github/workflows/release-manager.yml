@@ -163,34 +163,43 @@ jobs:
           skip_duplicate = False
 
           try:
-              releases = fetch_json(f"https://api.github.com/repos/{repo}/releases?per_page=30", gh_headers)
-              if isinstance(releases, list):
+              page = 1
+              while True:
+                  releases = fetch_json(f"https://api.github.com/repos/{repo}/releases?per_page=100&page={page}", gh_headers)
+                  if not isinstance(releases, list):
+                      raise RuntimeError("GitHub releases API returned a non-list payload")
                   for rel in releases:
-                      if rel.get("draft"):
-                          continue
-                      tag = str(rel.get("tag_name") or "").strip()
-                      if tag:
-                          existing_tags.add(tag.lower())
-                      if tag.lower().startswith("care-"):
-                          continue
-                      body = str(rel.get("body") or "")
-                      m = re.search(r"(?:rocket_isp_manager|manager)?[_\s-]*version\s*code\s*[:=]\s*(\d+)", body, re.I)
-                      if m:
-                          max_published_code = max(max_published_code, int(m.group(1)))
-                      assets = rel.get("assets") or []
-                      has_mgr_manifest = any(str(a.get("name") or "").lower() == "manager-release-manifest.json" for a in assets)
-                      has_mgr_apk = any(str(a.get("name") or "").lower() in ("rocketispmanager.apk", "rocket-isp-manager.apk") for a in assets)
-                      for a in assets:
-                          if str(a.get("name") or "").lower() in ("manager-release-manifest.json", "release-manifest.json"):
-                              try:
-                                  mdata = fetch_json(a["browser_download_url"], {"User-Agent": "RocketISP-CI"})
-                                  entry = (mdata.get("apps") or {}).get("rocket_isp_manager") or {}
-                                  vcode = int(entry.get("versionCode") or 0)
-                                  max_published_code = max(max_published_code, vcode)
-                              except Exception:
-                                  pass
-                      if ref_type == "tag" and tag == ref_name and has_mgr_manifest and has_mgr_apk:
-                          skip_duplicate = True
+                          if rel.get("draft"):
+                              continue
+                          tag = str(rel.get("tag_name") or "").strip()
+                          if tag:
+                              existing_tags.add(tag.lower())
+                          if tag.lower().startswith("care-"):
+                              continue
+                          body = str(rel.get("body") or "")
+                          m = re.search(r"(?:rocket_isp_manager|manager)?[_\s-]*version\s*code\s*[:=]\s*(\d+)", body, re.I)
+                          if m:
+                              max_published_code = max(max_published_code, int(m.group(1)))
+                          assets = rel.get("assets") or []
+                          has_mgr_manifest = any(str(a.get("name") or "").lower() == "manager-release-manifest.json" for a in assets)
+                          has_mgr_apk = any(str(a.get("name") or "").lower() in ("rocketispmanager.apk", "rocket-isp-manager.apk") for a in assets)
+                          for a in assets:
+                              if str(a.get("name") or "").lower() in ("manager-release-manifest.json", "release-manifest.json"):
+                                  try:
+                                      mdata = fetch_json(a["browser_download_url"], {"User-Agent": "RocketISP-CI"})
+                                      entry = (mdata.get("apps") or {}).get("rocket_isp_manager") or {}
+                                      vcode = int(entry.get("versionCode") or 0)
+                                      max_published_code = max(max_published_code, vcode)
+                                  except Exception:
+                                      pass
+                          if ref_type == "tag" and tag == ref_name and has_mgr_manifest and has_mgr_apk:
+                              skip_duplicate = True
+                  if len(releases) < 100:
+                      break
+                  page += 1
+          except Exception as exc:
+              print(f"::error::Could not query complete GitHub release history for monotonic guard: {exc}", file=sys.stderr)
+              sys.exit(1)
           except Exception as exc:
               print(f"::warning::Could not query GitHub releases for monotonic guard: {exc}")
 
