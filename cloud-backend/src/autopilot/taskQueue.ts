@@ -37,6 +37,11 @@ const LEASE_MS = 5 * 60 * 1000;
 const MAX_ATTEMPTS = 5;
 const TASK_COLLECTION = "autopilot_tasks";
 
+export function isValidAutopilotWorkerScope(accountId: string, panelId: string): boolean {
+  return /^[A-Za-z0-9_-]{1,128}$/.test(accountId) &&
+    /^[A-Za-z0-9_-]{1,128}$/.test(panelId);
+}
+
 function taskCollection(db: Firestore, accountId: string, panelId: string) {
   return db.collection("cloud_accounts").doc(accountId)
     .collection("panels").doc(panelId).collection(TASK_COLLECTION);
@@ -129,8 +134,7 @@ export class AutopilotTaskQueue {
   }
 
   async claimNext(accountId: string, panelId: string, nowMs = Date.now()): Promise<AutopilotTaskLease | null> {
-    if (!/^[A-Za-z0-9_-]{1,128}$/.test(accountId) ||
-        !/^[A-Za-z0-9_-]{1,128}$/.test(panelId)) {
+    if (!isValidAutopilotWorkerScope(accountId, panelId)) {
       throw new Error("A valid worker account and panel scope is required.");
     }
     // Never use a collection-group query here: a worker is pinned to one panel.
@@ -147,6 +151,10 @@ export class AutopilotTaskQueue {
         const fresh = await tx.get(candidate.ref);
         if (!fresh.exists) return null;
         const data = fresh.data()!;
+        // Fail closed if stored task metadata does not match its scoped document path.
+        if (data.accountId !== accountId || data.panelId !== panelId || data.taskId !== candidate.id) {
+          return null;
+        }
         const state = String(data.state || "");
         const isExpiredLease = state === "LEASED" &&
           Number(data.leaseExpiresAtMs || 0) <= nowMs;
