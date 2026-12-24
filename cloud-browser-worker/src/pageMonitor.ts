@@ -80,6 +80,96 @@ async function readRocketClientList(page: Page) {
   return dom ? parseRocketClientListPage(dom) : null;
 }
 
+async function readRocketClientListAcrossPages(
+  firstPage: Page,
+  authorizedOrigin: string,
+  leaseExpiresAtMs: number,
+  maxPages = 40
+) {
+  const first = await readRocketClientList(firstPage);
+  if (!first?.recognized) return first;
+  const records = new Map(first.records.map((record) => [record.recordKey, record]));
+  const visited = new Set<string>([firstPage.url()]);
+  const queue = [...(firstPage ? (await readRocketClientList(firstPage))?.records && firstPage.url() ? [] : [] : [])];
+  const firstDomLinks = await firstPage.evaluate(() =>
+    Array.from(document.querySelectorAll(".dataTables_paginate a,[aria-label*='page' i]"))
+      .map((node) => (node as HTMLAnchorElement).href).filter(Boolean)
+  );
+  queue.push(...firstDomLinks);
+  let expectedTotal = first.expectedTotal;
+  let pagesFetched = 1;
+  let hasPagination = first.hasPagination;
+  let totalMismatch = false;
+  let fetchFailed = false;
+  let truncated = false;
+  while (queue.length > 0) {
+    if (Date.now() >= leaseExpiresAtMs) break;
+    const rawUrl = queue.shift()!;
+    let target: string;
+    try {
+      target = assertAllowedNavigation(rawUrl, authorizedOrigin).toString();
+    } catch {
+      fetchFailed = true;
+      continue;
+    }
+    if (visited.has(target)) continue;
+    visited.add(target);
+    if (pagesFetched >= Math.min(40, maxPages)) {
+      truncated = true;
+      break;
+    }
+    const child = await firstPage.context().newPage();
+    try {
+      await child.goto(target, { waitUntil: "domcontentloaded", timeout: 20_000 });
+      await waitUntilUseful(child);
+      if (Date.now() >= leaseExpiresAtMs) break;
+      const parsed = await readRocketClientList(child);
+      if (!parsed?.recognized) {
+        fetchFailed = true;
+        continue;
+      }
+      pagesFetched += 1;
+      hasPagination = hasPagination || parsed.hasPagination;
+      if (expectedTotal === null) expectedTotal = parsed.expectedTotal;
+      else if (parsed.expectedTotal !== null && parsed.expectedTotal !== expectedTotal) totalMismatch = true;
+      for (const record of parsed.records) {
+        const previous = records.get(record.recordKey);
+        if (!previous) records.set(record.recordKey, record);
+        else if (JSON.stringify(previous.fields) !== JSON.stringify(record.fields)) totalMismatch = true;
+      }
+      const links = await child.evaluate(() =>
+        Array.from(document.querySelectorAll(".dataTables_paginate a,[aria-label*='page' i]"))
+          .map((node) => (node as HTMLAnchorElement).href).filter(Boolean)
+      );
+      queue.push(...links);
+    } catch {
+      fetchFailed = true;
+    } finally {
+      await child.close().catch(() => undefined);
+    }
+  }
+  if (Date.now() >= leaseExpiresAtMs && queue.length > 0) truncated = true;
+  const uniqueRecords = [...records.values()];
+  const reason = [
+    `Collected ${uniqueRecords.length} unique rows across ${pagesFetched} rendered page(s)`,
+    expectedTotal === null ? "panel expected total unavailable" : `panel expected total ${expectedTotal}`,
+    truncated ? "pagination stopped at the page/lease bound" : "",
+    fetchFailed ? "one or more pagination pages could not be verified" : "",
+    totalMismatch ? "page totals or duplicate-row contents conflicted" : "",
+    "DataTables AJAX-only pagination is not traversed by this browser adapter",
+    "authoritative completeness remains unproven"
+  ].filter(Boolean).join("; ") + ".";
+  return {
+    ...first,
+    records: uniqueRecords,
+    expectedTotal,
+    observedPageCount: pagesFetched,
+    hasPagination,
+    complete: false as const,
+    reason
+  };
+}
+
 export function classifyRecords(previous: StructuredRecord[], next: StructuredRecord[]) {
   const before = new Map(previous.map((record) => [record.recordKey, record]));
   const after = new Map(next.map((record) => [record.recordKey, record]));
@@ -171,7 +261,7 @@ export class PageMonitor {
     const url = assertAllowedNavigation(page.url(), this.options.authorizedOrigin).toString();
     const title = await page.title();
     const authRequired = await page.locator('input[type="password"]').count() > 0;
-    const clientList = authRequired ? null : await readRocketClientList(page);
+    const clientList = authRequired ? null : await readRocketClientListAcrossPages(\n      page, this.options.authorizedOrigin, this.options.leaseExpiresAtMs, this.options.maxPages ?? 40\n    );
     const records = authRequired ? [] : clientList?.recognized ? clientList.records : await readTableRecords(page);
     const unique = new Set(records.map((record) => record.recordKey));
     const structurallyValid = records.length > 0 && unique.size === records.length;
