@@ -124,12 +124,20 @@ export class PageMonitor {
     const structurallyValid = records.length > 0 && unique.size === records.length;
     const complete = false; // A page-specific adapter must prove pagination/completeness.
     const collectedAtMs = Date.now();
+    const previousRecords = this.previous.get(item.pageId) || [];
+    const changes = classifyRecords(previousRecords, records);
     const result: PageExtraction = {
       pageId: item.pageId, canonicalUrl: url, pageTitle: title, collectedAtMs,
       schemaVersion: 1, canonicalHash: hashRecords(records), records,
+      changes: {
+        addedKeys: changes.added.map((record) => record.recordKey),
+        modifiedKeys: changes.modified.map((record) => record.recordKey),
+        unchangedKeys: changes.unchanged.map((record) => record.recordKey),
+        missingKeys: changes.missing
+      },
       diagnostics: {
         pageId: item.pageId,
-        state: authRequired ? "AUTH_REQUIRED" : structurallyValid ? "INCOMPLETE" : "INCOMPLETE",
+        state: authRequired ? "AUTH_REQUIRED" : "INCOMPLETE",
         url, title, collectedAtMs, complete,
         expectedCount: records.length, extractedCount: records.length,
         reason: authRequired ? "Session expired; authentication required." :
