@@ -49,3 +49,6 @@ The package must be built and tested independently. Do not add it to the Render 
 - Runtime does not start on module import and has no default browser executor. Session acquisition and browser execution must be explicitly supplied by a future, reviewed integration.
 - Added synthetic tests for successful claim/execute/submit, execution failure acknowledgement, rejected result acknowledgement, loop cancellation and poll interval bounds.
 - This closes the orchestration code gap only. It does not provide browser authentication/session bootstrap, a production identity provider, page-specific completeness or an authoritative CloudSyncEngine handoff.
+- Added `runCloudWorker()` to connect the explicit polling loop to the HTTPS `CloudBackendClient`.
+- The runtime remains opt-in: it is not started by package import, CI, or the production Cloud Backend. The caller must provide the worker signing secret, cancellation signal and an explicitly reviewed browser executor.
+- No built-in executor currently performs ISP login. An executor that cannot establish an authorized authenticated session must fail closed rather than attempt credential guessing or submit empty data as complete.
