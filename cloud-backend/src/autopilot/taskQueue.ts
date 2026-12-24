@@ -96,9 +96,10 @@ export class AutopilotTaskQueue {
     const queued = await this.db.collectionGroup(TASK_COLLECTION)
       .where("state", "==", "QUEUED").limit(20).get();
     const expired = await this.db.collectionGroup(TASK_COLLECTION)
-      .where("state", "==", "LEASED").where("leaseExpiresAtMs", "<=", nowMs)
-      .limit(20).get();
+      .where("state", "==", "LEASED").limit(20).get();
     const candidates = [...queued.docs, ...expired.docs]
+      .filter((doc) => doc.get("state") === "QUEUED" ||
+        Number(doc.get("leaseExpiresAtMs") || 0) <= nowMs)
       .sort((a, b) => Number(a.get("createdAtMs") || 0) - Number(b.get("createdAtMs") || 0));
 
     for (const candidate of candidates) {
@@ -110,6 +111,17 @@ export class AutopilotTaskQueue {
         const isExpiredLease = state === "LEASED" &&
           Number(data.leaseExpiresAtMs || 0) <= nowMs;
         if (state !== "QUEUED" && !isExpiredLease) return null;
+
+        const panelRef = this.db.collection("cloud_accounts").doc(String(data.accountId))
+          .collection("panels").doc(String(data.panelId));
+        const panelSnap = await tx.get(panelRef);
+        if (!panelSnap.exists || String(panelSnap.get("status") || "") !== "ACTIVE") {
+          tx.update(candidate.ref, {
+            state: "FAILED", errorCode: "PANEL_NOT_ACTIVE",
+            updatedAt: FieldValue.serverTimestamp()
+          });
+          return null;
+        }
 
         const attempts = Number(data.attempts || 0);
         if (attempts >= MAX_ATTEMPTS) {
@@ -159,7 +171,7 @@ export class AutopilotTaskQueue {
       const snap = await tx.get(ref);
       if (!snap.exists || snap.get("state") !== "LEASED" ||
           snap.get("leaseNonce") !== params.nonce ||
-          Number(snap.get("leaseExpiresAtMs") || 0) < Date.now()) return false;
+          Number(snap.get("leaseExpiresAtMs") || 0) <= Date.now()) return false;
       const claims = {
         protocolVersion: 1 as const,
         taskId: params.taskId,
