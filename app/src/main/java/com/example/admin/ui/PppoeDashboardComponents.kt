@@ -141,14 +141,13 @@ internal fun PppoeUserAccountCard(
 ) {
     val status = ConnectionStatus.fromRaw(subscriber.connectionStatus)
     val isSuspended = status == ConnectionStatus.SUSPENDED
-    val isExpired = remember(subscriber.connectionStatus, subscriber.billingCycle) {
+    val isExpired = remember(subscriber.connectionStatus, subscriber.billingCycle, subscriber.rawPanelStatus) {
         PppoeDashboardViewModel.isSubscriberExpired(subscriber)
     }
     val monitoringState = remember(
         subscriber.hasMonitoringSnapshot,
         subscriber.monitoringStatus,
-        subscriber.monitoringUpdatedAtMs,
-        subscriber.activeOnline
+        subscriber.monitoringUpdatedAtMs
     ) { PppoeDashboardViewModel.resolveCardMonitoringState(subscriber) }
     val statusColor = when (monitoringState) {
         PppoeDashboardViewModel.CardMonitoringState.ONLINE -> StatusSuccess
@@ -961,7 +960,9 @@ internal fun EditDashboardSubscriberDialog(
 @Composable
 internal fun DashboardEmptyState(
     onOpenCloudPanel: () -> Unit,
-    onOpenAdminSync: () -> Unit
+    onOpenAdminSync: () -> Unit,
+    titleOverride: String? = null,
+    subtitleOverride: String? = null
 ) {
     Surface(
         color = MaterialTheme.colorScheme.surface,
@@ -991,14 +992,14 @@ internal fun DashboardEmptyState(
                 }
             }
             Text(
-                text = stringResource(R.string.dashboard_empty_title),
+                text = titleOverride ?: stringResource(R.string.dashboard_empty_title),
                 style = MaterialTheme.typography.titleMedium,
                 color = MaterialTheme.colorScheme.onSurface,
                 fontWeight = FontWeight.Bold,
                 textAlign = TextAlign.Center
             )
             Text(
-                text = stringResource(R.string.dashboard_empty_subtitle),
+                text = subtitleOverride ?: stringResource(R.string.dashboard_empty_subtitle),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center

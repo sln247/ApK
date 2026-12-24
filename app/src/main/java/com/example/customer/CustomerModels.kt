@@ -239,6 +239,10 @@ data class SyncedSubscriber(
     val peakTxRate: String = "",
     val monitoringUpdatedAtMs: Long = 0L,
     val trafficSamplesCsv: String = "",
+    val panelId: String = "",
+    val syncBatchId: String = "",
+    val previousSyncBatchId: String = "",
+    val isMonitoringOnly: Boolean = false,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 )

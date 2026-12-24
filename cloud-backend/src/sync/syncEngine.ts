@@ -427,14 +427,23 @@ export class CloudSyncEngine {
     let unknownCount = 0;
     let unmonitoredCount = 0;
     const monitoringComplete = snapshot.monitoringComplete !== false;
+    // Deduplicate incoming subscribers by non-blank subscriberKey before counting or writing.
+    const seenSubscriberKeys = new Set<string>();
+    const dedupedSubscribers: PanelSubscriberRow[] = [];
+    for (const sub of snapshot.subscribers) {
+      const key = String(sub.subscriberKey || "").trim();
+      if (!key || seenSubscriberKeys.has(key)) continue;
+      seenSubscriberKeys.add(key);
+      dedupedSubscribers.push(sub);
+    }
+    const isSubscriberListEmpty = dedupedSubscribers.length === 0;
     const isTransientEmpty =
-      snapshot.subscribers.length === 0 && Object.keys(snapshot.monitoringByKey).length === 0;
-    const effectiveMonitoringComplete = monitoringComplete && !isTransientEmpty;
-    // Only a complete, non-empty panel snapshot becomes the dashboard's authoritative row set.
+      isSubscriberListEmpty && Object.keys(snapshot.monitoringByKey).length === 0;
+    const effectiveMonitoringComplete =
+      monitoringComplete && !isTransientEmpty && !isSubscriberListEmpty;
+    // Only a complete, non-empty client-list snapshot becomes the dashboard's authoritative row set.
     const syncBatchId =
-      effectiveMonitoringComplete && snapshot.subscribers.length > 0
-        ? `sync_${snapshot.fetchedAtMs}`
-        : "";
+      effectiveMonitoringComplete ? `sync_${snapshot.fetchedAtMs}` : "";
 
     const flushBatch = async () => {
       if (ops > 0) {
@@ -444,8 +453,8 @@ export class CloudSyncEngine {
       }
     };
 
-    // Also account for any monitoring records that might be present in monitoringByKey but absent from snapshot.subscribers
-    const subscriberKeysSet = new Set(snapshot.subscribers.map((s) => s.subscriberKey));
+    // Also account for any monitoring records that might be present in monitoringByKey but absent from client list
+    const subscriberKeysSet = new Set(dedupedSubscribers.map((s) => s.subscriberKey));
     const allMonitoringKeys = new Set(Object.keys(snapshot.monitoringByKey));
     const additionalMonitoringRows = Array.from(allMonitoringKeys)
       .filter((k) => !subscriberKeysSet.has(k))
@@ -458,7 +467,7 @@ export class CloudSyncEngine {
       mon?: PanelMonitoringRow;
       isMonitoringOnly: boolean;
     }> = [
-      ...snapshot.subscribers.map((row) => ({
+      ...dedupedSubscribers.map((row) => ({
         row,
         mon: snapshot.monitoringByKey[row.subscriberKey],
         isMonitoringOnly: false,
@@ -507,6 +516,12 @@ export class CloudSyncEngine {
       const existingSubSnap = await panelSubsCol.doc(row.subscriberKey).get();
       const globalSubRef = this.db.collection("subscribers").doc(row.subscriberKey);
       const globalSubSnap = await globalSubRef.get();
+
+      // A monitoring-only key must never create a synthetic customer profile.
+      if (isMonitoringOnly && !existingSubSnap.exists && !globalSubSnap.exists) {
+        continue;
+      }
+
       const existingMonTs = Math.max(
         Number(existingSubSnap.get("monitoringUpdatedAtMs") || 0),
         Number(globalSubSnap.get("monitoringUpdatedAtMs") || 0)
@@ -523,20 +538,19 @@ export class CloudSyncEngine {
         globalSubSnap.get("linkedUserId") || existingSubSnap.get("linkedUserId") || ""
       );
 
-      // A monitoring-only key must never create a synthetic customer profile.
-      if (isMonitoringOnly && !existingSubSnap.exists && !globalSubSnap.exists) {
-        continue;
-      }
       const payload: Record<string, unknown> =
         isMonitoringOnly
           ? {
               subscriberKey: row.subscriberKey,
               syncedByAdminUid: userId,
-              ...(syncBatchId ? { syncBatchId: "", previousSyncBatchId: previousActiveBatchId } : {}),
+              isMonitoringOnly: true,
+              // Never attach previousSyncBatchId to monitoring-only updates so they cannot leak into batch queries.
+              ...(syncBatchId ? { syncBatchId: "" } : {}),
               updatedAt: FieldValue.serverTimestamp(),
             }
           : {
               subscriberKey: row.subscriberKey,
+              panelId,
               ...(syncBatchId ? { syncBatchId, previousSyncBatchId: previousActiveBatchId } : {}),
               subscriberId: row.subscriberId,
               clientCode: row.clientCode || "",
@@ -559,7 +573,7 @@ export class CloudSyncEngine {
               macAddress: row.macAddress,
               ...(row.connectionDate ? { connectionDate: row.connectionDate } : {}),
               ...(row.address ? { address: row.address } : {}),
-              isMonitoringOnly,
+              isMonitoringOnly: false,
               updatedAt: FieldValue.serverTimestamp(),
             };
 
@@ -640,6 +654,8 @@ export class CloudSyncEngine {
     const freshness = effectiveMonitoringComplete ? "FRESH" : "STALE";
     const statusNote = isTransientEmpty
       ? snapshot.monitoringError || "ISP Panel returned an empty snapshot; previous valid counts preserved."
+      : isSubscriberListEmpty
+      ? snapshot.monitoringError || "ISP Panel returned an empty client list snapshot; previous valid counts preserved."
       : snapshot.monitoringError || "";
 
     if (effectiveMonitoringComplete) {
@@ -649,10 +665,9 @@ export class CloudSyncEngine {
         lastSuccessfulConnectionMs: snapshot.fetchedAtMs,
         lastSyncAtMs: snapshot.fetchedAtMs,
         ...(syncBatchId ? { lastSyncBatchId: syncBatchId } : {}),
+        lastSyncStatus: "SYNCED",
         lastSyncError: "",
-        subscriberCount: syncBatchId
-          ? snapshot.subscribers.length
-          : Number(activePanelSnapshot.get("subscriberCount") || 0),
+        subscriberCount: dedupedSubscribers.length,
         onlineCount,
         offlineCount,
         unknownCount,
@@ -674,11 +689,18 @@ export class CloudSyncEngine {
         updatedAt: FieldValue.serverTimestamp(),
       });
     } else {
-      // Preserve last valid counts & lastSyncAtMs when monitoring fetch is incomplete or transiently empty.
+      // Preserve last valid subscriberCount, lastSyncBatchId, & lastSyncAtMs when client list is empty or monitoring is incomplete.
+      // When monitoring itself completed cleanly with non-empty rows (even though the client list was empty),
+      // keep the refreshed monitoring counts while still reporting PARTIAL/STALE.
+      const shouldUpdateMonitoringCounts = monitoringComplete && isSubscriberListEmpty && !isTransientEmpty;
       await panelRef.update({
         status: "ACTIVE",
         credentialStatus: "VAULT_ENCRYPTED",
+        lastSyncStatus: "PARTIAL",
         lastSyncError: statusNote.slice(0, 300),
+        ...(shouldUpdateMonitoringCounts
+          ? { onlineCount, offlineCount, unknownCount, totalMonitored }
+          : {}),
         monitoringComplete: false,
         isStale: true,
         monitoringFreshness: "STALE",
@@ -702,7 +724,7 @@ export class CloudSyncEngine {
       panelId,
       eventType: "PANEL_SYNC",
       status: effectiveMonitoringComplete ? "SUCCESS" : "PARTIAL",
-      syncedCount: snapshot.subscribers.length,
+      syncedCount: dedupedSubscribers.length,
       onlineCount,
       offlineCount,
       unknownCount,
@@ -711,14 +733,14 @@ export class CloudSyncEngine {
       monitoringComplete: effectiveMonitoringComplete,
       message: statusNote
         ? `Partial sync (${statusNote.slice(0, 180)}).`
-        : `Server worker synced ${snapshot.subscribers.length} subscribers (${onlineCount} online, ${offlineCount} offline, ${unknownCount} unknown, ${unmonitoredCount} unmonitored).`,
+        : `Server worker synced ${dedupedSubscribers.length} subscribers (${onlineCount} online, ${offlineCount} offline, ${unknownCount} unknown, ${unmonitoredCount} unmonitored).`,
       source,
       timestampMs: snapshot.fetchedAtMs,
       createdAt: FieldValue.serverTimestamp(),
     });
 
     return {
-      syncedCount: snapshot.subscribers.length,
+      syncedCount: dedupedSubscribers.length,
       onlineCount,
       offlineCount,
       unknownCount,

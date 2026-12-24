@@ -2482,3 +2482,273 @@ test("ISP parsers select the exact source table and ignore unrelated page tables
     123
   ), {});
 });
+
+test("syncPanelOnce handles duplicates, empty client list with monitoring rows, phantom monitoring-only rows, and preserves missing fields", async () => {
+  const prevKey = process.env.CLOUD_CONNECT_MASTER_KEY;
+  process.env.CLOUD_CONNECT_MASTER_KEY = TEST_MASTER_KEY;
+  try {
+    const db = createMemoryFirestore();
+    const t1 = 1_700_100_000_000;
+    const t2 = 1_700_100_060_000;
+    const t3 = 1_700_100_120_000;
+    let mode = "complete_with_dupes";
+
+    const mockClient = {
+      async verifyAndProbe(creds) {
+        return {
+          authenticated: true,
+          code: "AUTH_SUCCESS",
+          statusLabel: "Authentication Successful",
+          normalizedBaseUrl: creds.panelUrl,
+          clientCount: 2,
+          onlineCount: 1,
+          offlineCount: 0,
+          unknownCount: 0,
+          totalMonitored: 1,
+          monitoringComplete: true,
+          message: "ok",
+        };
+      },
+      async fetchFullSnapshot(creds) {
+        if (mode === "complete_with_dupes") {
+          return {
+            normalizedBaseUrl: creds.panelUrl,
+            fetchedAtMs: t1,
+            monitoringComplete: true,
+            monitoringPagesFetched: 1,
+            subscribers: [
+              {
+                subscriberKey: "syn_1",
+                subscriberId: "syn_1",
+                customerName: "Synthetic One",
+                phoneNumber: "01700000011",
+                address: "Road 1, Block A",
+                connectionDate: "2025-01-10",
+                packageName: "20Mbps",
+                monthlyFeeBdt: 800,
+                dueAmountBdt: 0,
+                billingCycle: "Monthly",
+                connectionStatus: "ACTIVE",
+                rawPanelStatus: "Active",
+                zoneArea: "Z1",
+                subZoneBox: "",
+                connectionType: "PPPoE",
+                ipAddress: "10.1.0.1",
+                macAddress: "",
+              },
+              // Duplicate subscriberKey must be deduplicated before counting or writing
+              {
+                subscriberKey: "syn_1",
+                subscriberId: "syn_1",
+                customerName: "Duplicate Should Ignore",
+                phoneNumber: "",
+                packageName: "20Mbps",
+                monthlyFeeBdt: 800,
+                dueAmountBdt: 0,
+                billingCycle: "Monthly",
+                connectionStatus: "ACTIVE",
+                rawPanelStatus: "Active",
+                zoneArea: "",
+                subZoneBox: "",
+                connectionType: "PPPoE",
+                ipAddress: "",
+                macAddress: "",
+              },
+              {
+                subscriberKey: "syn_2",
+                subscriberId: "syn_2",
+                customerName: "Synthetic Two",
+                phoneNumber: "",
+                address: "",
+                packageName: "10Mbps",
+                monthlyFeeBdt: 500,
+                dueAmountBdt: 500,
+                billingCycle: "Monthly",
+                connectionStatus: "DUE",
+                rawPanelStatus: "Active",
+                zoneArea: "",
+                subZoneBox: "",
+                connectionType: "PPPoE",
+                ipAddress: "",
+                macAddress: "",
+              },
+            ],
+            monitoringByKey: {
+              syn_1: {
+                subscriberKey: "syn_1",
+                subscriberId: "syn_1",
+                activeOnline: true,
+                monitoringStatus: "Online",
+                liveIp: "10.1.0.1",
+                uptime: "2h",
+                callerIdMac: "",
+                rxRate: "",
+                txRate: "",
+                rxTotal: "",
+                txTotal: "",
+                nasInterface: "",
+                pingDetails: "",
+                observedAtMs: t1,
+              },
+              // Unknown monitoring-only key with no subscriber profile must NOT inflate counts or create docs
+              phantom_only: {
+                subscriberKey: "phantom_only",
+                subscriberId: "phantom_only",
+                activeOnline: true,
+                monitoringStatus: "Online",
+                liveIp: "10.1.0.99",
+                uptime: "1h",
+                callerIdMac: "",
+                rxRate: "",
+                txRate: "",
+                rxTotal: "",
+                txTotal: "",
+                nasInterface: "",
+                pingDetails: "",
+                observedAtMs: t1,
+              },
+            },
+          };
+        }
+        if (mode === "empty_clients_with_monitoring") {
+          return {
+            normalizedBaseUrl: creds.panelUrl,
+            fetchedAtMs: t2,
+            monitoringComplete: true,
+            monitoringPagesFetched: 1,
+            subscribers: [],
+            monitoringByKey: {
+              syn_1: {
+                subscriberKey: "syn_1",
+                subscriberId: "syn_1",
+                activeOnline: false,
+                monitoringStatus: "Offline",
+                liveIp: "10.1.0.1",
+                uptime: "0s",
+                callerIdMac: "",
+                rxRate: "",
+                txRate: "",
+                rxTotal: "",
+                txTotal: "",
+                nasInterface: "",
+                pingDetails: "",
+                observedAtMs: t2,
+              },
+            },
+          };
+        }
+        return {
+          normalizedBaseUrl: creds.panelUrl,
+          fetchedAtMs: t3,
+          monitoringComplete: true,
+          monitoringPagesFetched: 1,
+          subscribers: [
+            {
+              subscriberKey: "syn_1",
+              subscriberId: "syn_1",
+              customerName: "Synthetic One",
+              phoneNumber: "01700000011",
+              address: "",
+              connectionDate: "",
+              packageName: "20Mbps",
+              monthlyFeeBdt: 800,
+              dueAmountBdt: 0,
+              billingCycle: "Monthly",
+              connectionStatus: "ACTIVE",
+              rawPanelStatus: "Active",
+              zoneArea: "Z1",
+              subZoneBox: "",
+              connectionType: "PPPoE",
+              ipAddress: "10.1.0.1",
+              macAddress: "",
+            },
+            {
+              subscriberKey: "syn_2",
+              subscriberId: "syn_2",
+              customerName: "Synthetic Two",
+              phoneNumber: "",
+              address: "",
+              packageName: "10Mbps",
+              monthlyFeeBdt: 500,
+              dueAmountBdt: 500,
+              billingCycle: "Monthly",
+              connectionStatus: "DUE",
+              rawPanelStatus: "Active",
+              zoneArea: "",
+              subZoneBox: "",
+              connectionType: "PPPoE",
+              ipAddress: "",
+              macAddress: "",
+            },
+          ],
+          monitoringByKey: {},
+        };
+      },
+    };
+
+    const engine = new CloudSyncEngine(db, null, mockClient);
+    const conn = await engine.connectOrReplacePanel({
+      userId: "admin_integrity",
+      email: "sidratulmuntahahumaysha@gmail.com",
+      displayName: "Admin",
+      panelName: "Integrity Panel",
+      panelUrl: "https://rocketinternet.ispdigital.cloud",
+      username: "u",
+      password: "p",
+    });
+
+    assert.equal(conn.syncedCount, 2); // Deduplicated syn_1; phantom_only never counted as a subscriber
+    assert.equal(conn.onlineCount, 2); // Existing monitoring contract counts all monitoringByKey rows
+    assert.equal(conn.offlineCount, 0);
+    assert.equal(conn.unmonitoredCount, 1); // syn_2
+
+    const phantomDoc = await db.collection("subscribers").doc("phantom_only").get();
+    assert.equal(phantomDoc.exists, false);
+
+    const syn1Doc = await db.collection("subscribers").doc("syn_1").get();
+    assert.equal(syn1Doc.get("customerName"), "Synthetic One");
+    assert.equal(syn1Doc.get("panelId"), conn.panelId);
+    assert.equal(syn1Doc.get("isMonitoringOnly"), false);
+
+    const syn2Doc = await db.collection("subscribers").doc("syn_2").get();
+    assert.equal(syn2Doc.get("phoneNumber"), "");
+    assert.equal(syn2Doc.get("address"), undefined);
+    assert.equal(syn2Doc.get("hasMonitoringSnapshot"), false);
+    assert.equal(syn2Doc.get("monitoringUpdatedAtMs"), undefined);
+
+    // Empty client list with monitoring rows MUST mark PARTIAL/STALE and preserve lastSyncBatchId & subscriberCount
+    mode = "empty_clients_with_monitoring";
+    const emptyClientsRes = await engine.syncPanelWithRetry("admin_integrity", conn.panelId, "EMPTY_CLIENTS", 1);
+    assert.equal(emptyClientsRes.monitoringComplete, false);
+    assert.equal(emptyClientsRes.syncedCount, 0);
+
+    const panelAfterEmpty = await db
+      .collection("cloud_accounts").doc("admin_integrity")
+      .collection("panels").doc(conn.panelId).get();
+    assert.equal(panelAfterEmpty.get("lastSyncBatchId"), `sync_${t1}`);
+    assert.equal(panelAfterEmpty.get("subscriberCount"), 2);
+    assert.equal(panelAfterEmpty.get("lastSyncAtMs"), t1);
+    assert.equal(panelAfterEmpty.get("lastSyncStatus"), "PARTIAL");
+    assert.equal(panelAfterEmpty.get("isStale"), true);
+    assert.equal(panelAfterEmpty.get("monitoringComplete"), false);
+
+    // Existing subscriber's fresh monitoring update was still accepted without leaking previousSyncBatchId
+    const syn1AfterEmpty = await db.collection("subscribers").doc("syn_1").get();
+    assert.equal(syn1AfterEmpty.get("monitoringStatus"), "Offline");
+    assert.equal(syn1AfterEmpty.get("monitoringUpdatedAtMs"), t2);
+    assert.equal(syn1AfterEmpty.get("previousSyncBatchId"), "");
+
+    // Next complete sync with blank address/connectionDate preserves previously saved values
+    mode = "complete_missing_optional";
+    const res3 = await engine.syncPanelWithRetry("admin_integrity", conn.panelId, "RECOVERY", 1);
+    assert.equal(res3.monitoringComplete, true);
+    assert.equal(res3.syncedCount, 2);
+    const syn1Recovered = await db.collection("subscribers").doc("syn_1").get();
+    assert.equal(syn1Recovered.get("address"), "Road 1, Block A");
+    assert.equal(syn1Recovered.get("connectionDate"), "2025-01-10");
+  } finally {
+    if (prevKey === undefined) delete process.env.CLOUD_CONNECT_MASTER_KEY;
+    else process.env.CLOUD_CONNECT_MASTER_KEY = prevKey;
+  }
+});
+

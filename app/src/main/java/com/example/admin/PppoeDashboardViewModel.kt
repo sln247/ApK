@@ -27,6 +27,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.scan
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -64,6 +65,13 @@ data class PppoeDashboardUiState(
     val dueCount: Int = 0,
     val suspendedCount: Int = 0,
     val expiredCount: Int = 0,
+    val hasSubscriberSnapshot: Boolean = false,
+    val isSnapshotAwaitingData: Boolean = true,
+    val isSnapshotPartialOrStale: Boolean = false,
+    val snapshotStatusNote: String = "",
+    val panelLastSyncAtMs: Long = 0L,
+    val panelReportedSubscriberCount: Int = 0,
+    val subscriberDataSource: AdminSyncRepository.SubscriberDataSource = AdminSyncRepository.SubscriberDataSource.UNAVAILABLE,
     val hasMonitoringData: Boolean = false,
     val lastMonitoringSyncAtMs: Long = 0L,
     val isMonitoringStale: Boolean = false,
@@ -94,92 +102,36 @@ class PppoeDashboardViewModel(
 
     private val defaultPassword: String = MainPanelDomBridge.defaultPppoePortalPassword()
 
-    private val mergedSubscribersFlow: Flow<List<SyncedSubscriber>> =
-        adminSyncRepository?.observeSyncedSubscribers()
-            ?.map { subscribers ->
-                subscribers.sortedByDescending { it.updatedAt ?: Timestamp(0, 0) }
-            }
+    private val panelSnapshotFlow: Flow<AdminSyncRepository.ActivePanelSnapshotState> =
+        adminSyncRepository?.observeActivePanelSnapshotState()
             ?.catch { error ->
                 if (error is CancellationException) throw error
-                emit(emptyList())
+                emit(
+                    AdminSyncRepository.ActivePanelSnapshotState(
+                        isStale = true,
+                        lastSyncError = error.message.orEmpty(),
+                        dataSource = AdminSyncRepository.SubscriberDataSource.UNAVAILABLE
+                    )
+                )
             }
-            ?: flowOf(emptyList())
+            ?.let { rawFlow ->
+                rawFlow.scan(AdminSyncRepository.ActivePanelSnapshotState()) { previous, incoming ->
+                    preserveLastValidSnapshot(previous = previous, incoming = incoming)
+                }
+            }
+            ?: flowOf(AdminSyncRepository.ActivePanelSnapshotState())
 
     val uiState: StateFlow<PppoeDashboardUiState> = combine(
-        mergedSubscribersFlow,
+        panelSnapshotFlow,
         _searchQuery,
         _selectedFilter
-    ) { subscribers, query, accountFilter ->
-        val nowMillis = System.currentTimeMillis()
-        val hasMonitoringData = subscribers.any { it.hasMonitoringSnapshot }
-        val filtered = filterSubscribers(
-            subscribers = subscribers,
+    ) { snapshotState, query, accountFilter ->
+        buildDashboardUiState(
+            snapshotState = snapshotState,
             query = query,
-            filter = accountFilter,
-            nowMillis = nowMillis,
-            hasMonitoringData = hasMonitoringData
-        )
-        var active = 0
-        var offline = 0
-        var unknown = 0
-        var unmonitored = 0
-        var stale = 0
-        var due = 0
-        var suspended = 0
-        var expired = 0
-        var totalDue = 0L
-        var monthlyRecurring = 0L
-        var lastMonitoringSyncAtMs = 0L
-        subscribers.forEach { sub ->
-            if (sub.hasMonitoringSnapshot && sub.monitoringUpdatedAtMs > lastMonitoringSyncAtMs) {
-                lastMonitoringSyncAtMs = sub.monitoringUpdatedAtMs
-            }
-            val subExpired = isSubscriberExpired(sub, nowMillis)
-            if (subExpired) {
-                expired++
-            }
-            when (resolveCardMonitoringState(sub, nowMillis)) {
-                CardMonitoringState.ONLINE -> if (hasMonitoringData) active++
-                CardMonitoringState.OFFLINE -> if (hasMonitoringData) offline++
-                CardMonitoringState.UNKNOWN -> unknown++
-                CardMonitoringState.STALE -> stale++
-                CardMonitoringState.UNMONITORED -> unmonitored++
-            }
-            if (isSubscriberSuspended(sub)) {
-                suspended++
-            }
-            if (ConnectionStatus.fromRaw(sub.connectionStatus) == ConnectionStatus.DUE) {
-                due++
-            }
-            totalDue += sub.dueAmountBdt.coerceAtLeast(0L)
-            monthlyRecurring += sub.monthlyFeeBdt.coerceAtLeast(0L)
-        }
-        val totalMonitored = active + offline + unknown
-        val isMonitoringStale = hasMonitoringData && (
-            lastMonitoringSyncAtMs <= 0L ||
-                (nowMillis - lastMonitoringSyncAtMs) > MONITORING_STALE_THRESHOLD_MS
-            )
-        PppoeDashboardUiState(
-            searchQuery = query,
-            selectedFilter = accountFilter,
-            allSubscribers = subscribers,
-            filteredSubscribers = filtered,
-            totalCount = subscribers.size,
-            activeCount = active,
-            offlineCount = offline,
-            unknownCount = unknown,
-            totalMonitoredCount = totalMonitored,
-            unmonitoredCount = unmonitored,
-            staleCount = stale,
-            dueCount = due,
-            suspendedCount = suspended,
-            expiredCount = expired,
-            hasMonitoringData = hasMonitoringData,
-            lastMonitoringSyncAtMs = lastMonitoringSyncAtMs,
-            isMonitoringStale = isMonitoringStale,
-            totalDueBdt = totalDue,
-            monthlyRecurringTotalBdt = monthlyRecurring,
-            defaultPortalPassword = defaultPassword
+            accountFilter = accountFilter,
+            defaultPassword = defaultPassword,
+            nowMillis = System.currentTimeMillis()
         )
     }.stateIn(
         scope = viewModelScope,
@@ -706,6 +658,138 @@ class PppoeDashboardViewModel(
                 pppoePassword = defaultPassword
             )
             return subscriber.claimToken == defaultToken
+        }
+
+        internal fun preserveLastValidSnapshot(
+            previous: AdminSyncRepository.ActivePanelSnapshotState,
+            incoming: AdminSyncRepository.ActivePanelSnapshotState
+        ): AdminSyncRepository.ActivePanelSnapshotState {
+            // Reset cleanly when switching to a different panel.
+            if (previous.activePanelId.isNotBlank() &&
+                incoming.activePanelId.isNotBlank() &&
+                previous.activePanelId != incoming.activePanelId
+            ) {
+                return incoming
+            }
+            val incomingLooksIncompleteOrEmpty = incoming.subscribers.isEmpty() &&
+                (incoming.isStale ||
+                    !incoming.monitoringComplete ||
+                    incoming.dataSource == AdminSyncRepository.SubscriberDataSource.UNAVAILABLE ||
+                    incoming.lastSyncStatus.equals("PARTIAL", ignoreCase = true) ||
+                    incoming.reportedSubscriberCount > 0)
+            return if (previous.subscribers.isNotEmpty() && incomingLooksIncompleteOrEmpty) {
+                previous.copy(
+                    activePanelId = incoming.activePanelId.ifBlank { previous.activePanelId },
+                    lastSyncStatus = incoming.lastSyncStatus.ifBlank { previous.lastSyncStatus },
+                    lastSyncError = incoming.lastSyncError.ifBlank { previous.lastSyncError },
+                    lastSyncAtMs = maxOf(previous.lastSyncAtMs, incoming.lastSyncAtMs),
+                    reportedSubscriberCount = maxOf(previous.reportedSubscriberCount, incoming.reportedSubscriberCount),
+                    isStale = true,
+                    monitoringComplete = false,
+                    isUsingFallback = true
+                )
+            } else {
+                incoming
+            }
+        }
+
+        internal fun buildDashboardUiState(
+            snapshotState: AdminSyncRepository.ActivePanelSnapshotState,
+            query: String,
+            accountFilter: PppoeAccountFilter = PppoeAccountFilter.ALL,
+            defaultPassword: String = MainPanelDomBridge.defaultPppoePortalPassword(),
+            nowMillis: Long = System.currentTimeMillis()
+        ): PppoeDashboardUiState {
+            val subscribers = snapshotState.subscribers
+                .distinctBy { it.subscriberKey }
+                .sortedByDescending { it.updatedAt ?: Timestamp(0, 0) }
+            val hasSubscriberSnapshot = subscribers.isNotEmpty()
+            val isSnapshotPartialOrStale = snapshotState.isUsingFallback ||
+                snapshotState.isStale ||
+                snapshotState.lastSyncStatus.equals("PARTIAL", ignoreCase = true) ||
+                (snapshotState.activePanelId.isNotBlank() && !snapshotState.monitoringComplete)
+            val isSnapshotAwaitingData = !hasSubscriberSnapshot && (
+                snapshotState.dataSource == AdminSyncRepository.SubscriberDataSource.UNAVAILABLE ||
+                    snapshotState.lastSyncBatchId.isBlank() ||
+                    snapshotState.reportedSubscriberCount > 0 ||
+                    isSnapshotPartialOrStale
+                )
+            val hasMonitoringData = subscribers.any { it.hasMonitoringSnapshot }
+            val filtered = filterSubscribers(
+                subscribers = subscribers,
+                query = query,
+                filter = accountFilter,
+                nowMillis = nowMillis,
+                hasMonitoringData = hasMonitoringData
+            )
+            var active = 0
+            var offline = 0
+            var unknown = 0
+            var unmonitored = 0
+            var stale = 0
+            var due = 0
+            var suspended = 0
+            var expired = 0
+            var totalDue = 0L
+            var monthlyRecurring = 0L
+            var lastMonitoringSyncAtMs = 0L
+            subscribers.forEach { sub ->
+                if (sub.hasMonitoringSnapshot && sub.monitoringUpdatedAtMs > lastMonitoringSyncAtMs) {
+                    lastMonitoringSyncAtMs = sub.monitoringUpdatedAtMs
+                }
+                if (isSubscriberExpired(sub, nowMillis)) {
+                    expired++
+                }
+                when (resolveCardMonitoringState(sub, nowMillis)) {
+                    CardMonitoringState.ONLINE -> if (hasMonitoringData) active++
+                    CardMonitoringState.OFFLINE -> if (hasMonitoringData) offline++
+                    CardMonitoringState.UNKNOWN -> unknown++
+                    CardMonitoringState.STALE -> stale++
+                    CardMonitoringState.UNMONITORED -> unmonitored++
+                }
+                if (isSubscriberSuspended(sub)) {
+                    suspended++
+                }
+                if (ConnectionStatus.fromRaw(sub.connectionStatus) == ConnectionStatus.DUE) {
+                    due++
+                }
+                totalDue += sub.dueAmountBdt.coerceAtLeast(0L)
+                monthlyRecurring += sub.monthlyFeeBdt.coerceAtLeast(0L)
+            }
+            val totalMonitored = active + offline + unknown
+            val isMonitoringStale = hasMonitoringData && (
+                lastMonitoringSyncAtMs <= 0L ||
+                    (nowMillis - lastMonitoringSyncAtMs) > MONITORING_STALE_THRESHOLD_MS
+                )
+            return PppoeDashboardUiState(
+                searchQuery = query,
+                selectedFilter = accountFilter,
+                allSubscribers = subscribers,
+                filteredSubscribers = filtered,
+                totalCount = subscribers.size,
+                activeCount = active,
+                offlineCount = offline,
+                unknownCount = unknown,
+                totalMonitoredCount = totalMonitored,
+                unmonitoredCount = unmonitored,
+                staleCount = stale,
+                dueCount = due,
+                suspendedCount = suspended,
+                expiredCount = expired,
+                hasSubscriberSnapshot = hasSubscriberSnapshot,
+                isSnapshotAwaitingData = isSnapshotAwaitingData,
+                isSnapshotPartialOrStale = isSnapshotPartialOrStale,
+                snapshotStatusNote = snapshotState.lastSyncError,
+                panelLastSyncAtMs = snapshotState.lastSyncAtMs,
+                panelReportedSubscriberCount = snapshotState.reportedSubscriberCount,
+                subscriberDataSource = snapshotState.dataSource,
+                hasMonitoringData = hasMonitoringData,
+                lastMonitoringSyncAtMs = lastMonitoringSyncAtMs,
+                isMonitoringStale = isMonitoringStale,
+                totalDueBdt = totalDue,
+                monthlyRecurringTotalBdt = monthlyRecurring,
+                defaultPortalPassword = defaultPassword
+            )
         }
     }
 }

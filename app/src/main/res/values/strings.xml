@@ -117,6 +117,13 @@
     <string name="dashboard_monitoring_fresh_fmt">Last Monitoring Sync: %1$s (Fresh)</string>
     <string name="dashboard_monitoring_stale_fmt">Last Monitoring Sync: %1$s (Stale >12h • %2$d stale)</string>
     <string name="dashboard_monitoring_unavailable">Monitoring sync unavailable — awaiting snapshot</string>
+    <string name="dashboard_snapshot_awaiting_subtitle">Awaiting Cloud Connect snapshot</string>
+    <string name="dashboard_snapshot_stale_subtitle">%1$d saved account(s) • Partial/Stale</string>
+    <string name="dashboard_snapshot_partial_banner_fmt">Showing last saved snapshot (%1$d accounts) — latest sync is partial or stale%2$s</string>
+    <string name="dashboard_snapshot_awaiting_banner">Subscriber snapshot unavailable — awaiting a complete Cloud Connect sync. Missing data is not shown as zero.</string>
+    <string name="dashboard_snapshot_awaiting_reported_fmt">Awaiting subscriber snapshot (last panel report: %1$d). Missing data is not shown as zero.</string>
+    <string name="dashboard_snapshot_empty_title">Awaiting Cloud Connect Snapshot</string>
+    <string name="dashboard_snapshot_empty_subtitle">No complete subscriber snapshot is available yet. Open Admin Sync to check Cloud Connect status or wait for the next valid panel sync.</string>
     <string name="dashboard_all_accounts_count">Synced PPPoE Accounts (%1$d)</string>
     <string name="dashboard_filtered_accounts_count">Matching Accounts (%1$d of %2$d)</string>
     <string name="dashboard_clear_filters">Clear filters</string>

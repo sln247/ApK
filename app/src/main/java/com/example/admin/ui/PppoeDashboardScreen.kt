@@ -769,14 +769,17 @@ private fun DashboardUserListContent(
                     .padding(top = 4.dp)
             ) {
                 Text(
-                    text = if (uiState.searchQuery.isBlank() && uiState.selectedFilter == PppoeAccountFilter.ALL) {
-                        stringResource(R.string.dashboard_all_accounts_count, uiState.filteredSubscribers.size)
-                    } else {
-                        stringResource(
-                            R.string.dashboard_filtered_accounts_count,
-                            uiState.filteredSubscribers.size,
-                            uiState.totalCount
-                        )
+                    text = when {
+                        !uiState.hasSubscriberSnapshot ->
+                            stringResource(R.string.dashboard_snapshot_awaiting_subtitle)
+                        uiState.searchQuery.isBlank() && uiState.selectedFilter == PppoeAccountFilter.ALL ->
+                            stringResource(R.string.dashboard_all_accounts_count, uiState.filteredSubscribers.size)
+                        else ->
+                            stringResource(
+                                R.string.dashboard_filtered_accounts_count,
+                                uiState.filteredSubscribers.size,
+                                uiState.totalCount
+                            )
                     },
                     style = MaterialTheme.typography.titleMedium,
                     color = MaterialTheme.colorScheme.onSurface,
@@ -802,7 +805,24 @@ private fun DashboardUserListContent(
             item(key = "empty_state") {
                 DashboardEmptyState(
                     onOpenCloudPanel = onOpenCloudPanel,
-                    onOpenAdminSync = onOpenAdminSync
+                    onOpenAdminSync = onOpenAdminSync,
+                    titleOverride = if (uiState.isSnapshotAwaitingData || uiState.isSnapshotPartialOrStale) {
+                        stringResource(R.string.dashboard_snapshot_empty_title)
+                    } else {
+                        null
+                    },
+                    subtitleOverride = if (uiState.isSnapshotAwaitingData || uiState.isSnapshotPartialOrStale) {
+                        if (uiState.panelReportedSubscriberCount > 0) {
+                            stringResource(
+                                R.string.dashboard_snapshot_awaiting_reported_fmt,
+                                uiState.panelReportedSubscriberCount
+                            )
+                        } else {
+                            stringResource(R.string.dashboard_snapshot_empty_subtitle)
+                        }
+                    } else {
+                        null
+                    }
                 )
             }
         } else if (uiState.filteredSubscribers.isEmpty()) {
@@ -1010,9 +1030,16 @@ private fun DashboardHeaderWithSearch(
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        text = stringResource(R.string.dashboard_subtitle, uiState.totalCount),
+                        text = when {
+                            !uiState.hasSubscriberSnapshot ->
+                                stringResource(R.string.dashboard_snapshot_awaiting_subtitle)
+                            uiState.isSnapshotPartialOrStale ->
+                                stringResource(R.string.dashboard_snapshot_stale_subtitle, uiState.totalCount)
+                            else ->
+                                stringResource(R.string.dashboard_subtitle, uiState.totalCount)
+                        },
                         style = MaterialTheme.typography.labelSmall,
-                        color = CyanAccent,
+                        color = if (uiState.isSnapshotPartialOrStale) StatusWarning else CyanAccent,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -1403,13 +1430,14 @@ private fun DashboardMetricsStrip(
         verticalArrangement = Arrangement.spacedBy(10.dp),
         modifier = Modifier.fillMaxWidth()
     ) {
+        val showConfirmedTotals = uiState.hasSubscriberSnapshot
         Row(
             horizontalArrangement = Arrangement.spacedBy(10.dp),
             modifier = Modifier.fillMaxWidth()
         ) {
             DashboardKpiTile(
                 label = stringResource(R.string.dashboard_kpi_total),
-                value = uiState.totalCount.toString(),
+                value = if (showConfirmedTotals) uiState.totalCount.toString() else "—",
                 accentColor = RoyalBlue,
                 selected = uiState.selectedFilter == PppoeAccountFilter.ALL,
                 onClick = { onSelectFilter(PppoeAccountFilter.ALL) },
@@ -1441,7 +1469,7 @@ private fun DashboardMetricsStrip(
         ) {
             DashboardKpiTile(
                 label = stringResource(R.string.dashboard_kpi_suspended),
-                value = uiState.suspendedCount.toString(),
+                value = if (showConfirmedTotals) uiState.suspendedCount.toString() else "—",
                 accentColor = if (uiState.suspendedCount > 0) StatusError else StatusSuccess,
                 selected = uiState.selectedFilter == PppoeAccountFilter.SUSPENDED,
                 onClick = { onSelectFilter(PppoeAccountFilter.SUSPENDED) },
@@ -1450,7 +1478,7 @@ private fun DashboardMetricsStrip(
             )
             DashboardKpiTile(
                 label = stringResource(R.string.dashboard_kpi_expired),
-                value = uiState.expiredCount.toString(),
+                value = if (showConfirmedTotals) uiState.expiredCount.toString() else "—",
                 accentColor = if (uiState.expiredCount > 0) StatusWarning else StatusSuccess,
                 selected = uiState.selectedFilter == PppoeAccountFilter.EXPIRED,
                 onClick = { onSelectFilter(PppoeAccountFilter.EXPIRED) },
@@ -1459,7 +1487,7 @@ private fun DashboardMetricsStrip(
             )
             DashboardKpiTile(
                 label = stringResource(R.string.dashboard_kpi_total_due),
-                value = "৳${uiState.totalDueBdt}",
+                value = if (showConfirmedTotals) "৳${uiState.totalDueBdt}" else "—",
                 accentColor = if (uiState.totalDueBdt > 0L) StatusWarning else StatusSuccess,
                 selected = uiState.selectedFilter == PppoeAccountFilter.DUE,
                 onClick = { onSelectFilter(PppoeAccountFilter.DUE) },
@@ -1491,7 +1519,7 @@ private fun DashboardMetricsStrip(
             )
             DashboardKpiTile(
                 label = stringResource(R.string.dashboard_kpi_unmonitored),
-                value = (uiState.unmonitoredCount + uiState.staleCount).toString(),
+                value = if (showConfirmedTotals) (uiState.unmonitoredCount + uiState.staleCount).toString() else "—",
                 accentColor = if (uiState.staleCount > 0) StatusWarning else MaterialTheme.colorScheme.onSurfaceVariant,
                 selected = false,
                 onClick = null,
@@ -1505,13 +1533,62 @@ private fun DashboardMetricsStrip(
         ) {
             DashboardKpiTile(
                 label = stringResource(R.string.dashboard_kpi_monthly_billing),
-                value = "৳${uiState.monthlyRecurringTotalBdt}",
+                value = if (showConfirmedTotals) "৳${uiState.monthlyRecurringTotalBdt}" else "—",
                 accentColor = RoyalBlue,
                 selected = false,
                 onClick = null,
                 testTag = "dashboard_kpi_monthly_tile",
                 modifier = Modifier.weight(1f)
             )
+        }
+        if (!showConfirmedTotals || uiState.isSnapshotPartialOrStale) {
+            val bannerText = when {
+                !showConfirmedTotals && uiState.panelReportedSubscriberCount > 0 ->
+                    stringResource(
+                        R.string.dashboard_snapshot_awaiting_reported_fmt,
+                        uiState.panelReportedSubscriberCount
+                    )
+                !showConfirmedTotals ->
+                    stringResource(R.string.dashboard_snapshot_awaiting_banner)
+                else -> {
+                    val lastSyncSuffix = if (uiState.panelLastSyncAtMs > 0L) {
+                        " (${formatMonitoringTimestamp(uiState.panelLastSyncAtMs)})"
+                    } else {
+                        ""
+                    }
+                    stringResource(
+                        R.string.dashboard_snapshot_partial_banner_fmt,
+                        uiState.totalCount,
+                        lastSyncSuffix
+                    )
+                }
+            }
+            val bannerColor = if (uiState.isSnapshotPartialOrStale) StatusWarning else MaterialTheme.colorScheme.onSurfaceVariant
+            Column(
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(bannerColor.copy(alpha = 0.08f), RoundedCornerShape(10.dp))
+                    .border(1.dp, bannerColor.copy(alpha = 0.30f), RoundedCornerShape(10.dp))
+                    .padding(horizontal = 10.dp, vertical = 7.dp)
+                    .testTag("dashboard_snapshot_status_banner")
+            ) {
+                Text(
+                    text = bannerText,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = bannerColor,
+                    fontWeight = FontWeight.Medium
+                )
+                if (uiState.snapshotStatusNote.isNotBlank()) {
+                    Text(
+                        text = uiState.snapshotStatusNote,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
         }
         val freshnessLabel = when {
             !uiState.hasMonitoringData || uiState.lastMonitoringSyncAtMs <= 0L ->
@@ -1672,8 +1749,9 @@ private fun CustomerDetailsDialog(
                 }
 
                 Text("Customer Information", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                CustomerDetailRow("Mobile", subscriber.phoneNumber)
-                CustomerDetailRow("Address", subscriber.address)
+                CustomerDetailRow("Full Name", subscriber.customerName, showWhenBlank = true)
+                CustomerDetailRow("Mobile", subscriber.phoneNumber, showWhenBlank = true)
+                CustomerDetailRow("Address", subscriber.address, showWhenBlank = true)
                 CustomerDetailRow("Zone", subscriber.zoneArea)
                 CustomerDetailRow("Sub Zone / Box", subscriber.subZoneBox)
 
@@ -1706,7 +1784,7 @@ private fun CustomerDetailsDialog(
                 CustomerDetailRow("Peak Upload", subscriber.peakTxRate)
 
                 Text(
-                    text = "যে তথ্য ISP Panel থেকে পাওয়া যায়নি, তা এখানে ফাঁকা রাখা হয়েছে।",
+                    text = "Fields not provided by the ISP Panel are marked \"Not available in panel\" and are never invented.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -1716,8 +1794,13 @@ private fun CustomerDetailsDialog(
 }
 
 @Composable
-private fun CustomerDetailRow(label: String, value: String) {
-    if (value.isNotBlank()) {
+private fun CustomerDetailRow(
+    label: String,
+    value: String,
+    showWhenBlank: Boolean = false
+) {
+    val isMissing = value.isBlank()
+    if (!isMissing || showWhenBlank) {
         Row(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.Top,
@@ -1730,10 +1813,14 @@ private fun CustomerDetailRow(label: String, value: String) {
                 modifier = Modifier.widthIn(min = 112.dp)
             )
             Text(
-                text = value,
+                text = if (isMissing) "Not available in panel" else value,
                 style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurface,
-                fontWeight = FontWeight.Medium,
+                color = if (isMissing) {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                } else {
+                    MaterialTheme.colorScheme.onSurface
+                },
+                fontWeight = if (isMissing) FontWeight.Normal else FontWeight.Medium,
                 modifier = Modifier.weight(1f)
             )
         }

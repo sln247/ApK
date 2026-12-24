@@ -1,0 +1,209 @@
+package com.example
+
+import com.example.admin.PppoeAccountFilter
+import com.example.admin.PppoeDashboardViewModel
+import com.example.customer.AdminSyncRepository
+import com.example.customer.ConnectionStatus
+import com.example.customer.SyncedSubscriber
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class DashboardSnapshotIntegrityTest {
+
+    private fun sub(
+        key: String,
+        name: String = "Customer $key",
+        adminUid: String = "admin_1",
+        panelId: String = "panel_a",
+        syncBatchId: String = "sync_100",
+        previousSyncBatchId: String = "",
+        isMonitoringOnly: Boolean = false,
+        hasMonitoringSnapshot: Boolean = false,
+        monitoringStatus: String = "",
+        activeOnline: Boolean = false,
+        monitoringUpdatedAtMs: Long = 0L,
+        phone: String = "",
+        address: String = ""
+    ) = SyncedSubscriber(
+        subscriberKey = key,
+        subscriberId = key,
+        customerName = name,
+        phoneNumber = phone,
+        address = address,
+        packageName = "20Mbps",
+        monthlyFeeBdt = 500L,
+        dueAmountBdt = 0L,
+        connectionStatus = ConnectionStatus.ACTIVE.name,
+        syncedByAdminUid = adminUid,
+        panelId = panelId,
+        syncBatchId = syncBatchId,
+        previousSyncBatchId = previousSyncBatchId,
+        isMonitoringOnly = isMonitoringOnly,
+        hasMonitoringSnapshot = hasMonitoringSnapshot,
+        monitoringStatus = monitoringStatus,
+        activeOnline = activeOnline,
+        monitoringUpdatedAtMs = monitoringUpdatedAtMs
+    )
+
+    @Test
+    fun filterAndDeduplicateSubscribers_excludesMonitoringOnlyCrossPanelWrongAdminAndStaleRows() {
+        val candidates = listOf(
+            sub(key = "u_valid_1", syncBatchId = "sync_200", previousSyncBatchId = "sync_100"),
+            // Duplicate preferring current batch over older batch
+            sub(key = "u_valid_1", name = "Older Copy", syncBatchId = "sync_100", monitoringUpdatedAtMs = 10L),
+            // Legacy doc with blank panelId stays visible for same admin & batch
+            sub(key = "u_legacy", panelId = "", syncBatchId = "sync_200"),
+            // Monitoring-only row must never inflate subscriber count
+            sub(key = "u_mon_only", syncBatchId = "", previousSyncBatchId = "sync_200", isMonitoringOnly = true),
+            // Wrong admin UID excluded
+            sub(key = "u_other_admin", adminUid = "admin_2", syncBatchId = "sync_200"),
+            // Different panelId excluded
+            sub(key = "u_other_panel", panelId = "panel_b", syncBatchId = "sync_200"),
+            // Stale unrelated batch excluded
+            sub(key = "u_stale_old", syncBatchId = "sync_050", previousSyncBatchId = "sync_040"),
+            // Transitioning row from next batch linked to sync_200 stays visible once
+            sub(key = "u_transition", syncBatchId = "sync_210", previousSyncBatchId = "sync_200")
+        )
+
+        val result = AdminSyncRepository.filterAndDeduplicateSubscribers(
+            candidates = candidates,
+            adminUid = "admin_1",
+            activePanelId = "panel_a",
+            expectedBatchId = "sync_200"
+        )
+
+        assertEquals(listOf("u_legacy", "u_transition", "u_valid_1"), result.map { it.subscriberKey })
+        assertEquals("Customer u_valid_1", result.first { it.subscriberKey == "u_valid_1" }.customerName)
+        assertTrue(AdminSyncRepository.filterAndDeduplicateSubscribers(candidates, "").isEmpty())
+    }
+
+    @Test
+    fun preserveLastValidSnapshot_keepsPreviousRowsOnEmptyOrPartialUpdateAndResetsOnPanelSwitch() {
+        val valid = AdminSyncRepository.ActivePanelSnapshotState(
+            subscribers = listOf(sub("u1"), sub("u2")),
+            activePanelId = "panel_a",
+            lastSyncBatchId = "sync_100",
+            lastSyncStatus = "SYNCED",
+            lastSyncAtMs = 1_000L,
+            reportedSubscriberCount = 2,
+            isStale = false,
+            monitoringComplete = true,
+            dataSource = AdminSyncRepository.SubscriberDataSource.AUTHORITATIVE_BATCH
+        )
+
+        val partialEmpty = AdminSyncRepository.ActivePanelSnapshotState(
+            subscribers = emptyList(),
+            activePanelId = "panel_a",
+            lastSyncBatchId = "",
+            lastSyncStatus = "PARTIAL",
+            lastSyncError = "Empty client list snapshot",
+            reportedSubscriberCount = 2,
+            isStale = true,
+            monitoringComplete = false,
+            dataSource = AdminSyncRepository.SubscriberDataSource.UNAVAILABLE
+        )
+
+        val preserved = PppoeDashboardViewModel.preserveLastValidSnapshot(valid, partialEmpty)
+        assertEquals(2, preserved.subscribers.size)
+        assertTrue(preserved.isStale)
+        assertTrue(preserved.isUsingFallback)
+        assertEquals("Empty client list snapshot", preserved.lastSyncError)
+        assertEquals(1_000L, preserved.lastSyncAtMs)
+
+        val otherPanel = AdminSyncRepository.ActivePanelSnapshotState(
+            subscribers = emptyList(),
+            activePanelId = "panel_b",
+            dataSource = AdminSyncRepository.SubscriberDataSource.UNAVAILABLE
+        )
+        val switched = PppoeDashboardViewModel.preserveLastValidSnapshot(valid, otherPanel)
+        assertTrue(switched.subscribers.isEmpty())
+        assertEquals("panel_b", switched.activePanelId)
+    }
+
+    @Test
+    fun buildDashboardUiState_distinguishesAwaitingSnapshotMissingTelemetryAndMissingFields() {
+        val now = 1_700_000_000_000L
+
+        val awaiting = PppoeDashboardViewModel.buildDashboardUiState(
+            snapshotState = AdminSyncRepository.ActivePanelSnapshotState(
+                activePanelId = "panel_a",
+                lastSyncBatchId = "",
+                lastSyncStatus = "PARTIAL",
+                reportedSubscriberCount = 5,
+                isStale = true,
+                monitoringComplete = false,
+                dataSource = AdminSyncRepository.SubscriberDataSource.UNAVAILABLE
+            ),
+            query = "",
+            nowMillis = now
+        )
+        assertFalse(awaiting.hasSubscriberSnapshot)
+        assertTrue(awaiting.isSnapshotAwaitingData)
+        assertTrue(awaiting.isSnapshotPartialOrStale)
+        assertFalse(awaiting.hasMonitoringData)
+        assertEquals(0L, awaiting.lastMonitoringSyncAtMs)
+        assertEquals(5, awaiting.panelReportedSubscriberCount)
+
+        // Missing telemetry with activeOnline=true must NOT count as online or fabricate timestamp
+        val missingTelemetry = PppoeDashboardViewModel.buildDashboardUiState(
+            snapshotState = AdminSyncRepository.ActivePanelSnapshotState(
+                subscribers = listOf(
+                    sub(
+                        key = "u_no_mon",
+                        hasMonitoringSnapshot = false,
+                        activeOnline = true,
+                        monitoringStatus = "Online",
+                        monitoringUpdatedAtMs = 0L,
+                        phone = "",
+                        address = ""
+                    )
+                ),
+                activePanelId = "panel_a",
+                lastSyncBatchId = "sync_1",
+                lastSyncStatus = "SYNCED",
+                monitoringComplete = true,
+                dataSource = AdminSyncRepository.SubscriberDataSource.AUTHORITATIVE_BATCH
+            ),
+            query = "",
+            nowMillis = now
+        )
+        assertTrue(missingTelemetry.hasSubscriberSnapshot)
+        assertFalse(missingTelemetry.hasMonitoringData)
+        assertEquals(0, missingTelemetry.activeCount)
+        assertEquals(0, missingTelemetry.offlineCount)
+        assertEquals(1, missingTelemetry.unmonitoredCount)
+        assertEquals(0L, missingTelemetry.lastMonitoringSyncAtMs)
+        assertEquals("", missingTelemetry.allSubscribers.single().phoneNumber)
+        assertEquals("", missingTelemetry.allSubscribers.single().address)
+
+        // Exact normalized status matching with valid fresh telemetry
+        val mixedTelemetry = PppoeDashboardViewModel.buildDashboardUiState(
+            snapshotState = AdminSyncRepository.ActivePanelSnapshotState(
+                subscribers = listOf(
+                    sub("u_on", hasMonitoringSnapshot = true, monitoringStatus = "Connected", monitoringUpdatedAtMs = now - 10_000L),
+                    sub("u_off", hasMonitoringSnapshot = true, monitoringStatus = "Disconnected", monitoringUpdatedAtMs = now - 10_000L),
+                    sub("u_unk", hasMonitoringSnapshot = true, monitoringStatus = "Active", monitoringUpdatedAtMs = now - 10_000L, activeOnline = true),
+                    sub("u_on", hasMonitoringSnapshot = true, monitoringStatus = "Connected", monitoringUpdatedAtMs = now - 10_000L)
+                ),
+                activePanelId = "panel_a",
+                lastSyncBatchId = "sync_2",
+                lastSyncStatus = "PARTIAL",
+                isStale = true,
+                monitoringComplete = false,
+                dataSource = AdminSyncRepository.SubscriberDataSource.PANEL_SUBCOLLECTION_FALLBACK,
+                isUsingFallback = true
+            ),
+            query = "",
+            accountFilter = PppoeAccountFilter.ALL,
+            nowMillis = now
+        )
+        assertEquals(3, mixedTelemetry.totalCount)
+        assertEquals(1, mixedTelemetry.activeCount)
+        assertEquals(1, mixedTelemetry.offlineCount)
+        assertEquals(1, mixedTelemetry.unknownCount)
+        assertEquals(3, mixedTelemetry.totalMonitoredCount)
+        assertTrue(mixedTelemetry.isSnapshotPartialOrStale)
+    }
+}
