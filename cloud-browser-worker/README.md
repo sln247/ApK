@@ -25,3 +25,11 @@ The package must be built and tested independently. Do not add it to the Render 
 - Generic table extraction still marks every result incomplete. Page-specific adapters must prove pagination and completeness before any result can enter CloudSyncEngine.
 - BrowserContext authentication/bootstrap, worker lease protocol, persistent registry, Cloud Connect ingestion and actual page-specific adapters remain blocked/pending. No live ISP session is used.
 - CI workflow is active in GitHub, but no workflow run/status has been returned for the feature commits yet. Build/test status is therefore unverified.
+
+## Network boundary hardening (2026-12-24)
+
+- Added DNS resolution checks for every intercepted HTTPS request. The worker rejects localhost/local hostnames, private, link-local, loopback, CGNAT, documentation, multicast and other reserved IP ranges.
+- All A/AAAA answers are checked and the request is failed closed if DNS fails, returns no address, or includes any non-public answer.
+- These checks supplement, and do not replace, the existing exact-origin allowlist.
+- Residual limitation: Chromium's connection-time DNS lookup can theoretically differ from the preflight result (DNS rebinding/time-of-check-to-time-of-use). Production enablement still requires network-level egress enforcement or DNS pinning/proxy controls, plus review of redirects and browser subresources.
+- Added address-policy unit tests and expanded the worker test command to include all compiled test files.
