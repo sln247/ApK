@@ -12,6 +12,7 @@ const {
 
 const {
   classifyMonitoringStatus,
+  extractClientDataTableAjaxRequests,
   extractClientDataTableAjaxUrls,
   extractClientListPaginationUrls,
   extractExpectedTotalEntries,
@@ -21,6 +22,7 @@ const {
   extractSubscribersFromJsonWithDiagnostics,
   extractMonitoringFromHtml,
   extractMonitoringFromJson,
+  extractMonitoringDataTableAjaxRequests,
   extractMonitoringDataTableAjaxUrls,
   extractTableHeaderLabels,
   normalizeSubscriberKey,
@@ -3054,6 +3056,23 @@ test("CloudSyncEngine guards partial multi-page client lists and verifies panel 
             },
           };
         }
+        if (mode === "empty_snapshot") {
+          return {
+            normalizedBaseUrl: creds.panelUrl,
+            fetchedAtMs: t2,
+            monitoringComplete: true,
+            monitoringPagesFetched: 1,
+            clientListComplete: true,
+            subscribers: [],
+            monitoringByKey: {},
+            clientDiagnostics: {
+              expectedPages: 4, pagesFetched: 4, expectedTotalEntries: 0, rowsParsed: 0, uniqueSubscribers: 0,
+              rejectedRows: 0, duplicateRows: 0, rejectedBlankId: 0, rejectedShortId: 0, headerFound: false,
+              clientListComplete: false, completenessReason: "EMPTY_SNAPSHOT", usedAjaxFallback: true,
+              sessionExpiredOnPage: false, truncatedAtPageLimit: false, lastPageError: "Empty snapshot",
+            },
+          };
+        }
         if (mode === "partial_multipage") {
           return {
             normalizedBaseUrl: creds.panelUrl,
@@ -3103,6 +3122,15 @@ test("CloudSyncEngine guards partial multi-page client lists and verifies panel 
     assert.equal(panel1.get("completenessReason"), "COMPLETE");
     assert.equal(panel1.get("clientExpectedPages"), 2);
     assert.equal(panel1.get("clientPagesFetched"), 2);
+
+    // Empty snapshot MUST NOT overwrite valid snapshot or advance lastSyncBatchId
+    mode = "empty_snapshot";
+    const emptyRes = await engine.syncPanelWithRetry("admin_mirror", conn.panelId, "EMPTY_TEST", 1);
+    assert.equal(emptyRes.monitoringComplete, false);
+    const panelAfterEmpty = await db.collection("cloud_accounts").doc("admin_mirror").collection("panels").doc(conn.panelId).get();
+    assert.equal(panelAfterEmpty.get("lastSyncBatchId"), `sync_${t1}`);
+    assert.equal(panelAfterEmpty.get("lastSuccessfulSnapshotAtMs"), t1);
+    assert.equal(panelAfterEmpty.get("subscriberCount"), 2);
 
     // Partial multi-page sync MUST NOT overwrite m1 or advance lastSyncBatchId or lastSuccessfulSnapshotAtMs
     mode = "partial_multipage";
@@ -3913,3 +3941,220 @@ test("CloudSyncEngine clamps all synced subscriber string and numeric fields to 
     else process.env.CLOUD_CONNECT_MASTER_KEY = prevKey;
   }
 });
+
+test("IspPanelClient extracts AjaxCustomerList POST config, recovers from bare GET HTTP 500, and paginates DataTables offsets", async () => {
+  const base = "https://rocketinternet.ispdigital.cloud";
+  const multiKeyClientHtml = `
+    <html><body>
+      <input name="__RequestVerificationToken" value="anti_forgery_client_1" />
+      <table id="tblClients">
+        <thead><tr><th>SL</th><th>User Name / IP</th><th>Client Name</th><th>Contact No</th><th>Package</th><th>Bill</th><th>Due</th><th>Status</th></tr></thead>
+        <tbody></tbody>
+      </table>
+      <script>
+        $('#tblClients').DataTable({
+          processing: true,
+          serverSide: true,
+          ajax: {
+            type: "POST",
+            url: "/MACResellerClient/AjaxCustomerList"
+          }
+        });
+        $('#mac').on('click', function() {
+          $.post('/MACResellerClient/IndividualMacAddressCheck', { id: 1 });
+          $.post('/MACResellerClient/MonthlyBillGenerationAsync', { id: 1 });
+        });
+      </script>
+    </body></html>
+  `;
+  const extractedSpecs = extractClientDataTableAjaxRequests(
+    multiKeyClientHtml,
+    `${base}/MACResellerClient/Index`
+  );
+  assert.deepEqual(extractedSpecs, [
+    { url: `${base}/MACResellerClient/AjaxCustomerList`, method: "POST" },
+  ]);
+
+  const monMultiKeyHtml = `
+    <html><body>
+      <script>
+        $('#mon').DataTable({
+          processing: true,
+          type: 'POST',
+          ajax: {
+            type: 'POST',
+            url: '/MACResellerMonitoring/AjaxMonitoringList'
+          }
+        });
+      </script>
+    </body></html>
+  `;
+  assert.deepEqual(
+    extractMonitoringDataTableAjaxRequests(monMultiKeyHtml, `${base}/MACResellerMonitoring/Index`),
+    [{ url: `${base}/MACResellerMonitoring/AjaxMonitoringList`, method: "POST" }]
+  );
+
+  // End-to-end simulation: AjaxCustomerList returns HTTP 500 on GET and requires DataTables POST + CSRF + start/length offsets
+  const originalFetch = global.fetch;
+  const clientCalls = [];
+  const monCalls = [];
+  const allRows = Array.from({ length: 52 }, (_, idx) => {
+    const n = idx + 1;
+    return [
+      String(n),
+      `pppoe_u${n}`,
+      `Subscriber ${n}`,
+      `0171000${String(n).padStart(4, "0")}`,
+      "20Mbps",
+      "800",
+      n % 5 === 0 ? "200" : "0",
+      "Active",
+    ];
+  });
+
+  const resp = (body, status = 200, headers = {}) =>
+    new Response(body, { status, headers: { "content-type": "text/html", ...headers } });
+
+  global.fetch = async (url, init = {}) => {
+    const u = String(url);
+    const method = (init.method || "GET").toUpperCase();
+    const hdrs = init.headers || {};
+    const headerGet = (name) => {
+      if (hdrs instanceof Headers) return hdrs.get(name) || "";
+      const key = Object.keys(hdrs).find((k) => k.toLowerCase() === name.toLowerCase());
+      return key ? String(hdrs[key]) : "";
+    };
+
+    if (u.includes("/Account/Login") && method === "GET") {
+      return resp(
+        `<form action="/Account/Login" method="post">
+          <input name="__RequestVerificationToken" value="tok_dt" />
+          <input name="UserName" type="text" />
+          <input name="Password" type="password" />
+        </form>`,
+        200,
+        { "set-cookie": "ASP.NET_SessionId=sess_dt; Path=/; HttpOnly" }
+      );
+    }
+    if (u.includes("/Account/Login") && method === "POST") {
+      return resp("", 302, { Location: "/MacResellerDashboard/Index" });
+    }
+    if (u.includes("/MacResellerDashboard/Index")) {
+      return resp("<html><body>Dashboard</body></html>");
+    }
+    if (u.includes("/MACResellerClient/Index")) {
+      return resp(multiKeyClientHtml);
+    }
+    if (u.includes("/MACResellerClient/AjaxCustomerList")) {
+      const bodyParams = new URLSearchParams(String(init.body || ""));
+      const queryParams = new URL(u).searchParams;
+      clientCalls.push({
+        method,
+        xRequestedWith: headerGet("X-Requested-With"),
+        referer: headerGet("Referer"),
+        origin: headerGet("Origin"),
+        csrfHeader: headerGet("RequestVerificationToken"),
+        csrfForm: bodyParams.get("__RequestVerificationToken") || "",
+        start: method === "POST" ? bodyParams.get("start") : queryParams.get("start"),
+        length: method === "POST" ? bodyParams.get("length") : queryParams.get("length"),
+      });
+      if (method !== "POST" || !bodyParams.has("start") || bodyParams.get("__RequestVerificationToken") !== "anti_forgery_client_1") {
+        return resp("ASP.NET MVC 500 Internal Server Error", 500);
+      }
+      const start = Number(bodyParams.get("start") || 0);
+      const pageSize = 25;
+      const slice = allRows.slice(start, start + pageSize);
+      return new Response(
+        JSON.stringify({
+          draw: Number(bodyParams.get("draw") || 1),
+          recordsTotal: allRows.length,
+          recordsFiltered: allRows.length,
+          data: slice,
+        }),
+        { status: 200, headers: { "content-type": "application/json" } }
+      );
+    }
+    if (u.includes("/MACResellerMonitoring/Index")) {
+      return resp(`
+        <html><body>
+          <input name="__RequestVerificationToken" value="mon_tok_1" />
+          <table id="onlineClientMonitoringList">
+            <thead><tr><th>PPPoE Username</th><th>Online Status</th><th>Live IP</th></tr></thead>
+            <tbody></tbody>
+          </table>
+          <script>
+            $('#onlineClientMonitoringList').DataTable({
+              ajax: { url: '/MACResellerMonitoring/AjaxOnlineList', type: 'GET' }
+            });
+          </script>
+        </body></html>
+      `);
+    }
+    if (u.includes("/MACResellerMonitoring/AjaxOnlineList")) {
+      const uObj = new URL(u);
+      monCalls.push({
+        method,
+        start: uObj.searchParams.get("start"),
+        length: uObj.searchParams.get("length"),
+        xRequestedWith: headerGet("X-Requested-With"),
+      });
+      if (!uObj.searchParams.has("start")) {
+        return resp("Missing DataTables parameters", 500);
+      }
+      const start = Number(uObj.searchParams.get("start") || 0);
+      const monSlice = start === 0
+        ? [["pppoe_u1", "Online", "10.0.0.1"], ["pppoe_u2", "Offline", ""]]
+        : [["pppoe_u3", "Online", "10.0.0.3"]];
+      return new Response(
+        JSON.stringify({
+          iTotalRecords: 3,
+          iTotalDisplayRecords: 3,
+          aaData: monSlice,
+        }),
+        { status: 200, headers: { "content-type": "application/json" } }
+      );
+    }
+    return resp("", 404);
+  };
+
+  try {
+    const client = new IspPanelClient();
+    const snap = await client.fetchFullSnapshot({
+      panelUrl: base,
+      username: "synthetic_user",
+      password: "synthetic_password",
+    });
+
+    assert.equal(snap.clientListComplete, true);
+    assert.equal(snap.clientDiagnostics.completenessReason, "COMPLETE");
+    assert.equal(snap.clientDiagnostics.usedAjaxFallback, true);
+    assert.equal(snap.subscribers.length, 52);
+    assert.equal(snap.clientDiagnostics.expectedTotalEntries, 52);
+
+    assert.equal(clientCalls.length, 3);
+    assert.deepEqual(
+      clientCalls.map((c) => ({ method: c.method, start: c.start })),
+      [
+        { method: "POST", start: "0" },
+        { method: "POST", start: "25" },
+        { method: "POST", start: "50" },
+      ]
+    );
+    for (const c of clientCalls) {
+      assert.equal(c.xRequestedWith, "XMLHttpRequest");
+      assert.equal(c.origin, base);
+      assert.equal(c.referer, `${base}/MACResellerClient/Index`);
+      assert.equal(c.csrfHeader, "anti_forgery_client_1");
+      assert.equal(c.csrfForm, "anti_forgery_client_1");
+    }
+
+    assert.equal(snap.monitoringComplete, true);
+    assert.equal(monCalls.length, 2);
+    assert.equal(snap.monitoringByKey.pppoe_u1.activeOnline, true);
+    assert.equal(snap.monitoringByKey.pppoe_u2.activeOnline, false);
+    assert.equal(snap.monitoringByKey.pppoe_u3.activeOnline, true);
+  } finally {
+    global.fetch = originalFetch;
+  }
+});
+

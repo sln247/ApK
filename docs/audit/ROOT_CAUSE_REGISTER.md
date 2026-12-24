@@ -100,7 +100,7 @@ Every finding below reflects verified code inspection and test execution on `sln
 - **Severity:** **INFO**
 - **Component / File / Line:** `app/version.properties:2-3`; `customerapp/version.properties:2-3`; `.github/workflows/release-manager.yml:152-245`
 - **Root Cause:** GitHub Actions computes `max_published_code + 1` dynamically at release time rather than committing bumped `version.properties` back to `main`, causing local `assembleDebug` builds to report Build 35 while installed GitHub APK is Build 58.
-- **Evidence:** `app/version.properties` lines 2–3 vs installed app screenshot (`v1.3.23 (Build 58)`).
+- **Evidence:** `app/version.properties` lines 2–3 vs latest GitHub release tags (`manager-v1.3.31`, `care-v1.3.20`).
 - **Fix Applied:** Documented behavior; CI workflow monotonic guard (`max_published_code + 1`) prevents version regressions during CI releases.
 - **Remaining Action:** Optionally sync `version.properties` before next tag push on `main`.
 
@@ -108,10 +108,23 @@ Every finding below reflects verified code inspection and test execution on `sln
 
 ### Finding F-09
 - **ID:** `F-09`
-- **Title:** Open GitHub PRs (`#17`, `#15`, `#11`, `#10`, `#9`, `#5`, `#1`) require selective superseding/rejection
+- **Title:** Open GitHub PR `#19` & stale PRs (`#17`, `#15`, `#11`, `#10`, `#9`, `#5`, `#1`) status relative to `main` (`0cbf012b`)
 - **Severity:** **INFO**
-- **Component / File / Line:** GitHub `sln247/ApK` open PR branches
-- **Root Cause:** Several diagnostic/fix branches remain open after `main` evolved: `#17` only partially filtered `IndividualMacAddressCheck`; `#15` (`cloud-autopilot-browser`) introduces Chromium `--no-sandbox` and DNS-rebinding TOCTOU risks; `#11` is already largely integrated on `main` (`DashboardSnapshotIntegrityTest.kt`); `#10` and `#9` predate recent `main` parser fixes; `#5` (`fix/cloud-sync-status`) had missing `MainViewModel` precedence fix (now integrated cleanly on `main`); `#1` is a stale 31-file WIP branch.
-- **Evidence:** Code audit of `MainPanelDomBridge`, `DashboardSnapshotIntegrityTest`, `PppoeClientListSyncService`, `MainViewModel`, and `ispPanelClient`.
-- **Fix Applied:** Integrated the safe portions of `#17` (superseded by full read-only allowlist), `#11` (already on `main`), and `#5` (ported + fixed `MainViewModel` ordering + tests).
-- **Remaining Action:** Close `#17`, `#11`, `#10`, `#9`, `#5`, `#1` on GitHub once current fixes are pushed; keep `#15` blocked unless Chromium sandbox & SSRF DNS-pinning are hardened.
+- **Component / File / Line:** GitHub `sln247/ApK` open PR branches (`PR #19 @ 8ba09d82`)
+- **Root Cause:** PR `#19` (`audit/empty-snapshot-preservation-regression`) added `resolveIncompleteEndpointSnapshotReason()` in `PppoeClientListSyncService.kt` + empty-snapshot regression tests not yet merged into `main`. Older PRs (`#17`, `#11`, `#10`, `#9`, `#5`, `#1`) were superseded on `main`; `#15` (`cloud-autopilot-browser`) introduces Chromium `--no-sandbox` and DNS-rebinding TOCTOU risks.
+- **Evidence:** Live GitHub PR & diff inspection vs local workspace.
+- **Fix Applied:** Ported PR `#19` completely (`resolveIncompleteEndpointSnapshotReason()`, `CustomerCloudSyncStatusTest` non-empty partial snapshot tests, and `empty_snapshot` test in `cloudConnect.test.js`).
+- **Remaining Action:** Close `#19`, `#17`, `#11`, `#10`, `#9`, `#5`, `#1` on GitHub once current fixes are pushed; keep `#15` blocked unless Chromium sandbox & SSRF DNS-pinning are hardened.
+
+---
+
+### Finding F-10
+- **ID:** `F-10`
+- **Title:** DataTables `/MACResellerClient/AjaxCustomerList` HTTP 500 on bare GET, single-page truncation, and Android `aaData`/partial-snapshot cache-overwrite gap
+- **Severity:** **CRITICAL**
+- **Component / File / Line:** `cloud-backend/src/panel/ispPanelClient.ts:1767-2378,2497-2695`; `app/src/main/java/com/example/customer/PppoeClientListSyncService.kt:108-124,412-760,828-1450`
+- **Root Cause:** (1) ASP.NET MVC DataTables endpoints like `/MACResellerClient/AjaxCustomerList` configured with `{ processing: true, type: "POST", url: "/MACResellerClient/AjaxCustomerList" }` failed extraction when `url` was not the first key in `{ ... }` or path started with `ajaxcustomer*`; sending bare `GET` without `draw`/`start`/`length`/`iDisplayStart`/`iDisplayLength` and `__RequestVerificationToken` caused HTTP 500 (`EMPTY_SNAPSHOT` / `CLIENT_PAGE_FETCH_ERROR`). (2) Multi-offset server-side DataTables paging (`start += pageRowCount` until `recordsTotal`) was missing. (3) Android `PppoeClientListSyncService.kt` lacked `resolveIncompleteEndpointSnapshotReason()`, `aaData`/`aoColumns` array-of-arrays parsing, DataTables POST/CSRF fallback, and offset pagination.
+- **Evidence:** Code audit of `ispPanelClient.ts` and `PppoeClientListSyncService.kt` + live `EMPTY_SNAPSHOT` / `52` vs `0` symptoms.
+- **Fix Applied:** Added `DataTableAjaxRequestSpec` & `detectDataTableMethodNearIndex()`, `ajaxcustomer*`/`ajaxmonitoring*` read-only path allowlists, `fetchDataTableAjaxPage()` with `POST`/`GET` DataTables params, `X-Requested-With`, `Origin`, `Referer`, `__RequestVerificationToken` + fallback chain (aborting immediately on login redirect), and server-side DataTables offset pagination in both `ispPanelClient.ts` and `PppoeClientListSyncService.kt`, plus `resolveIncompleteEndpointSnapshotReason()` and `aaData`/`aoColumns` array-of-arrays parsing in Android.
+- **Verification Result:** **PASS** — `cloudConnect.test.js` #35 (`IspPanelClient extracts AjaxCustomerList POST config...` -> 35/35), `CustomerCloudSyncStatusTest.kt` (5/5), and `CustomerDataTablesAjaxSyncTest.kt` (2/2).
+- **Remaining Action:** Push to `main`, deploy `cloud-backend` to Render, and release updated Manager APK via CI.

@@ -117,4 +117,78 @@ class CustomerCloudSyncStatusTest {
             PppoeClientListSyncService.extractDataTableAjaxUrls(monHtml, baseMonUrl, isMonitoring = true)
         )
     }
+
+    @Test
+    fun incompleteNonEmptyEndpointSnapshot_isRejectedBeforeCacheReplacement() {
+        val pageErrorReason = PppoeClientListSyncService.resolveIncompleteEndpointSnapshotReason(
+            isComplete = false,
+            completenessReason = "CLIENT_PAGE_FETCH_ERROR",
+            subscriberCount = 12
+        )
+        assertNotNull(pageErrorReason)
+        assertTrue(pageErrorReason!!.contains("preserved", ignoreCase = true))
+
+        val sessionExpiredReason = PppoeClientListSyncService.resolveIncompleteEndpointSnapshotReason(
+            isComplete = false,
+            completenessReason = "SESSION_EXPIRED_MID_PAGINATION",
+            subscriberCount = 25
+        )
+        assertNotNull(sessionExpiredReason)
+        assertTrue(sessionExpiredReason!!.contains("expired", ignoreCase = true))
+
+        val belowExpectedReason = PppoeClientListSyncService.resolveIncompleteEndpointSnapshotReason(
+            isComplete = false,
+            completenessReason = "ENTRY_COUNT_BELOW_EXPECTED",
+            subscriberCount = 25
+        )
+        assertNotNull(belowExpectedReason)
+        assertTrue(belowExpectedReason!!.contains("preserved", ignoreCase = true))
+    }
+
+    @Test
+    fun completeEndpointSnapshot_isAcceptedAndEmptySnapshotIsNotTreatedAsPartial() {
+        assertNull(
+            PppoeClientListSyncService.resolveIncompleteEndpointSnapshotReason(
+                isComplete = true,
+                completenessReason = "COMPLETE",
+                subscriberCount = 52
+            )
+        )
+        assertNull(
+            PppoeClientListSyncService.resolveIncompleteEndpointSnapshotReason(
+                isComplete = false,
+                completenessReason = "EMPTY_CLIENT_LIST",
+                subscriberCount = 0
+            )
+        )
+    }
+
+    @Test
+    fun extractDataTableAjaxRequests_detectsMultiKeyPostAjaxCustomerListAndBlocksActions() {
+        val baseClientUrl = "https://rocketinternet.ispdigital.cloud/MACResellerClient/Index"
+        val html = """
+            <html><body>
+              <script>
+                $('#tblClients').DataTable({
+                  processing: true,
+                  serverSide: true,
+                  ajax: {
+                    type: "POST",
+                    url: "/MACResellerClient/AjaxCustomerList"
+                  }
+                });
+                function runActions() {
+                  $.post('/MACResellerClient/IndividualMacAddressCheck', { id: 10 });
+                  $.post('/MACResellerClient/MonthlyBillGenerationAsync', { id: 10 });
+                }
+              </script>
+            </body></html>
+        """.trimIndent()
+
+        val specs = PppoeClientListSyncService.extractDataTableAjaxRequests(html, baseClientUrl, isMonitoring = false)
+        assertEquals(1, specs.size)
+        assertEquals("https://rocketinternet.ispdigital.cloud/MACResellerClient/AjaxCustomerList", specs.first().url)
+        assertEquals("POST", specs.first().method)
+    }
 }
+

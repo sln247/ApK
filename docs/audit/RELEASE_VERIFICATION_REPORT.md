@@ -33,7 +33,8 @@
 
 | PR | Branch / Topic | Audit Disposition |
 |---|---|---|
-| `#17` | Partial `IndividualMacAddressCheck` filter | **Supersede & Close** — our fix adds complete read-only allowlists + action blocklists on BOTH pagination and DataTables AJAX for both client & monitoring in backend + Android. |
+| `#19` | `audit/empty-snapshot-preservation-regression` | **Integrated cleanly & Close** — ported `resolveIncompleteEndpointSnapshotReason()`, non-empty partial snapshot Android tests, and `empty_snapshot` backend regression test. |
+| `#17` | Partial `IndividualMacAddressCheck` filter | **Supersede & Close** — superseded by full read-only allowlists + DataTables `AjaxCustomerList` POST/offset pagination on BOTH backend and Android. |
 | `#15` | `feature/cloud-autopilot-browser` | **Hold / Do Not Merge** — uses Chromium `--no-sandbox` and introduces DNS-rebinding TOCTOU risk. |
 | `#11` | `fix/manager-snapshot-success-time` | **Close** — `lastSuccessfulSnapshotAtMs` separation already present on `main` & verified in `DashboardSnapshotIntegrityTest.kt`. |
 | `#10`, `#9` | Older snapshot/sync patches | **Close** — superseded by `main` + current audit fixes. |

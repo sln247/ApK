@@ -15,7 +15,7 @@ Command executed:
 ```
 Outcome: **BUILD SUCCESSFUL** (`0` failures, `0` errors, `0` skipped).
 
-### `:app` (Rocket ISP Manager) — **114 / 114 PASSED**
+### `:app` (Rocket ISP Manager) — **119 / 119 PASSED**
 
 | Test Suite | Tests | Failed | Errors | Key Coverage |
 |---|---:|---:|---:|---|
@@ -23,8 +23,9 @@ Outcome: **BUILD SUCCESSFUL** (`0` failures, `0` errors, `0` skipped).
 | `BrowserAndNoticesTest` | 5 | 0 | 0 | WebView & notices UI |
 | `CloudConnectTest` | 16 | 0 | 0 | Cloud Connect client, error mapping, vault/status parsing |
 | `CustomerAuthComposeTest` | 2 | 0 | 0 | Google & PPPoE auth Compose UI |
-| `CustomerCloudSyncStatusTest` *(NEW)* | 2 | 0 | 0 | `resolveCustomerCloudSyncError`, read-only pagination/AJAX allowlists |
-| `CustomerPortalLogicTest` | 43 | 0 | 0 | Local bridge, sync service, redirect cookies, monitoring merge (4 updated assertions for `adminSyncRepository = null`) |
+| `CustomerCloudSyncStatusTest` *(EXPANDED)* | 5 | 0 | 0 | `resolveCustomerCloudSyncError`, PR `#19` partial-snapshot rejection, read-only pagination/`AjaxCustomerList` POST extraction |
+| `CustomerDataTablesAjaxSyncTest` *(NEW)* | 2 | 0 | 0 | DataTables `aaData`/`aoColumns` fail-closed parsing, GET 500 -> POST CSRF recovery, multi-offset pagination & mid-pagination cache preservation |
+| `CustomerPortalLogicTest` | 43 | 0 | 0 | Local bridge, sync service, redirect cookies, monitoring merge |
 | `DashboardSnapshotIntegrityTest` | 7 | 0 | 0 | Partial/empty snapshot gating, `lastSuccessfulSnapshotAtMs`, zero hallucination |
 | `ExampleRobolectricTest` | 1 | 0 | 0 | Robolectric environment smoke |
 | `ExampleUnitTest` | 1 | 0 | 0 | JVM baseline |

@@ -1764,15 +1764,150 @@ export class IspPanelClient {
       );
     }
 
-    // Crawl all paginated Client List pages (BFS, same-origin HTTPS only) and optional AJAX fallback.
+    const fetchDataTableAjaxPage = async (opts: {
+      baseUrl: string;
+      url: string;
+      method: "GET" | "POST";
+      refererUrl: string;
+      csrfToken: string;
+      draw: number;
+      start: number;
+      length: number;
+      stepName: string;
+      isMonitoring: boolean;
+      sendParams: boolean;
+    }): Promise<{
+      res: { finalUrl: string; status: number; body: string; redirectHops: string[] };
+      usedMethod: "GET" | "POST";
+      sessionExpired: boolean;
+    }> => {
+      const targetUrlObj = new URL(opts.url);
+      const baseOrigin = new URL(opts.baseUrl).origin;
+      if (targetUrlObj.protocol !== "https:" || targetUrlObj.origin !== baseOrigin) {
+        throw new Error(`Blocked cross-origin DataTables AJAX target: ${safePath(opts.url)}`);
+      }
+      const isSafePath = opts.isMonitoring
+        ? isSafeReadOnlyMonitoringPath(targetUrlObj.pathname)
+        : isSafeReadOnlyClientPath(targetUrlObj.pathname);
+      if (!isSafePath) {
+        throw new Error(`Blocked non-read-only DataTables AJAX path: ${safePath(opts.url)}`);
+      }
+
+      const buildParams = (includeCsrf: boolean): URLSearchParams => {
+        const params = new URLSearchParams();
+        params.set("draw", String(opts.draw));
+        params.set("start", String(opts.start));
+        params.set("length", String(opts.length));
+        params.set("search[value]", "");
+        params.set("search[regex]", "false");
+        params.set("sEcho", String(opts.draw));
+        params.set("iDisplayStart", String(opts.start));
+        params.set("iDisplayLength", String(opts.length));
+        params.set("sSearch", "");
+        if (includeCsrf && opts.csrfToken) {
+          params.set("__RequestVerificationToken", opts.csrfToken);
+        }
+        return params;
+      };
+
+      const buildCommonHeaders = (): Record<string, string> => ({
+        "X-Requested-With": "XMLHttpRequest",
+        Referer: opts.refererUrl,
+        Origin: baseOrigin,
+        Accept: "application/json, text/javascript, text/html;q=0.8, */*;q=0.1",
+        ...(opts.csrfToken ? { RequestVerificationToken: opts.csrfToken } : {}),
+      });
+
+      const runGetWithParams = async () => {
+        const u = new URL(opts.url);
+        const dtParams = buildParams(false);
+        dtParams.forEach((value, key) => {
+          if (!u.searchParams.has(key)) {
+            u.searchParams.set(key, value);
+          }
+        });
+        const res = await fetchWithCookies(u.toString(), jar, opts.stepName, {
+          headers: buildCommonHeaders(),
+        });
+        return { res, usedMethod: "GET" as const };
+      };
+
+      const runPostWithParams = async () => {
+        const headers: Record<string, string> = {
+          ...buildCommonHeaders(),
+          "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
+        };
+        const res = await fetchWithCookies(opts.url, jar, opts.stepName, {
+          method: "POST",
+          headers,
+          body: buildParams(true).toString(),
+        });
+        return { res, usedMethod: "POST" as const };
+      };
+
+      const runBareGet = async () => {
+        const res = await fetchWithCookies(opts.url, jar, opts.stepName, {
+          headers: buildCommonHeaders(),
+        });
+        return { res, usedMethod: "GET" as const };
+      };
+
+      const attemptRunners: Array<() => Promise<{
+        res: { finalUrl: string; status: number; body: string; redirectHops: string[] };
+        usedMethod: "GET" | "POST";
+      }>> = !opts.sendParams
+        ? [runBareGet]
+        : opts.method === "POST"
+        ? [runPostWithParams, runGetWithParams, ...(opts.start === 0 ? [runBareGet] : [])]
+        : [runGetWithParams, runPostWithParams, ...(opts.start === 0 ? [runBareGet] : [])];
+
+      let lastAttempt: {
+        res: { finalUrl: string; status: number; body: string; redirectHops: string[] };
+        usedMethod: "GET" | "POST";
+      } | null = null;
+
+      for (const runner of attemptRunners) {
+        const attempt = await runner();
+        lastAttempt = attempt;
+        const { res } = attempt;
+        if (isLoginOrLogoffLocation(res.finalUrl) || looksLikeLoginHtml(res.body)) {
+          return { res, usedMethod: attempt.usedMethod, sessionExpired: true };
+        }
+        if (res.status >= 200 && res.status < 400 && res.body.trim()) {
+          return { res, usedMethod: attempt.usedMethod, sessionExpired: false };
+        }
+      }
+
+      return {
+        res: lastAttempt!.res,
+        usedMethod: lastAttempt!.usedMethod,
+        sessionExpired: false,
+      };
+    };
+
+    // Crawl all paginated Client List pages (BFS, same-origin HTTPS only) and optional DataTables AJAX fallback.
     const MAX_CLIENT_PAGES = 25;
+    interface ClientQueueItem {
+      url: string;
+      isAjax: boolean;
+      method: "GET" | "POST";
+      refererUrl: string;
+      csrfToken: string;
+      draw: number;
+      start: number;
+      length: number;
+      cumulativeRawRows: number;
+      visitedKey: string;
+    }
+
     const baseClientUrl = `${baseUrl}${clientPath}`;
-    const visitedClientUrls = new Set<string>();
-    const discoveredClientUrls = new Set<string>([baseClientUrl]);
-    const clientQueue: string[] = [];
+    const visitedClientKeys = new Set<string>();
+    const queuedClientKeys = new Set<string>([baseClientUrl]);
+    const clientQueue: ClientQueueItem[] = [];
     const combinedByKey = new Map<string, PanelSubscriberRow>();
 
     let pagesFetched = 0;
+    let expectedLogicalPages = 1;
     let totalRowsParsed = 0;
     let totalRejectedRows = 0;
     let totalDuplicateRows = 0;
@@ -1790,7 +1925,7 @@ export class IspPanelClient {
     const ingestClientParseResult = (res: {
       subscribers: PanelSubscriberRow[];
       diagnostics: ClientListParseDiagnostics;
-    }) => {
+    }): number => {
       if (res.diagnostics.headerFound) anyHeaderFound = true;
       totalRowsParsed += res.diagnostics.rowsParsed;
       totalRejectedRows += res.diagnostics.rejectedRows;
@@ -1800,6 +1935,7 @@ export class IspPanelClient {
       if (res.diagnostics.expectedTotalEntries > expectedTotalEntries) {
         expectedTotalEntries = res.diagnostics.expectedTotalEntries;
       }
+      let newUniqueAdded = 0;
       for (const sub of res.subscribers) {
         const existing = combinedByKey.get(sub.subscriberKey);
         if (existing) {
@@ -1807,29 +1943,64 @@ export class IspPanelClient {
           combinedByKey.set(sub.subscriberKey, mergeSubscriberRow(existing, sub));
         } else {
           combinedByKey.set(sub.subscriberKey, sub);
+          newUniqueAdded += 1;
         }
       }
+      return newUniqueAdded;
     };
 
-    const enqueueClientUrls = (urls: string[]) => {
+    const enqueueHtmlUrls = (urls: string[]) => {
       for (const u of urls) {
-        if (!discoveredClientUrls.has(u) && !visitedClientUrls.has(u)) {
-          discoveredClientUrls.add(u);
-          clientQueue.push(u);
+        if (!queuedClientKeys.has(u) && !visitedClientKeys.has(u)) {
+          queuedClientKeys.add(u);
+          expectedLogicalPages += 1;
+          clientQueue.push({
+            url: u,
+            isAjax: false,
+            method: "GET",
+            refererUrl: baseClientUrl,
+            csrfToken: "",
+            draw: 1,
+            start: 0,
+            length: 100,
+            cumulativeRawRows: 0,
+            visitedKey: u,
+          });
         }
       }
     };
 
-    const ajaxClientUrls = new Set<string>();
+    const enqueueAjaxRequests = (
+      requests: DataTableAjaxRequestSpec[],
+      refererUrl: string,
+      csrfToken: string
+    ) => {
+      for (const reqSpec of requests) {
+        const key = `${reqSpec.url}#start=0`;
+        if (!queuedClientKeys.has(key) && !visitedClientKeys.has(key)) {
+          queuedClientKeys.add(key);
+          expectedLogicalPages += 1;
+          clientQueue.push({
+            url: reqSpec.url,
+            isAjax: true,
+            method: reqSpec.method,
+            refererUrl,
+            csrfToken,
+            draw: 1,
+            start: 0,
+            length: 100,
+            cumulativeRawRows: 0,
+            visitedKey: key,
+          });
+        }
+      }
+    };
+
     const page1ClientHeaders = extractTableHeaderLabels(clientsPage.body, CLIENT_TABLE_IDS);
-    const buildAjaxHeaders = (refererUrl: string): Record<string, string> => ({
-      "X-Requested-With": "XMLHttpRequest",
-      Referer: refererUrl,
-      Accept: "application/json, text/javascript, text/html;q=0.8, */*;q=0.1",
-    });
+    const page1CsrfToken = extractRequestVerificationToken(clientsPage.body);
 
     // Process page 1 (already fetched above)
-    visitedClientUrls.add(baseClientUrl);
+    visitedClientKeys.add(baseClientUrl);
     pagesFetched += 1;
     const page1Trimmed = clientsPage.body.trimStart();
     if (page1Trimmed.startsWith("[") || page1Trimmed.startsWith("{")) {
@@ -1839,69 +2010,130 @@ export class IspPanelClient {
     } else {
       const page1Parsed = extractSubscribersFromHtmlWithDiagnostics(clientsPage.body);
       ingestClientParseResult(page1Parsed);
-      enqueueClientUrls(extractClientListPaginationUrls(clientsPage.body, baseUrl, clientPath));
-      if (page1Parsed.subscribers.length === 0) {
-        const ajaxUrls = extractClientDataTableAjaxUrls(clientsPage.body, baseClientUrl);
-        if (ajaxUrls.length > 0) {
+      const htmlPageUrls = extractClientListPaginationUrls(clientsPage.body, baseUrl, clientPath);
+      enqueueHtmlUrls(htmlPageUrls);
+      if (
+        page1Parsed.subscribers.length === 0 ||
+        (page1Parsed.diagnostics.expectedTotalEntries > page1Parsed.subscribers.length &&
+          htmlPageUrls.length === 0)
+      ) {
+        const ajaxReqs = extractClientDataTableAjaxRequests(clientsPage.body, baseClientUrl);
+        if (ajaxReqs.length > 0) {
           usedAjaxFallback = true;
-          ajaxUrls.forEach((u) => ajaxClientUrls.add(u));
-          enqueueClientUrls(ajaxUrls);
+          enqueueAjaxRequests(ajaxReqs, baseClientUrl, page1CsrfToken);
         }
       }
     }
 
     while (clientQueue.length > 0) {
-      if (visitedClientUrls.size >= MAX_CLIENT_PAGES) {
+      if (visitedClientKeys.size >= MAX_CLIENT_PAGES) {
         clientListComplete = false;
         truncatedAtPageLimit = true;
         completenessReason = "CLIENT_PAGINATION_TRUNCATED";
         lastPageError = `Client list pagination truncated at ${MAX_CLIENT_PAGES} pages.`;
         break;
       }
-      const nextUrl = clientQueue.shift()!;
-      if (visitedClientUrls.has(nextUrl)) continue;
-      visitedClientUrls.add(nextUrl);
+      const item = clientQueue.shift()!;
+      if (visitedClientKeys.has(item.visitedKey)) continue;
+      visitedClientKeys.add(item.visitedKey);
 
       try {
-        const isAjaxUrl = ajaxClientUrls.has(nextUrl);
-        const extraPage = await fetchWithCookies(
-          nextUrl,
-          jar,
-          "DASHBOARD_PROBE",
-          isAjaxUrl ? { headers: buildAjaxHeaders(baseClientUrl) } : {}
-        );
-        pagesFetched += 1;
-        if (
-          isLoginOrLogoffLocation(extraPage.finalUrl) ||
-          looksLikeLoginHtml(extraPage.body)
-        ) {
-          clientListComplete = false;
-          sessionExpiredOnPage = true;
-          completenessReason = "SESSION_EXPIRED_MID_PAGINATION";
-          lastPageError = `ISP Panel session expired while reading client list page ${pagesFetched}.`;
-          break;
+        let extraPage: { finalUrl: string; status: number; body: string; redirectHops: string[] };
+        let resolvedAjaxMethod: "GET" | "POST" = item.method;
+        if (item.isAjax) {
+          const ajaxOutcome = await fetchDataTableAjaxPage({
+            baseUrl,
+            url: item.url,
+            method: item.method,
+            refererUrl: item.refererUrl,
+            csrfToken: item.csrfToken,
+            draw: item.draw,
+            start: item.start,
+            length: item.length,
+            stepName: "DASHBOARD_PROBE",
+            isMonitoring: false,
+            sendParams: true,
+          });
+          extraPage = ajaxOutcome.res;
+          resolvedAjaxMethod = ajaxOutcome.usedMethod;
+          pagesFetched += 1;
+          if (ajaxOutcome.sessionExpired) {
+            clientListComplete = false;
+            sessionExpiredOnPage = true;
+            completenessReason = "SESSION_EXPIRED_MID_PAGINATION";
+            lastPageError = `ISP Panel session expired while reading client list page ${pagesFetched}.`;
+            break;
+          }
+        } else {
+          extraPage = await fetchWithCookies(item.url, jar, "DASHBOARD_PROBE");
+          pagesFetched += 1;
+          if (
+            isLoginOrLogoffLocation(extraPage.finalUrl) ||
+            looksLikeLoginHtml(extraPage.body)
+          ) {
+            clientListComplete = false;
+            sessionExpiredOnPage = true;
+            completenessReason = "SESSION_EXPIRED_MID_PAGINATION";
+            lastPageError = `ISP Panel session expired while reading client list page ${pagesFetched}.`;
+            break;
+          }
         }
+
         if (extraPage.status < 200 || extraPage.status >= 400 || !extraPage.body.trim()) {
           clientListComplete = false;
           completenessReason = completenessReason || "CLIENT_PAGE_FETCH_ERROR";
-          lastPageError = `Client list page ${safePath(nextUrl)} returned HTTP ${extraPage.status}.`;
+          lastPageError = `Client list page ${safePath(item.url)} returned HTTP ${extraPage.status}.`;
           continue;
         }
         const extraTrimmed = extraPage.body.trimStart();
         if (extraTrimmed.startsWith("[") || extraTrimmed.startsWith("{")) {
-          ingestClientParseResult(
-            extractSubscribersFromJsonWithDiagnostics(extraPage.body, page1ClientHeaders)
-          );
+          const jsonRes = extractSubscribersFromJsonWithDiagnostics(extraPage.body, page1ClientHeaders);
+          const newUniqueAdded = ingestClientParseResult(jsonRes);
+          if (item.isAjax) {
+            const pageRowCount = jsonRes.diagnostics.rowsParsed;
+            const nextCumulativeRows = item.cumulativeRawRows + pageRowCount;
+            const endpointExpected = Math.max(
+              jsonRes.diagnostics.expectedTotalEntries,
+              expectedTotalEntries
+            );
+            const shouldFetchNextOffset =
+              pageRowCount > 0 &&
+              endpointExpected > nextCumulativeRows &&
+              (item.start === 0 || newUniqueAdded > 0);
+            if (shouldFetchNextOffset) {
+              const nextStart = item.start + pageRowCount;
+              const nextKey = `${item.url}#start=${nextStart}`;
+              if (!queuedClientKeys.has(nextKey) && !visitedClientKeys.has(nextKey)) {
+                queuedClientKeys.add(nextKey);
+                expectedLogicalPages += 1;
+                clientQueue.push({
+                  url: item.url,
+                  isAjax: true,
+                  method: resolvedAjaxMethod,
+                  refererUrl: item.refererUrl,
+                  csrfToken: item.csrfToken,
+                  draw: item.draw + 1,
+                  start: nextStart,
+                  length: pageRowCount,
+                  cumulativeRawRows: nextCumulativeRows,
+                  visitedKey: nextKey,
+                });
+              }
+            }
+          }
         } else {
           const extraParsed = extractSubscribersFromHtmlWithDiagnostics(extraPage.body);
           ingestClientParseResult(extraParsed);
-          enqueueClientUrls(extractClientListPaginationUrls(extraPage.body, baseUrl, clientPath));
+          enqueueHtmlUrls(extractClientListPaginationUrls(extraPage.body, baseUrl, clientPath));
           if (extraParsed.subscribers.length === 0) {
-            const ajaxUrls = extractClientDataTableAjaxUrls(extraPage.body, nextUrl);
-            if (ajaxUrls.length > 0) {
+            const ajaxReqs = extractClientDataTableAjaxRequests(extraPage.body, item.url);
+            if (ajaxReqs.length > 0) {
               usedAjaxFallback = true;
-              ajaxUrls.forEach((u) => ajaxClientUrls.add(u));
-              enqueueClientUrls(ajaxUrls);
+              enqueueAjaxRequests(
+                ajaxReqs,
+                item.url,
+                extractRequestVerificationToken(extraPage.body) || page1CsrfToken
+              );
             }
           }
         }
@@ -1931,7 +2163,7 @@ export class IspPanelClient {
     }
 
     const clientDiagnostics: ClientListSnapshotDiagnostics = {
-      expectedPages: discoveredClientUrls.size,
+      expectedPages: expectedLogicalPages,
       pagesFetched,
       expectedTotalEntries,
       rowsParsed: totalRowsParsed,
@@ -2043,19 +2275,51 @@ export class IspPanelClient {
           0
         );
       if (probeMonCount === 0) {
-        const monAjaxUrls = extractMonitoringDataTableAjaxUrls(monitoringPage.body, baseMonitoringUrl);
-        for (const ajaxUrl of monAjaxUrls) {
-          if (visitedMonitoringUrls.size >= MAX_MONITORING_PAGES) break;
-          if (visitedMonitoringUrls.has(ajaxUrl)) continue;
-          visitedMonitoringUrls.add(ajaxUrl);
+        const monAjaxReqs = extractMonitoringDataTableAjaxRequests(monitoringPage.body, baseMonitoringUrl);
+        const monCsrfToken = extractRequestVerificationToken(monitoringPage.body);
+        const monQueue: Array<{
+          url: string;
+          method: "GET" | "POST";
+          draw: number;
+          start: number;
+          length: number;
+          cumulativeRows: number;
+        }> = monAjaxReqs.map((r) => ({
+          url: r.url,
+          method: r.method,
+          draw: 1,
+          start: 0,
+          length: 200,
+          cumulativeRows: 0,
+        }));
+        const visitedMonAjaxKeys = new Set<string>();
+        while (monQueue.length > 0) {
+          if (visitedMonitoringUrls.size >= MAX_MONITORING_PAGES) {
+            monitoringComplete = false;
+            monitoringError = monitoringError || `Monitoring pagination truncated at ${MAX_MONITORING_PAGES} pages.`;
+            break;
+          }
+          const reqItem = monQueue.shift()!;
+          const visitKey = `${reqItem.url}#start=${reqItem.start}`;
+          if (visitedMonAjaxKeys.has(visitKey)) continue;
+          visitedMonAjaxKeys.add(visitKey);
+          visitedMonitoringUrls.add(visitKey);
           try {
-            const ajaxRes = await fetchWithCookies(ajaxUrl, jar, "MONITORING_PROBE", {
-              headers: buildAjaxHeaders(baseMonitoringUrl),
+            const ajaxOutcome = await fetchDataTableAjaxPage({
+              baseUrl,
+              url: reqItem.url,
+              method: reqItem.method,
+              refererUrl: baseMonitoringUrl,
+              csrfToken: monCsrfToken,
+              draw: reqItem.draw,
+              start: reqItem.start,
+              length: reqItem.length,
+              stepName: "MONITORING_PROBE",
+              isMonitoring: true,
+              sendParams: true,
             });
-            if (
-              isLoginOrLogoffLocation(ajaxRes.finalUrl) ||
-              looksLikeLoginHtml(ajaxRes.body)
-            ) {
+            const ajaxRes = ajaxOutcome.res;
+            if (ajaxOutcome.sessionExpired) {
               throw new PanelDiagnosticError(
                 "SESSION_COOKIE_FAILED",
                 "Session/Cookie Failed",
@@ -2068,12 +2332,40 @@ export class IspPanelClient {
               const ajaxTrimmed = ajaxRes.body.trimStart();
               if (ajaxTrimmed.startsWith("[") || ajaxTrimmed.startsWith("{")) {
                 monitoringJsonPages.push(ajaxRes.body);
+                const parsedPageObj = (() => {
+                  try {
+                    const obj = JSON.parse(ajaxRes.body) as Record<string, unknown>;
+                    const arr = obj?.data ?? obj?.aaData ?? obj?.rows ?? obj?.monitoring ?? obj?.active;
+                    const rowLen = Array.isArray(arr) ? arr.length : 0;
+                    const totalRec = Number(
+                      obj?.recordsTotal ??
+                        obj?.iTotalRecords ??
+                        obj?.iTotalDisplayRecords ??
+                        obj?.recordsFiltered ??
+                        0
+                    );
+                    return { rowLen, totalRec: Number.isFinite(totalRec) ? Math.trunc(totalRec) : 0 };
+                  } catch {
+                    return { rowLen: 0, totalRec: 0 };
+                  }
+                })();
+                const nextCumul = reqItem.cumulativeRows + parsedPageObj.rowLen;
+                if (parsedPageObj.rowLen > 0 && parsedPageObj.totalRec > nextCumul) {
+                  monQueue.push({
+                    url: reqItem.url,
+                    method: ajaxOutcome.usedMethod,
+                    draw: reqItem.draw + 1,
+                    start: reqItem.start + parsedPageObj.rowLen,
+                    length: parsedPageObj.rowLen,
+                    cumulativeRows: nextCumul,
+                  });
+                }
               } else {
                 monitoringHtmlPages.push(ajaxRes.body);
               }
             } else {
               monitoringComplete = false;
-              monitoringError = `Monitoring AJAX ${safePath(ajaxUrl)} returned HTTP ${ajaxRes.status}.`;
+              monitoringError = `Monitoring AJAX ${safePath(reqItem.url)} returned HTTP ${ajaxRes.status}.`;
             }
           } catch (err) {
             if (err instanceof PanelDiagnosticError && err.code === "SESSION_COOKIE_FAILED") {
@@ -2216,7 +2508,7 @@ export function isSafeReadOnlyClientPath(pathname: string): boolean {
     /^\/(?:macresellerclient|client)\/(?:index|list|clientlist|clients|allclients|getclient[a-z0-9_-]*|loadclient[a-z0-9_-]*|getlegacyclients[a-z0-9_-]*|fetchclient[a-z0-9_-]*|ajax[a-z0-9_-]*|data[a-z0-9_-]*)\/?$/i.test(
       lower
     ) ||
-    /(?:^|\/)(?:getclient[a-z0-9_-]*|loadclient[a-z0-9_-]*|clientlist|getlegacyclients[a-z0-9_-]*)\/?$/i.test(
+    /(?:^|\/)(?:getclient[a-z0-9_-]*|loadclient[a-z0-9_-]*|clientlist|getlegacyclients[a-z0-9_-]*|ajaxcustomer[a-z0-9_-]*|ajaxclient[a-z0-9_-]*)\/?$/i.test(
       lower
     )
   );
@@ -2234,10 +2526,25 @@ export function isSafeReadOnlyMonitoringPath(pathname: string): boolean {
     /^\/macresellermonitoring\/(?:index|list|monitoring|active|online|getonline[a-z0-9_-]*|getactive[a-z0-9_-]*|loadmonitoring[a-z0-9_-]*|getmonitoring[a-z0-9_-]*|ajax[a-z0-9_-]*|data[a-z0-9_-]*)\/?$/i.test(
       lower
     ) ||
-    /(?:^|\/)(?:getonline[a-z0-9_-]*|getactive[a-z0-9_-]*|loadmonitoring[a-z0-9_-]*|getmonitoring[a-z0-9_-]*)\/?$/i.test(
+    /(?:^|\/)(?:getonline[a-z0-9_-]*|getactive[a-z0-9_-]*|loadmonitoring[a-z0-9_-]*|getmonitoring[a-z0-9_-]*|ajaxmonitoring[a-z0-9_-]*|ajaxonline[a-z0-9_-]*)\/?$/i.test(
       lower
     )
   );
+}
+
+export interface DataTableAjaxRequestSpec {
+  url: string;
+  method: "GET" | "POST";
+}
+
+function detectDataTableMethodNearIndex(rawHtml: string, matchIndex: number, matchedText: string): "GET" | "POST" {
+  const start = Math.max(0, matchIndex - 260);
+  const end = Math.min(rawHtml.length, matchIndex + matchedText.length + 260);
+  const window = rawHtml.slice(start, end);
+  if (/["']?(?:type|method|sServerMethod)["']?\s*:\s*["']POST["']/i.test(window) || /\$\.post\s*\(/i.test(matchedText)) {
+    return "POST";
+  }
+  return "GET";
 }
 
 export function extractClientListPaginationUrls(
@@ -2280,11 +2587,11 @@ export function extractClientListPaginationUrls(
   return Array.from(urls);
 }
 
-export function extractClientDataTableAjaxUrls(
+export function extractClientDataTableAjaxRequests(
   rawHtml: string,
   baseUrl: string
-): string[] {
-  const urls = new Set<string>();
+): DataTableAjaxRequestSpec[] {
+  const byUrl = new Map<string, DataTableAjaxRequestSpec>();
   let base: URL;
   try {
     base = new URL(baseUrl);
@@ -2292,9 +2599,10 @@ export function extractClientDataTableAjaxUrls(
     return [];
   }
   const patterns = [
-    /["']?(?:ajax|url|sAjaxSource)["']?\s*:\s*["']([^"']*(?:macresellerclient|getclient|loadclient|clientlist|getlegacyclients|client\/index|client\/list)[^"']*)["']/gi,
+    /["']?(?:ajax|url|sAjaxSource)["']?\s*:\s*["']([^"']*(?:macresellerclient|getclient|loadclient|clientlist|getlegacyclients|ajax[a-z0-9_-]*|client\/index|client\/list)[^"']*)["']/gi,
     /["']sAjaxSource["']\s*:\s*["']([^"']+)["']/gi,
-    /["']?ajax["']?\s*:\s*\{\s*["']?url["']?\s*:\s*["']([^"']+)["']/gi,
+    /["']?ajax["']?\s*:\s*\{[^}]{0,400}?["']?url["']?\s*:\s*["']([^"']+)["']/gi,
+    /\$\.post\(\s*["']([^"']+)["']/gi,
   ];
   for (const regex of patterns) {
     for (const match of rawHtml.matchAll(regex)) {
@@ -2307,20 +2615,36 @@ export function extractClientDataTableAjaxUrls(
         if (!isSafeReadOnlyClientPath(resolved.pathname)) {
           continue;
         }
-        urls.add(resolved.toString());
+        const finalUrl = resolved.toString();
+        const detectedMethod = detectDataTableMethodNearIndex(
+          rawHtml,
+          match.index ?? 0,
+          match[0] || ""
+        );
+        const existing = byUrl.get(finalUrl);
+        if (!existing || detectedMethod === "POST") {
+          byUrl.set(finalUrl, { url: finalUrl, method: detectedMethod });
+        }
       } catch {
         // Ignore malformed URLs
       }
     }
   }
-  return Array.from(urls).slice(0, 3);
+  return Array.from(byUrl.values()).slice(0, 3);
 }
 
-export function extractMonitoringDataTableAjaxUrls(
+export function extractClientDataTableAjaxUrls(
   rawHtml: string,
   baseUrl: string
 ): string[] {
-  const urls = new Set<string>();
+  return extractClientDataTableAjaxRequests(rawHtml, baseUrl).map((spec) => spec.url);
+}
+
+export function extractMonitoringDataTableAjaxRequests(
+  rawHtml: string,
+  baseUrl: string
+): DataTableAjaxRequestSpec[] {
+  const byUrl = new Map<string, DataTableAjaxRequestSpec>();
   let base: URL;
   try {
     base = new URL(baseUrl);
@@ -2328,9 +2652,10 @@ export function extractMonitoringDataTableAjaxUrls(
     return [];
   }
   const patterns = [
-    /["']?(?:ajax|url|sAjaxSource)["']?\s*:\s*["']([^"']*(?:macresellermonitoring|monitoring|getactive|getonline|onlineclient|loadmonitoring)[^"']*)["']/gi,
+    /["']?(?:ajax|url|sAjaxSource)["']?\s*:\s*["']([^"']*(?:macresellermonitoring|monitoring|getactive|getonline|onlineclient|loadmonitoring|ajax[a-z0-9_-]*)[^"']*)["']/gi,
     /["']sAjaxSource["']\s*:\s*["']([^"']+)["']/gi,
-    /["']?ajax["']?\s*:\s*\{\s*["']?url["']?\s*:\s*["']([^"']+)["']/gi,
+    /["']?ajax["']?\s*:\s*\{[^}]{0,400}?["']?url["']?\s*:\s*["']([^"']+)["']/gi,
+    /\$\.post\(\s*["']([^"']+)["']/gi,
   ];
   for (const regex of patterns) {
     for (const match of rawHtml.matchAll(regex)) {
@@ -2343,13 +2668,29 @@ export function extractMonitoringDataTableAjaxUrls(
         if (!isSafeReadOnlyMonitoringPath(resolved.pathname)) {
           continue;
         }
-        urls.add(resolved.toString());
+        const finalUrl = resolved.toString();
+        const detectedMethod = detectDataTableMethodNearIndex(
+          rawHtml,
+          match.index ?? 0,
+          match[0] || ""
+        );
+        const existing = byUrl.get(finalUrl);
+        if (!existing || detectedMethod === "POST") {
+          byUrl.set(finalUrl, { url: finalUrl, method: detectedMethod });
+        }
       } catch {
         // Ignore malformed URLs
       }
     }
   }
-  return Array.from(urls).slice(0, 3);
+  return Array.from(byUrl.values()).slice(0, 3);
+}
+
+export function extractMonitoringDataTableAjaxUrls(
+  rawHtml: string,
+  baseUrl: string
+): string[] {
+  return extractMonitoringDataTableAjaxRequests(rawHtml, baseUrl).map((spec) => spec.url);
 }
 
 export function extractMonitoringPaginationUrls(
