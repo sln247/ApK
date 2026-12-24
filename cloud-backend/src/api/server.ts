@@ -7,7 +7,8 @@ import { CloudSyncEngine, isPanelAuthError } from "../sync/syncEngine";
 import { assertSafePanelUrl, isMasterKeyConfigured } from "../crypto/vault";
 import { IspPanelClient, PanelDiagnosticError } from "../panel/ispPanelClient";
 import { isSupportedAppId, UpdateManager } from "../updates/updateManager";
-import { AutopilotTaskQueue, verifyWorkerServiceSecret } from "../autopilot/taskQueue";
+import { AutopilotTaskQueue } from "../autopilot/taskQueue";
+import { verifyGitHubActionsOidcToken } from "../autopilot/githubOidc";
 
 export interface AuthenticatedUser {
   uid: string;
@@ -60,10 +61,21 @@ export function createCloudConnectApp(deps: {
     if (Buffer.byteLength(secret, "utf8") < 32) return null;
     return new AutopilotTaskQueue(deps.db, secret);
   };
-  const isAuthorizedWorker = (req: Request): boolean => {
-    const expected = (process.env.CLOUD_AUTOPILOT_WORKER_SECRET || "").trim();
-    const provided = String(req.headers["x-worker-service-token"] || "").trim();
-    return verifyWorkerServiceSecret(provided, expected);
+  const isAuthorizedWorker = async (req: Request): Promise<boolean> => {
+    const token = String(req.headers.authorization || "").startsWith("Bearer ")
+      ? String(req.headers.authorization || "").slice(7).trim()
+      : "";
+    try {
+      await verifyGitHubActionsOidcToken(token, {
+        audience: (process.env.CLOUD_AUTOPILOT_OIDC_AUDIENCE || "").trim(),
+        repository: (process.env.CLOUD_AUTOPILOT_OIDC_REPOSITORY || "").trim(),
+        ref: (process.env.CLOUD_AUTOPILOT_OIDC_REF || "").trim(),
+        workflowRef: (process.env.CLOUD_AUTOPILOT_OIDC_WORKFLOW_REF || "").trim()
+      });
+      return true;
+    } catch {
+      return false;
+    }
   };
 
   const isValidCiPublishToken = (req: Request): boolean => {
@@ -231,7 +243,7 @@ export function createCloudConnectApp(deps: {
   });
 
   app.get("/internal/v1/autopilot/tasks/claim", async (req: Request, res: Response) => {
-    if (!isAuthorizedWorker(req)) {
+    if (!(await isAuthorizedWorker(req))) {
       res.status(401).json({ error: "Worker authentication required." });
       return;
     }
