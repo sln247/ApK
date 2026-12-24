@@ -41,7 +41,8 @@ const SENSITIVE_RESULT_KEY = /password|passwd|secret|token|credential|api_?key|a
 
 /** Reject sensitive values at the API boundary, even if a worker adapter regresses. */
 export function containsSensitiveAutopilotResultKey(value: unknown, depth = 0): boolean {
-  if (depth > 12 || value === null || typeof value !== "object") return false;
+  if (depth > 12) return true;
+  if (value === null || typeof value !== "object") return false;
   if (Array.isArray(value)) return value.some((item) => containsSensitiveAutopilotResultKey(item, depth + 1));
   return Object.entries(value as Record<string, unknown>).some(([key, child]) =>
     SENSITIVE_RESULT_KEY.test(key.replace(/[^a-z0-9]+/gi, "_")) ||
