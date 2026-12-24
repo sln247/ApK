@@ -420,9 +420,7 @@ export class CloudSyncEngine {
     const activePanelSnapshot = await panelRef.get();
     const previousActiveBatchId = String(activePanelSnapshot.get("lastSyncBatchId") || "");
     const previousLastSuccessfulAtMs = Number(
-      activePanelSnapshot.get("lastSuccessfulSnapshotAtMs") ||
-        activePanelSnapshot.get("lastSyncAtMs") ||
-        0
+      activePanelSnapshot.get("lastSuccessfulSnapshotAtMs") || 0
     );
 
     let batch = this.db.batch();
