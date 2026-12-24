@@ -2807,6 +2807,7 @@ test("extractSubscribersFromHtmlWithDiagnostics fixes row HTML alignment, scans 
     <a class="page-link" href="/MACResellerClient/Index?page=2">2</a>
     <a class="page-link" href="https://evil.example/MACResellerClient/Index?page=3">Evil</a>
     <a href="/MACResellerClient/Details/55?page=2">Details</a>
+    <a href="/MACResellerClient/IndividualMacAddressCheck/?id=55&page=2">MAC validation, not pagination</a>
     <a href="/Account/Logoff?page=2">Logout</a>
   `;
   const pageUrls = extractClientListPaginationUrls(navHtml, "https://panel.example", "/MACResellerClient/Index");
