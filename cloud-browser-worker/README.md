@@ -33,3 +33,11 @@ The package must be built and tested independently. Do not add it to the Render 
 - These checks supplement, and do not replace, the existing exact-origin allowlist.
 - Residual limitation: Chromium's connection-time DNS lookup can theoretically differ from the preflight result (DNS rebinding/time-of-check-to-time-of-use). Production enablement still requires network-level egress enforcement or DNS pinning/proxy controls, plus review of redirects and browser subresources.
 - Added address-policy unit tests and expanded the worker test command to include all compiled test files.
+
+## Signed task lease verification (2026-12-24)
+
+- Added HMAC-SHA256 verification for short-lived Cloud Connect worker leases.
+- Claims bind task ID, panel ID, account ID, authorized origin, issue/expiry timestamps and nonce.
+- Rejects weak signing secrets, malformed claims, altered signatures, expired leases, future-issued leases and leases longer than five minutes.
+- Signature comparison uses constant-time comparison.
+- IMPORTANT: this is worker-side verification only. Cloud Connect lease issuance, durable single-use nonce/replay prevention, authenticated task polling and result acknowledgement are not implemented yet. Do not enable the worker in production until those server-side controls exist.
