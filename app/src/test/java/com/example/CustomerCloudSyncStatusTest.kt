@@ -50,6 +50,36 @@ class CustomerCloudSyncStatusTest {
     }
 
     @Test
+    fun incompleteNonEmptyEndpointSnapshot_isRejectedBeforeCacheReplacement() {
+        val reason = PppoeClientListSyncService.resolveIncompleteEndpointSnapshotReason(
+            isComplete = false,
+            completenessReason = "CLIENT_PAGE_FETCH_ERROR",
+            subscriberCount = 17
+        )
+        assertNotNull(reason)
+        assertTrue(reason!!.contains("CLIENT_PAGE_FETCH_ERROR"))
+        assertTrue(reason.contains("cache preserved", ignoreCase = true))
+    }
+
+    @Test
+    fun completeEndpointSnapshot_isAcceptedAndEmptySnapshotIsNotTreatedAsPartial() {
+        assertNull(
+            PppoeClientListSyncService.resolveIncompleteEndpointSnapshotReason(
+                isComplete = true,
+                completenessReason = "COMPLETE",
+                subscriberCount = 52
+            )
+        )
+        assertNull(
+            PppoeClientListSyncService.resolveIncompleteEndpointSnapshotReason(
+                isComplete = false,
+                completenessReason = "EMPTY_CLIENT_LIST",
+                subscriberCount = 0
+            )
+        )
+    }
+
+    @Test
     fun panelLinkAndAjaxExtractors_blockActionEndpointsAndAllowReadOnlyEndpoints() = runTest {
         val baseClientUrl = "https://rocketinternet.ispdigital.cloud/MACResellerClient/Index"
         val html = """
