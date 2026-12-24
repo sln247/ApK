@@ -16,3 +16,12 @@ Phase C foundation only. This is not yet a runnable production worker:
 `npm install`, `npx playwright install --with-deps chromium`, `npm run typecheck`, `npm run build`.
 
 The package must be built and tested independently. Do not add it to the Render Free service or enable a production workflow yet.
+
+## Phase C progress update (2026-12-24)
+
+- Added `PageMonitor`: keeps one Playwright Page open per registered page in a supplied authenticated BrowserContext, reloads each page on its own bounded timer, and emits DOM-only structured snapshots.
+- Added record-level change classification (added, modified, unchanged, missing). Missing is diagnostic only; it is not an instruction to delete or deactivate a subscriber.
+- Added same-origin navigation discovery for menu anchors, with conservative filtering of mutation, logout, payment and account-management paths.
+- Generic table extraction still marks every result incomplete. Page-specific adapters must prove pagination and completeness before any result can enter CloudSyncEngine.
+- BrowserContext authentication/bootstrap, worker lease protocol, persistent registry, Cloud Connect ingestion and actual page-specific adapters remain blocked/pending. No live ISP session is used.
+- CI workflow is active in GitHub, but no workflow run/status has been returned for the feature commits yet. Build/test status is therefore unverified.
