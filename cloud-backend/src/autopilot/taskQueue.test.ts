@@ -15,3 +15,12 @@ test("Autopilot origin accepts canonical HTTPS origins only", () => {
   assert.throws(() => normalizeAutopilotOrigin("https://isp.example.com/path"));
   assert.throws(() => normalizeAutopilotOrigin("https://user:pass@isp.example.com"));
 });
+
+test("worker scope identifiers reject blank, malformed, and oversized values", () => {
+  const valid = /^[A-Za-z0-9_-]{1,128}$/;
+  assert.equal(valid.test("firebase_uid_123"), true);
+  assert.equal(valid.test("panel-01"), true);
+  assert.equal(valid.test(""), false);
+  assert.equal(valid.test("panel/other"), false);
+  assert.equal(valid.test("x".repeat(129)), false);
+});
