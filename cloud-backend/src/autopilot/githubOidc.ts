@@ -45,7 +45,7 @@ function decodePart(value: string): Record<string, unknown> {
 
 async function getSigningKey(kid: string, fetcher: OidcFetch, nowMs: number): Promise<JsonWebKey> {
   if (!cachedKeys || cachedKeys.expiresAtMs <= nowMs) {
-    const response = await fetcher(JWKS_URL, { headers: { accept: "application/json" } });
+    const response = await fetcher(JWKS_URL, { headers: { accept: "application/json" }, signal: AbortSignal.timeout(5000) });
     if (!response.ok) throw new Error("GitHub OIDC signing keys are unavailable.");
     const body = await response.json() as JwkSet;
     if (!Array.isArray(body.keys) || body.keys.length < 1 || body.keys.length > 20) {
@@ -89,14 +89,15 @@ export async function verifyGitHubActionsOidcToken(
   const notBefore = claims.nbf === undefined ? 0 : Number(claims.nbf);
   const audiences = Array.isArray(claims.aud) ? claims.aud : [claims.aud];
   if (claims.iss !== ISSUER || !audiences.includes(policy.audience) ||
-      !Number.isFinite(issuedAt) || !Number.isFinite(expiresAt) ||
+      !Number.isFinite(issuedAt) || !Number.isFinite(expiresAt) || !Number.isFinite(notBefore) ||
       issuedAt > nowSeconds + MAX_CLOCK_SKEW_SECONDS ||
       nowSeconds - issuedAt > MAX_TOKEN_AGE_SECONDS ||
       expiresAt <= nowSeconds - MAX_CLOCK_SKEW_SECONDS ||
       (notBefore > 0 && notBefore > nowSeconds + MAX_CLOCK_SKEW_SECONDS)) {
     throw new Error("GitHub OIDC token claims are expired or invalid.");
   }
-  if (claims.repository !== policy.repository || claims.ref !== policy.ref ||
+  if (claims.sub !== `repo:${policy.repository}:ref:${policy.ref}` ||
+      claims.repository !== policy.repository || claims.ref !== policy.ref ||
       claims.workflow_ref !== policy.workflowRef) {
     throw new Error("GitHub OIDC token is not from the authorized repository workflow.");
   }
