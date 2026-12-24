@@ -5,9 +5,7 @@ import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.google.firebase.firestore.FirebaseFirestoreException
-import com.rocketisp.customer.data.CachedIspTelemetrySnapshot
 import com.rocketisp.customer.data.CustomerPortalRepository
-import com.rocketisp.customer.data.CustomerSessionPrefs
 import com.rocketisp.customer.data.IspTelemetryResolver
 import com.rocketisp.customer.data.IspTelemetrySnapshot
 import com.rocketisp.customer.data.PppoeClaimUtils
