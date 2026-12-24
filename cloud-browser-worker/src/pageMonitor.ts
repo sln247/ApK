@@ -90,7 +90,7 @@ async function readRocketClientListAcrossPages(
   if (!first?.recognized) return first;
   const records = new Map(first.records.map((record) => [record.recordKey, record]));
   const visited = new Set<string>([firstPage.url()]);
-  const queue = [...(firstPage ? (await readRocketClientList(firstPage))?.records && firstPage.url() ? [] : [] : [])];
+  const queue: string[] = [];
   const firstDomLinks = await firstPage.evaluate(() =>
     Array.from(document.querySelectorAll(".dataTables_paginate a,[aria-label*='page' i]"))
       .map((node) => (node as HTMLAnchorElement).href).filter(Boolean)
