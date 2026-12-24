@@ -1,0 +1,19 @@
+{
+  "name": "rocket-cloud-autopilot-browser-worker",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Ephemeral Playwright browser worker for Rocket Cloud Connect",
+  "engines": { "node": ">=20" },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "build": "tsc",
+    "test": "node --test dist-test/*.test.js"
+  },
+  "dependencies": {
+    "playwright": "1.57.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "typescript": "^5.7.2"
+  }
+}
