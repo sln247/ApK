@@ -67,10 +67,6 @@ class CustomerPortalViewModel(
 
     private val refreshTrigger = MutableStateFlow(0)
     private val normalizedFallbackKey: String = PppoeClaimUtils.normalizeSubscriberKey(fallbackSubscriberKey)
-    private val lastKnownProfile = MutableStateFlow<BillingProfile?>(
-        appContext?.let { CustomerSessionPrefs.loadCachedBillingProfile(it, currentUserId) }
-    )
-
     private val rawBillingProfileState: StateFlow<CustomerUiState<BillingProfile?>> =
         refreshTrigger.flatMapLatest {
             repository.observeBillingProfile(currentUserId)
@@ -104,32 +100,26 @@ class CustomerPortalViewModel(
             initialValue = null
         )
 
-    private val cachedNotices = MutableStateFlow<List<IspNotice>>(
-        appContext?.let { CustomerSessionPrefs.loadCachedNotices(it) }.orEmpty()
-    )
     private val _hasLiveNoticeSnapshot = MutableStateFlow(false)
     val hasLiveNoticeSnapshot: StateFlow<Boolean> = _hasLiveNoticeSnapshot.asStateFlow()
 
     val activeNotices: StateFlow<List<IspNotice>> =
         refreshTrigger.flatMapLatest {
             repository.observeNotices()
-                .onEach { allNotices ->
-                    cachedNotices.value = allNotices
-                    _hasLiveNoticeSnapshot.value = true
-                    appContext?.let { CustomerSessionPrefs.saveCachedNotices(it, allNotices) }
-                }
+                .onEach { _hasLiveNoticeSnapshot.value = true }
                 .map { allNotices ->
                     allNotices.filter { it.active && it.title.isNotBlank() }
                 }
                 .catch { error ->
                     if (error is CancellationException) throw error
+                    _hasLiveNoticeSnapshot.value = false
                     Log.w(TAG, "Error observing notices", error)
-                    emit(cachedNotices.value.filter { it.active && it.title.isNotBlank() })
+                    emit(emptyList())
                 }
         }.stateIn(
             scope = viewModelScope,
             started = SharingStarted.Eagerly,
-            initialValue = cachedNotices.value.filter { it.active && it.title.isNotBlank() }
+            initialValue = emptyList()
         )
 
     val effectiveSubscriberKey: StateFlow<String> =
@@ -162,13 +152,6 @@ class CustomerPortalViewModel(
                 initialValue = null
             )
 
-    private val cachedTelemetryByKey = MutableStateFlow<CachedIspTelemetrySnapshot?>(
-        appContext?.let { ctx ->
-            val key = normalizedFallbackKey
-            if (key.isNotBlank()) CustomerSessionPrefs.loadCachedIspTelemetry(ctx, currentUserId, key) else null
-        }
-    )
-
     private val telemetryTicker = flow {
         emit(System.currentTimeMillis())
         while (currentCoroutineContext().isActive) {
@@ -178,74 +161,41 @@ class CustomerPortalViewModel(
     }
 
     val ispTelemetryState: StateFlow<IspTelemetrySnapshot> =
-        combine(effectiveSubscriberKey, syncedSubscriber, telemetryTicker) { key, synced, nowMs ->
-            val activeKey = synced?.subscriberKey?.takeIf { it.isNotBlank() } ?: key
-            var currentCached = cachedTelemetryByKey.value
-            if (appContext != null && activeKey.isNotBlank() &&
-                (currentCached == null || currentCached.subscriberKey != activeKey)
-            ) {
-                currentCached = CustomerSessionPrefs.loadCachedIspTelemetry(appContext, currentUserId, activeKey)
-                cachedTelemetryByKey.value = currentCached
-            }
-            if (synced != null && activeKey.isNotBlank()) {
-                val updatedCache = IspTelemetryResolver.updateCachedSnapshot(currentCached, synced, nowMs)
-                if (updatedCache != null && updatedCache != currentCached) {
-                    cachedTelemetryByKey.value = updatedCache
-                    appContext?.let { ctx ->
-                        CustomerSessionPrefs.saveCachedIspTelemetry(ctx, currentUserId, activeKey, updatedCache)
-                    }
-                    currentCached = updatedCache
-                }
-            }
-            IspTelemetryResolver.resolve(synced = synced, cached = currentCached, nowMs = nowMs)
+        combine(syncedSubscriber, telemetryTicker) { synced, nowMs ->
+            // Live ISP telemetry is rendered directly from Cloud Connect; no device cache is retained.
+            IspTelemetryResolver.resolve(synced = synced, cached = null, nowMs = nowMs)
         }.stateIn(
             scope = viewModelScope,
             started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
             initialValue = IspTelemetryResolver.resolve(
                 synced = null,
-                cached = cachedTelemetryByKey.value,
+                cached = null,
                 nowMs = System.currentTimeMillis()
             )
         )
 
     val billingProfileState: StateFlow<CustomerUiState<BillingProfile?>> =
         combine(rawBillingProfileState, syncedSubscriber, ispPublicConfig) { rawState, synced, config ->
-            val cached = lastKnownProfile.value
-            val resolved: CustomerUiState<BillingProfile?> = when (rawState) {
-                is CustomerUiState.Loading -> {
-                    when {
-                        synced != null -> CustomerUiState.Success(synthesizeBillingProfile(currentUserId, synced, config))
-                        cached != null -> CustomerUiState.Success(mergeSyncedBillingProfile(cached, null, config))
-                        else -> CustomerUiState.Loading
-                    }
-                }
-                is CustomerUiState.Error -> {
-                    when {
-                        synced != null -> CustomerUiState.Success(synthesizeBillingProfile(currentUserId, synced, config))
-                        cached != null -> CustomerUiState.Success(mergeSyncedBillingProfile(cached, null, config))
-                        else -> rawState
-                    }
-                }
+            when (rawState) {
+                is CustomerUiState.Loading ->
+                    if (synced != null) CustomerUiState.Success(synthesizeBillingProfile(currentUserId, synced, config))
+                    else CustomerUiState.Loading
+                is CustomerUiState.Error ->
+                    if (synced != null) CustomerUiState.Success(synthesizeBillingProfile(currentUserId, synced, config))
+                    else rawState
                 is CustomerUiState.Success -> {
                     val base = rawState.data
                     when {
                         base != null -> CustomerUiState.Success(mergeSyncedBillingProfile(base, synced, config))
                         synced != null -> CustomerUiState.Success(synthesizeBillingProfile(currentUserId, synced, config))
-                        cached != null && normalizedFallbackKey.isNotBlank() ->
-                            CustomerUiState.Success(mergeSyncedBillingProfile(cached, null, config))
                         else -> CustomerUiState.Success(null)
                     }
                 }
             }
-            if (resolved is CustomerUiState.Success && resolved.data != null) {
-                lastKnownProfile.value = resolved.data
-                appContext?.let { CustomerSessionPrefs.saveCachedBillingProfile(it, currentUserId, resolved.data) }
-            }
-            resolved
         }.stateIn(
             scope = viewModelScope,
             started = SharingStarted.Eagerly,
-            initialValue = lastKnownProfile.value?.let { CustomerUiState.Success(it) } ?: CustomerUiState.Loading
+            initialValue = CustomerUiState.Loading
         )
 
     val paymentsState: StateFlow<CustomerUiState<List<MfsPayment>>> =
