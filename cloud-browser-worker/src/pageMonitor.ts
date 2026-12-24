@@ -109,6 +109,10 @@ export class PageMonitor {
     const enabled = registry.filter((entry) => entry.enabled);
     if (enabled.length > maxPages) throw new Error("Registered page limit exceeded.");
     for (const item of enabled) {
+      if (this.stopped || Date.now() >= this.options.leaseExpiresAtMs) {
+        await this.stop();
+        break;
+      }
       const target = assertAllowedNavigation(item.url, this.options.authorizedOrigin);
       const interval = item.refreshIntervalMs || this.options.defaultIntervalMs;
       if (!Number.isFinite(interval) || interval < MIN_INTERVAL_MS || interval > MAX_INTERVAL_MS) {
@@ -164,7 +168,8 @@ export class PageMonitor {
     const url = assertAllowedNavigation(page.url(), this.options.authorizedOrigin).toString();
     const title = await page.title();
     const authRequired = await page.locator('input[type="password"]').count() > 0;
-    const clientList = authRequired ? null : await readRocketClientList(page);\n    const records = authRequired ? [] : clientList?.recognized ? clientList.records : await readTableRecords(page);
+    const clientList = authRequired ? null : await readRocketClientList(page);
+    const records = authRequired ? [] : clientList?.recognized ? clientList.records : await readTableRecords(page);
     const unique = new Set(records.map((record) => record.recordKey));
     const structurallyValid = records.length > 0 && unique.size === records.length;
     const complete = false; // A page-specific adapter must prove pagination/completeness.
@@ -184,8 +189,9 @@ export class PageMonitor {
         pageId: item.pageId,
         state: authRequired ? "AUTH_REQUIRED" : "INCOMPLETE",
         url, title, collectedAtMs, complete,
-        expectedCount: records.length, extractedCount: records.length,
+        expectedCount: clientList?.expectedTotal ?? records.length, extractedCount: records.length,
         reason: authRequired ? "Session expired; authentication required." :
+          clientList?.recognized ? clientList.reason :
           structurallyValid ? "Generic DOM extraction cannot establish full page completeness." :
           "No stable-ID table records or duplicate record keys; page-specific adapter required."
       }
