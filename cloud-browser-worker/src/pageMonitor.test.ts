@@ -75,3 +75,19 @@ test("Rocket Client List adapter fails closed on wrong table or missing identity
   assert.equal(missingId.recognized, false);
   assert.equal(missingId.complete, false);
 });
+
+test("DataTables start offsets are not counted as distinct page numbers", () => {
+  const result = parseRocketClientListPage({
+    tableId: "tblMACResellerClients",
+    headers: ["ID/IP", "Client Name"],
+    rows: [["u1", "Synthetic"]],
+    infoText: "Showing 1 to 1 of 52 entries",
+    paginationLinks: [
+      "https://panel.example.com/MACResellerClient/Index?iDisplayStart=25",
+      "https://panel.example.com/MACResellerClient/Index?iDisplayStart=50"
+    ]
+  });
+  assert.equal(result.observedPageCount, 0);
+  assert.equal(result.hasPagination, true);
+  assert.equal(result.complete, false);
+});
