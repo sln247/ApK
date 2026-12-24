@@ -124,7 +124,7 @@ export async function collectRegisteredPages(task: BrowserTask): Promise<PageExt
       if (loginForm > 0) {
         output.push({
           pageId: item.pageId, canonicalUrl: finalUrl, pageTitle: title, collectedAtMs: Date.now(),
-          schemaVersion: 1, canonicalHash: "", records: [],
+          schemaVersion: 1, canonicalHash: hashRecords([]), records: [],
           diagnostics: { pageId: item.pageId, state: "AUTH_REQUIRED", url: finalUrl, title,
             collectedAtMs: Date.now(), complete: false, expectedCount: 0, extractedCount: 0,
             reason: "Authentication page detected; extraction rejected." }
