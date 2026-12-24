@@ -128,11 +128,15 @@ export class AutopilotTaskQueue {
     return taskRef.id;
   }
 
-  async claimNext(nowMs = Date.now()): Promise<AutopilotTaskLease | null> {
-    const queued = await this.db.collectionGroup(TASK_COLLECTION)
-      .where("state", "==", "QUEUED").limit(20).get();
-    const expired = await this.db.collectionGroup(TASK_COLLECTION)
-      .where("state", "==", "LEASED").limit(20).get();
+  async claimNext(accountId: string, panelId: string, nowMs = Date.now()): Promise<AutopilotTaskLease | null> {
+    if (!/^[A-Za-z0-9_-]{1,128}$/.test(accountId) ||
+        !/^[A-Za-z0-9_-]{1,128}$/.test(panelId)) {
+      throw new Error("A valid worker account and panel scope is required.");
+    }
+    // Never use a collection-group query here: a worker is pinned to one panel.
+    const scopedTasks = taskCollection(this.db, accountId, panelId);
+    const queued = await scopedTasks.where("state", "==", "QUEUED").limit(20).get();
+    const expired = await scopedTasks.where("state", "==", "LEASED").limit(20).get();
     const candidates = [...queued.docs, ...expired.docs]
       .filter((doc) => doc.get("state") === "QUEUED" ||
         Number(doc.get("leaseExpiresAtMs") || 0) <= nowMs)
