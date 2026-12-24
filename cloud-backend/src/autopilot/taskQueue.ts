@@ -157,6 +157,81 @@ export class AutopilotTaskQueue {
     return null;
   }
 
+  async submitResult(params: {
+    accountId: string;
+    panelId: string;
+    taskId: string;
+    nonce: string;
+    signature: string;
+    result: unknown;
+  }): Promise<boolean> {
+    const ref = taskCollection(this.db, params.accountId, params.panelId).doc(params.taskId);
+    const serialized = JSON.stringify(params.result);
+    if (!serialized || Buffer.byteLength(serialized, "utf8") > 1_000_000) {
+      throw new Error("Autopilot result exceeds the 1 MB payload limit.");
+    }
+    const payload = params.result as {
+      protocolVersion?: unknown;
+      taskId?: unknown;
+      panelId?: unknown;
+      pages?: unknown;
+    };
+    if (!payload || payload.protocolVersion !== 1 || payload.taskId !== params.taskId ||
+        payload.panelId !== params.panelId || !Array.isArray(payload.pages) ||
+        payload.pages.length < 1 || payload.pages.length > 40) {
+      throw new Error("Invalid Autopilot result contract.");
+    }
+    for (const page of payload.pages as Array<Record<string, unknown>>) {
+      if (!page || typeof page !== "object" || page.complete !== false ||
+          typeof page.pageId !== "string" || page.pageId.length > 80 ||
+          typeof page.canonicalUrl !== "string" || typeof page.canonicalHash !== "string" ||
+          !Array.isArray(page.records) || page.records.length > 5000) {
+        throw new Error("Only bounded, explicitly incomplete diagnostic results are accepted.");
+      }
+      const pageUrl = new URL(page.canonicalUrl);
+      const taskOrigin = await ref.get().then((snap) => String(snap.get("authorizedOrigin") || ""));
+      if (pageUrl.origin !== taskOrigin || pageUrl.protocol !== "https:") {
+        throw new Error("Result page URL is outside the authorized panel origin.");
+      }
+    }
+    return this.db.runTransaction(async (tx) => {
+      const snap = await tx.get(ref);
+      if (!snap.exists || snap.get("state") !== "LEASED" ||
+          snap.get("leaseNonce") !== params.nonce ||
+          Number(snap.get("leaseExpiresAtMs") || 0) <= Date.now()) return false;
+      const claims = {
+        protocolVersion: 1 as const,
+        taskId: params.taskId,
+        accountId: params.accountId,
+        panelId: params.panelId,
+        authorizedOrigin: String(snap.get("authorizedOrigin")),
+        issuedAtMs: Number(snap.get("leaseIssuedAtMs")),
+        expiresAtMs: Number(snap.get("leaseExpiresAtMs")),
+        nonce: params.nonce
+      };
+      const expected = Buffer.from(signClaims(claims, this.signingSecret), "hex");
+      const provided = Buffer.from(params.signature, "hex");
+      if (expected.length !== provided.length || !timingSafeEqual(expected, provided)) return false;
+      const resultRef = ref.collection("results").doc("latest");
+      tx.set(resultRef, {
+        taskId: params.taskId,
+        accountId: params.accountId,
+        panelId: params.panelId,
+        receivedAtMs: Date.now(),
+        result: params.result,
+        authoritative: false,
+        completeness: "INCOMPLETE_DIAGNOSTICS_ONLY"
+      });
+      tx.update(ref, {
+        state: "COMPLETED",
+        resultStatus: "INCOMPLETE_DIAGNOSTICS_ONLY",
+        completedAtMs: Date.now(),
+        updatedAt: FieldValue.serverTimestamp()
+      });
+      return true;
+    });
+  }
+
   async acknowledge(params: {
     accountId: string;
     panelId: string;
