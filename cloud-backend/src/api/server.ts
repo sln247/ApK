@@ -241,7 +241,13 @@ export function createCloudConnectApp(deps: {
       return;
     }
     try {
-      const lease = await queue.claimNext();
+      const workerAccountId = (process.env.CLOUD_AUTOPILOT_WORKER_ACCOUNT_ID || "").trim();
+      const workerPanelId = (process.env.CLOUD_AUTOPILOT_WORKER_PANEL_ID || "").trim();
+      if (!workerAccountId || !workerPanelId) {
+        res.status(503).json({ error: "Worker account and panel scope are not configured." });
+        return;
+      }
+      const lease = await queue.claimNext(workerAccountId, workerPanelId);
       res.set("Cache-Control", "no-store");
       res.json({ ok: true, lease });
     } catch {
