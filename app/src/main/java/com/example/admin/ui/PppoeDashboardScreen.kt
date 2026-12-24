@@ -1552,7 +1552,6 @@ private fun DashboardMetricsStrip(
                     stringResource(R.string.dashboard_snapshot_awaiting_banner)
                 else -> {
                     val effectiveTs = uiState.lastSuccessfulSnapshotAtMs
-                        .takeIf { it > 0L } ?: uiState.panelLastSyncAtMs
                     val lastSyncSuffix = buildString {
                         if (uiState.snapshotAgeLabel.isNotBlank() || effectiveTs > 0L) {
                             append(" (")
