@@ -66,7 +66,7 @@ export function parseRocketClientListPage(input: ClientListDomPage): ClientListP
   const pageNumbers = links.flatMap((href) => {
     try {
       const url = new URL(href, "https://panel.invalid");
-      return ["page", "p", "iDisplayStart"].flatMap((key) => {
+      return ["page", "p"].flatMap((key) => {
         const raw = url.searchParams.get(key);
         const parsed = raw === null ? null : Number(raw);
         return parsed !== null && Number.isSafeInteger(parsed) && parsed >= 0 ? [parsed] : [];
