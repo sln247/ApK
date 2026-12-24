@@ -37,6 +37,17 @@ const LEASE_MS = 5 * 60 * 1000;
 const MAX_ATTEMPTS = 5;
 const TASK_COLLECTION = "autopilot_tasks";
 
+const SENSITIVE_RESULT_KEY = /(?:^|_)(?:password|passwd|secret|token|credential|api_?key|authorization|cookie|session)(?:$|_)/i;
+
+/** Reject sensitive values at the API boundary, even if a worker adapter regresses. */
+export function containsSensitiveAutopilotResultKey(value: unknown, depth = 0): boolean {
+  if (depth > 12 || value === null || typeof value !== "object") return false;
+  if (Array.isArray(value)) return value.some((item) => containsSensitiveAutopilotResultKey(item, depth + 1));
+  return Object.entries(value as Record<string, unknown>).some(([key, child]) =>
+    SENSITIVE_RESULT_KEY.test(key.replace(/[^a-z0-9]+/gi, "_")) ||
+    containsSensitiveAutopilotResultKey(child, depth + 1));
+}
+
 export function isValidAutopilotWorkerScope(accountId: string, panelId: string): boolean {
   return /^[A-Za-z0-9_-]{1,128}$/.test(accountId) &&
     /^[A-Za-z0-9_-]{1,128}$/.test(panelId);
@@ -219,6 +230,9 @@ export class AutopilotTaskQueue {
     const serialized = JSON.stringify(params.result);
     if (!serialized || Buffer.byteLength(serialized, "utf8") > 1_000_000) {
       throw new Error("Autopilot result exceeds the 1 MB payload limit.");
+    }
+    if (containsSensitiveAutopilotResultKey(params.result)) {
+      throw new Error("Autopilot diagnostic results must not contain credential or session fields.");
     }
     const payload = params.result as {
       protocolVersion?: unknown;
