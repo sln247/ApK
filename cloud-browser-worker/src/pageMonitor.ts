@@ -48,7 +48,10 @@ async function readTableRecords(page: Page): Promise<StructuredRecord[]> {
           .map((node) => (node.textContent || "").trim());
         if (!cells.some(Boolean)) continue;
         const fields: Record<string, string | number | boolean | null> = {};
-        cells.forEach((value, index) => {\n          const header = headers[index] || `column_${index + 1}`;\n          if (!/(password|passwd|secret|token|credential|api.?key)/i.test(header)) fields[header] = value;\n        });
+        cells.forEach((value, index) => {
+          const header = headers[index] || `column_${index + 1}`;
+          if (!/(password|passwd|secret|token|credential|api.?key)/i.test(header)) fields[header] = value;
+        });
         const child = tr.querySelector("[data-id],[data-key]");
         const stable = tr.getAttribute("data-id") || tr.getAttribute("data-key") ||
           child?.getAttribute("data-id") || child?.getAttribute("data-key");
