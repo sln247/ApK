@@ -41,3 +41,11 @@ The package must be built and tested independently. Do not add it to the Render 
 - Rejects weak signing secrets, malformed claims, altered signatures, expired leases, future-issued leases and leases longer than five minutes.
 - Signature comparison uses constant-time comparison.
 - IMPORTANT: this is worker-side verification only. Cloud Connect lease issuance, durable single-use nonce/replay prevention, authenticated task polling and result acknowledgement are not implemented yet. Do not enable the worker in production until those server-side controls exist.
+
+## Worker runtime orchestration (2026-12-24)
+
+- Added `src/workerRuntime.ts` with an explicit, abortable polling loop and a single-task processor.
+- Runtime claims one task at a time, verifies the full signed lease, invokes an injected browser executor, validates registered-page membership and incomplete-only result shape, posts the result, and acknowledges sanitized failure codes.
+- Runtime does not start on module import and has no default browser executor. Session acquisition and browser execution must be explicitly supplied by a future, reviewed integration.
+- Added synthetic tests for successful claim/execute/submit, execution failure acknowledgement, rejected result acknowledgement, loop cancellation and poll interval bounds.
+- This closes the orchestration code gap only. It does not provide browser authentication/session bootstrap, a production identity provider, page-specific completeness or an authoritative CloudSyncEngine handoff.
