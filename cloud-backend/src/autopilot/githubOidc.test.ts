@@ -47,6 +47,7 @@ test("GitHub OIDC verifier accepts only the configured workflow identity", async
 test("GitHub OIDC verifier rejects wrong repository, ref, workflow, audience and issuer", async () => {
   for (const overrides of [
     { repository: "attacker/repo" },
+    { sub: "repo:attacker/repo:ref:refs/heads/main" },
     { ref: "refs/heads/main" },
     { workflow_ref: "sln247/ApK/.github/workflows/other.yml@refs/heads/feature/cloud-autopilot-browser" },
     { aud: "wrong-audience" },
