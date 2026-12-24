@@ -92,8 +92,11 @@ async function extractDomRecords(page: Page): Promise<StructuredRecord[]> {
         const stable = tr.getAttribute("data-id") || tr.getAttribute("data-key") ||
           tr.querySelector("[data-id],[data-key]")?.getAttribute("data-id") ||
           tr.querySelector("[data-id],[data-key]")?.getAttribute("data-key");
-        const idCell = cells.find((value) => /^[A-Za-z0-9_-]{2,64}$/.test(value));
-        const recordKey = String(stable || idCell || "");
+        const idHeaderIndex = headers.findIndex((header) =>
+          /^(id|client\s*(id|code)|subscriber\s*(id|code)|customer\s*id|account\s*id)$/i.test(header)
+        );
+        const explicitId = idHeaderIndex >= 0 ? cells[idHeaderIndex] : "";
+        const recordKey = String(stable || explicitId || "");
         if (recordKey) rows.push({ recordKey, fields });
       }
     }
@@ -128,14 +131,19 @@ export async function collectRegisteredPages(task: BrowserTask): Promise<PageExt
       }
       const records = await extractDomRecords(page);
       const unique = new Set(records.map((r) => r.recordKey));
-      const complete = records.length > 0 && unique.size === records.length;
+      const structurallyValid = records.length > 0 && unique.size === records.length;
+      // Generic DOM table extraction cannot prove pagination or page-specific completeness.
+      // It must never authorize an authoritative snapshot by itself.
+      const complete = false;
       const collectedAtMs = Date.now();
       output.push({
         pageId: item.pageId, canonicalUrl: finalUrl, pageTitle: title, collectedAtMs,
         schemaVersion: 1, canonicalHash: hashRecords(records), records,
         diagnostics: { pageId: item.pageId, state: complete ? "READY" : "INCOMPLETE",
           url: finalUrl, title, collectedAtMs, complete, expectedCount: records.length,
-          extractedCount: records.length, reason: complete ? "" : "No table records or duplicate record keys; page-specific parser required." }
+          extractedCount: records.length, reason: structurallyValid
+            ? "Page-specific pagination/completeness validation is required before this result can be authoritative."
+            : "No stable-ID table records or duplicate record keys; page-specific parser required." }
       });
     }
     return output;
