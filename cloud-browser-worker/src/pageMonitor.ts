@@ -80,6 +80,23 @@ async function readRocketClientList(page: Page) {
   return dom ? parseRocketClientListPage(dom) : null;
 }
 
+function safeClientPaginationTarget(rawUrl: string, currentUrl: string, authorizedOrigin: string): string | null {
+  const raw = rawUrl.trim();
+  if (!raw || raw.startsWith("#") || /^javascript:/i.test(raw)) return null;
+  try {
+    const target = assertAllowedNavigation(raw, authorizedOrigin);
+    const current = new URL(currentUrl);
+    if (target.pathname !== current.pathname) return null;
+    if (!["page", "Page", "p", "start", "offset", "pageIndex", "pageindex"].some((key) => target.searchParams.has(key))) {
+      return null;
+    }
+    target.hash = "";
+    return target.toString();
+  } catch {
+    return null;
+  }
+}
+
 async function readRocketClientListAcrossPages(
   firstPage: Page,
   authorizedOrigin: string,
@@ -98,6 +115,7 @@ async function readRocketClientListAcrossPages(
   queue.push(...firstDomLinks);
   let expectedTotal = first.expectedTotal;
   let pagesFetched = 1;
+  let attempts = 0;
   let hasPagination = first.hasPagination;
   let totalMismatch = false;
   let fetchFailed = false;
@@ -105,19 +123,18 @@ async function readRocketClientListAcrossPages(
   while (queue.length > 0) {
     if (Date.now() >= leaseExpiresAtMs) break;
     const rawUrl = queue.shift()!;
-    let target: string;
-    try {
-      target = assertAllowedNavigation(rawUrl, authorizedOrigin).toString();
-    } catch {
+    const target = safeClientPaginationTarget(rawUrl, firstPage.url(), authorizedOrigin);
+    if (!target) {
       fetchFailed = true;
       continue;
     }
     if (visited.has(target)) continue;
     visited.add(target);
-    if (pagesFetched >= Math.min(40, maxPages)) {
+    if (attempts >= Math.min(40, maxPages)) {
       truncated = true;
       break;
     }
+    attempts += 1;
     const child = await firstPage.context().newPage();
     try {
       await child.goto(target, { waitUntil: "domcontentloaded", timeout: 20_000 });
