@@ -41,7 +41,7 @@ function positiveInteger(value: string | undefined): number | null {
  * One rendered page is diagnostic evidence only. It never claims full pagination.
  */
 export function parseRocketClientListPage(input: ClientListDomPage): ClientListPageResult {
-  const expectedTotalMatch = (input.infoText || "").match(/(?:of|from)\\s+([\\d,]+)\\s+(?:entries|records|clients)/i);
+  const expectedTotalMatch = (input.infoText || "").match(/(?:of|from)\s+([\d,]+)\s+(?:entries|records|clients)/i);
   const expectedTotal = positiveInteger(expectedTotalMatch?.[1]);
   const idIndex = headerIndex(input.headers, ["ID/IP", "UserIDIP", "User ID", "PPPoE ID"]);
   const nameIndex = headerIndex(input.headers, ["Client Name", "Name"]);
