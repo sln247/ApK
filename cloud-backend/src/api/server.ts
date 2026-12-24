@@ -268,7 +268,7 @@ export function createCloudConnectApp(deps: {
   });
 
   app.post("/internal/v1/autopilot/tasks/:taskId/result", async (req: Request, res: Response) => {
-    if (!isAuthorizedWorker(req)) {
+    if (!(await isAuthorizedWorker(req))) {
       res.status(401).json({ error: "Worker authentication required." });
       return;
     }
@@ -305,7 +305,7 @@ export function createCloudConnectApp(deps: {
   });
 
   app.post("/internal/v1/autopilot/tasks/:taskId/ack", async (req: Request, res: Response) => {
-    if (!isAuthorizedWorker(req)) {
+    if (!(await isAuthorizedWorker(req))) {
       res.status(401).json({ error: "Worker authentication required." });
       return;
     }
