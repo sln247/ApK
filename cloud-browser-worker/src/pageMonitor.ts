@@ -1,5 +1,6 @@
 import type { BrowserContext, Page } from "playwright";
 import { assertAllowedNavigation, hashRecords } from "./browserEngine.js";
+import { parseRocketClientListPage } from "./clientListAdapter.js";
 import type { PageExtraction, RegisteredPanelPage, StructuredRecord } from "./contracts.js";
 
 export interface PageMonitorCallbacks {
@@ -59,6 +60,21 @@ async function readTableRecords(page: Page): Promise<StructuredRecord[]> {
     }
     return result;
   });
+}
+
+async function readRocketClientList(page: Page) {
+  const dom = await page.evaluate(() => {
+    const table = document.querySelector<HTMLTableElement>("#tblMACResellerClients");
+    if (!table) return null;
+    const headers = Array.from(table.querySelectorAll("thead th")).map((node) => (node.textContent || "").trim());
+    const rows = Array.from(table.querySelectorAll("tbody tr")).map((tr) =>
+      Array.from(tr.querySelectorAll("th,td")).map((node) => (node.textContent || "").trim()));
+    const info = document.querySelector(".dataTables_info,[id$='_info']");
+    const paginationLinks = Array.from(document.querySelectorAll(".dataTables_paginate a,[aria-label*='page' i]"))
+      .map((node) => (node as HTMLAnchorElement).href).filter(Boolean);
+    return { tableId: table.id, headers, rows, infoText: info?.textContent || "", paginationLinks };
+  });
+  return dom ? parseRocketClientListPage(dom) : null;
 }
 
 export function classifyRecords(previous: StructuredRecord[], next: StructuredRecord[]) {
@@ -148,7 +164,7 @@ export class PageMonitor {
     const url = assertAllowedNavigation(page.url(), this.options.authorizedOrigin).toString();
     const title = await page.title();
     const authRequired = await page.locator('input[type="password"]').count() > 0;
-    const records = authRequired ? [] : await readTableRecords(page);
+    const clientList = authRequired ? null : await readRocketClientList(page);\n    const records = authRequired ? [] : clientList?.recognized ? clientList.records : await readTableRecords(page);
     const unique = new Set(records.map((record) => record.recordKey));
     const structurallyValid = records.length > 0 && unique.size === records.length;
     const complete = false; // A page-specific adapter must prove pagination/completeness.
