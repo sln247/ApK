@@ -246,13 +246,17 @@ export class AutopilotTaskQueue {
       const registeredPages = Array.isArray(snap.get("pages"))
         ? snap.get("pages") as AutopilotRegisteredPage[] : [];
       const allowedPages = new Map(registeredPages.map((page) => [page.pageId, page]));
+      const submittedPageIds = new Set<string>();
       for (const resultPage of payload.pages as Array<Record<string, unknown>>) {
-        const registered = allowedPages.get(String(resultPage.pageId));
-        if (!registered || registered.enabled !== true) return false;
+        const pageId = String(resultPage.pageId);
+        const registered = allowedPages.get(pageId);
+        if (!registered || registered.enabled !== true || submittedPageIds.has(pageId)) return false;
+        submittedPageIds.add(pageId);
         const submittedUrl = new URL(String(resultPage.canonicalUrl));
         const registeredUrl = new URL(registered.url);
         const authorizedOrigin = String(snap.get("authorizedOrigin"));
         if (submittedUrl.protocol !== "https:" || submittedUrl.origin !== authorizedOrigin ||
+            submittedUrl.username || submittedUrl.password || submittedUrl.hash ||
             submittedUrl.origin !== registeredUrl.origin ||
             submittedUrl.pathname !== registeredUrl.pathname ||
             submittedUrl.search !== registeredUrl.search) return false;
