@@ -2218,6 +2218,10 @@ export function extractClientListPaginationUrls(
         continue;
       }
       if (
+        // Per-subscriber MAC validation is not a client-list pagination endpoint.
+        // Some ISP panels expose it with page-like query parameters, but requesting
+        // it as a list page can return HTTP 500 and incorrectly poison snapshot completeness.
+        lowerPath.includes("individualmacaddresscheck") ||
         lowerPath.includes("/details") ||
         lowerPath.includes("/edit") ||
         lowerPath.includes("/delete") ||
