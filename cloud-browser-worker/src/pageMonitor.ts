@@ -24,7 +24,7 @@ async function waitUntilUseful(page: Page): Promise<void> {
     const body = document.body;
     return Boolean(body && (body.innerText.trim().length > 0 ||
       document.querySelector("table,[role='grid'],form")));
-  }, { timeout: 15_000 }).catch(() => undefined);
+  }, undefined, { timeout: 15_000 }).catch(() => undefined);
 }
 
 async function readTableRecords(page: Page): Promise<StructuredRecord[]> {
