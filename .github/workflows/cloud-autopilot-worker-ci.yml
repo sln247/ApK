@@ -6,10 +6,12 @@ on:
       - "feature/cloud-autopilot-browser"
     paths:
       - "cloud-browser-worker/**"
+      - "cloud-backend/**"
       - ".github/workflows/cloud-autopilot-worker-ci.yml"
   pull_request:
     paths:
       - "cloud-browser-worker/**"
+      - "cloud-backend/**"
       - ".github/workflows/cloud-autopilot-worker-ci.yml"
   workflow_dispatch:
 
@@ -23,6 +25,22 @@ jobs:
     defaults:
       run:
         working-directory: cloud-browser-worker
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - run: npm install --package-lock=false
+      - run: npm run typecheck
+      - run: npm run build
+      - run: npm test
+
+  backend-check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: cloud-backend
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
