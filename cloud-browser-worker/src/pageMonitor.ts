@@ -19,6 +19,13 @@ export interface PageMonitorOptions {
 const MIN_INTERVAL_MS = 15_000;
 const MAX_INTERVAL_MS = 60 * 60 * 1000;
 
+export function leaseBoundedRefreshDelay(intervalMs: number, leaseExpiresAtMs: number, nowMs = Date.now()): number {
+  if (!Number.isFinite(intervalMs) || !Number.isSafeInteger(leaseExpiresAtMs) || !Number.isFinite(nowMs)) {
+    throw new Error("Invalid page-monitor lease timing.");
+  }
+  return Math.max(0, Math.min(intervalMs, leaseExpiresAtMs - nowMs));
+}
+
 async function waitUntilUseful(page: Page): Promise<void> {
   await page.waitForLoadState("domcontentloaded", { timeout: 20_000 });
   await page.locator("body").waitFor({ state: "visible", timeout: 10_000 });
@@ -103,12 +110,11 @@ export class PageMonitor {
 
   private schedule(item: RegisteredPanelPage, interval: number): void {
     if (this.stopped) return;
-    const remainingMs = this.options.leaseExpiresAtMs - Date.now();
-    if (remainingMs <= 0) {
+    const delayMs = leaseBoundedRefreshDelay(interval, this.options.leaseExpiresAtMs);
+    if (delayMs <= 0) {
       void this.stop();
       return;
     }
-    const delayMs = Math.min(interval, remainingMs);
     const timer = setTimeout(async () => {
       if (Date.now() >= this.options.leaseExpiresAtMs) {
         await this.stop();
