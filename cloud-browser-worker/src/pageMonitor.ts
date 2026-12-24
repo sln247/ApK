@@ -165,6 +165,76 @@ async function readRocketClientListAcrossPages(
       await child.close().catch(() => undefined);
     }
   }
+  // DataTables AJAX pagination often uses href="#" and redraws the same table in place.
+  // Drive only its visible Next control; never synthesize endpoint URLs or replay unknown requests.
+  let ajaxPagesFetched = 0;
+  while (pagesFetched < Math.min(40, maxPages) && Date.now() < leaseExpiresAtMs) {
+    const nextState = await firstPage.evaluate(() => {
+      const selectors = [
+        ".dataTables_paginate .paginate_button.next",
+        ".dataTables_paginate a.next",
+        ".dataTables_paginate button.next",
+        ".dataTables_paginate [aria-label='Next']"
+      ];
+      const next = selectors.map((selector) => document.querySelector<HTMLElement>(selector)).find(Boolean);
+      if (!next) return { available: false, info: "", body: "" };
+      const disabled = next.hasAttribute("disabled") ||
+        next.getAttribute("aria-disabled") === "true" ||
+        next.classList.contains("disabled") ||
+        next.classList.contains("paginate_button_disabled");
+      return {
+        available: !disabled,
+        info: document.querySelector(".dataTables_info,[id$='_info']")?.textContent?.trim() || "",
+        body: document.querySelector("#tblMACResellerClients tbody")?.textContent?.trim() || ""
+      };
+    });
+    if (!nextState.available) break;
+    try {
+      const next = firstPage.locator(
+        ".dataTables_paginate .paginate_button.next:not(.disabled), .dataTables_paginate a.next:not(.disabled), .dataTables_paginate button.next:not(.disabled), .dataTables_paginate [aria-label='Next']:not([aria-disabled='true'])"
+      ).first();
+      await next.click({ timeout: 5_000 });
+      await firstPage.waitForFunction((previous: { info: string; body: string }) => {
+        const info = document.querySelector(".dataTables_info,[id$='_info']")?.textContent?.trim() || "";
+        const body = document.querySelector("#tblMACResellerClients tbody")?.textContent?.trim() || "";
+        return info !== previous.info || body !== previous.body;
+      }, { info: nextState.info, body: nextState.body }, { timeout: 15_000 });
+      if (Date.now() >= leaseExpiresAtMs) {
+        truncated = true;
+        break;
+      }
+      const parsed = await readRocketClientList(firstPage);
+      if (!parsed?.recognized) {
+        fetchFailed = true;
+        break;
+      }
+      ajaxPagesFetched += 1;
+      pagesFetched += 1;
+      hasPagination = true;
+      if (expectedTotal === null) expectedTotal = parsed.expectedTotal;
+      else if (parsed.expectedTotal !== null && parsed.expectedTotal !== expectedTotal) totalMismatch = true;
+      for (const record of parsed.records) {
+        const previous = records.get(record.recordKey);
+        if (!previous) records.set(record.recordKey, record);
+        else if (JSON.stringify(previous.fields) !== JSON.stringify(record.fields)) totalMismatch = true;
+      }
+    } catch {
+      fetchFailed = true;
+      break;
+    }
+  }
+  if (pagesFetched >= Math.min(40, maxPages)) {
+    const hasNext = await firstPage.evaluate(() => {
+      const next = document.querySelector<HTMLElement>(
+        ".dataTables_paginate .paginate_button.next,.dataTables_paginate a.next,.dataTables_paginate button.next,.dataTables_paginate [aria-label='Next']"
+      );
+      return Boolean(next && !next.hasAttribute("disabled") &&
+        next.getAttribute("aria-disabled") !== "true" &&
+        !next.classList.contains("disabled") &&
+        !next.classList.contains("paginate_button_disabled"));
+    });
+    if (hasNext) truncated = true;
+  }
   if (Date.now() >= leaseExpiresAtMs && queue.length > 0) truncated = true;
   const uniqueRecords = [...records.values()];
   const reason = [
@@ -173,7 +243,7 @@ async function readRocketClientListAcrossPages(
     truncated ? "pagination stopped at the page/lease bound" : "",
     fetchFailed ? "one or more pagination pages could not be verified" : "",
     totalMismatch ? "page totals or duplicate-row contents conflicted" : "",
-    "DataTables AJAX-only pagination is not traversed by this browser adapter",
+    ajaxPagesFetched > 0 ? `traversed ${ajaxPagesFetched} DataTables AJAX page(s) through the visible Next control` : "DataTables AJAX pagination was not confirmed/traversed",
     "authoritative completeness remains unproven"
   ].filter(Boolean).join("; ") + ".";
   return {
