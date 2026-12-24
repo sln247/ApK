@@ -11,6 +11,8 @@ export interface PageMonitorOptions {
   authorizedOrigin: string;
   defaultIntervalMs: number;
   callbacks: PageMonitorCallbacks;
+  /** Absolute task-lease expiry. Monitoring must stop when this timestamp is reached. */
+  leaseExpiresAtMs: number;
   maxPages?: number;
 }
 
@@ -77,6 +79,9 @@ export class PageMonitor {
   constructor(private readonly context: BrowserContext, private readonly options: PageMonitorOptions) {}
 
   async start(registry: RegisteredPanelPage[]): Promise<void> {
+    if (!Number.isSafeInteger(this.options.leaseExpiresAtMs) || this.options.leaseExpiresAtMs <= Date.now()) {
+      throw new Error("Page monitor lease is missing or expired.");
+    }
     const maxPages = this.options.maxPages ?? 40;
     const enabled = registry.filter((entry) => entry.enabled);
     if (enabled.length > maxPages) throw new Error("Registered page limit exceeded.");
@@ -98,7 +103,17 @@ export class PageMonitor {
 
   private schedule(item: RegisteredPanelPage, interval: number): void {
     if (this.stopped) return;
+    const remainingMs = this.options.leaseExpiresAtMs - Date.now();
+    if (remainingMs <= 0) {
+      void this.stop();
+      return;
+    }
+    const delayMs = Math.min(interval, remainingMs);
     const timer = setTimeout(async () => {
+      if (Date.now() >= this.options.leaseExpiresAtMs) {
+        await this.stop();
+        return;
+      }
       const page = this.pages.get(item.pageId);
       if (!page || this.stopped) return;
       try {
@@ -110,12 +125,20 @@ export class PageMonitor {
       } finally {
         this.schedule(item, interval);
       }
-    }, interval);
+    }, delayMs);
     this.timers.set(item.pageId, timer);
   }
 
   private async collect(item: RegisteredPanelPage, page: Page): Promise<void> {
+    if (Date.now() >= this.options.leaseExpiresAtMs) {
+      await this.stop();
+      return;
+    }
     await waitUntilUseful(page);
+    if (Date.now() >= this.options.leaseExpiresAtMs) {
+      await this.stop();
+      return;
+    }
     const url = assertAllowedNavigation(page.url(), this.options.authorizedOrigin).toString();
     const title = await page.title();
     const authRequired = await page.locator('input[type="password"]').count() > 0;
