@@ -57,7 +57,7 @@ export function parseRocketClientListPage(input: ClientListDomPage): ClientListP
       const fields: Record<string, string> = {};
       for (let i = 0; i < input.headers.length; i += 1) {
         const header = input.headers[i]?.trim();
-        if (header) fields[header] = (row[i] || "").trim();
+        if (header && !/(password|passwd|secret|token|credential|api.?key)/i.test(header)) fields[header] = (row[i] || "").trim();
       }
       records.push({ recordKey, fields });
     }
