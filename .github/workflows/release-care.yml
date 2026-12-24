@@ -163,8 +163,11 @@ jobs:
           skip_duplicate = False
 
           try:
-              releases = fetch_json(f"https://api.github.com/repos/{repo}/releases?per_page=30", gh_headers)
-              if isinstance(releases, list):
+              page = 1
+              while True:
+                  releases = fetch_json(f"https://api.github.com/repos/{repo}/releases?per_page=100&page={page}", gh_headers)
+                  if not isinstance(releases, list):
+                      raise RuntimeError("GitHub releases API returned a non-list payload")
                   for rel in releases:
                       if rel.get("draft"):
                           continue
@@ -174,7 +177,7 @@ jobs:
                       if tag.lower().startswith("manager-"):
                           continue
                       body = str(rel.get("body") or "")
-                      m = re.search(r"(?:rocket_care|care)?[_\s-]*version\s*code\s*[:=]\s*(\d+)", body, re.I)
+                      m = re.search(r"(?:rocket[_\s-]*care|care)[_\s-]*version\s*code\s*[:=]\s*(\d+)", body, re.I)
                       if m:
                           max_published_code = max(max_published_code, int(m.group(1)))
                       assets = rel.get("assets") or []
@@ -191,9 +194,12 @@ jobs:
                                   pass
                       if ref_type == "tag" and tag == ref_name and has_care_manifest and has_care_apk:
                           skip_duplicate = True
+                  if len(releases) < 100:
+                      break
+                  page += 1
           except Exception as exc:
-              print(f"::warning::Could not query GitHub releases for monotonic guard: {exc}")
-
+              print(f"::error::Could not query complete GitHub release history for monotonic guard: {exc}", file=sys.stderr)
+              sys.exit(1)
           cloud_base = os.environ.get("CLOUD_CONNECT_BASE_URL", "").strip().rstrip("/")
           if cloud_base:
               try:
