@@ -110,7 +110,12 @@ async function readRocketClientListAcrossPages(
   const queue: string[] = [];
   const firstDomLinks = await firstPage.evaluate(() =>
     Array.from(document.querySelectorAll(".dataTables_paginate a,[aria-label*='page' i]"))
-      .map((node) => (node as HTMLAnchorElement).href).filter(Boolean)
+      .map((node) => ({
+        raw: (node as HTMLAnchorElement).getAttribute("href") || "",
+        absolute: (node as HTMLAnchorElement).href
+      }))
+      .filter((link) => link.raw && link.raw !== "#" && !/^javascript:/i.test(link.raw))
+      .map((link) => link.absolute)
   );
   queue.push(...firstDomLinks);
   let expectedTotal = first.expectedTotal;
@@ -156,7 +161,12 @@ async function readRocketClientListAcrossPages(
       }
       const links = await child.evaluate(() =>
         Array.from(document.querySelectorAll(".dataTables_paginate a,[aria-label*='page' i]"))
-          .map((node) => (node as HTMLAnchorElement).href).filter(Boolean)
+          .map((node) => ({
+            raw: (node as HTMLAnchorElement).getAttribute("href") || "",
+            absolute: (node as HTMLAnchorElement).href
+          }))
+          .filter((link) => link.raw && link.raw !== "#" && !/^javascript:/i.test(link.raw))
+          .map((link) => link.absolute)
       );
       queue.push(...links);
     } catch {
