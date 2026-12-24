@@ -56,9 +56,13 @@ function signClaims(claims: Omit<AutopilotTaskLease, "signature">, secret: strin
   if (Buffer.byteLength(secret, "utf8") < 32) {
     throw new Error("CLOUD_AUTOPILOT_WORKER_SECRET must be at least 32 bytes.");
   }
+  const registry = claims.pages.map((page) => [
+    page.pageId, page.title, page.url, page.refreshIntervalMs, page.enabled ? "1" : "0"
+  ].join("|")).join("\n");
   const payload = [
     claims.protocolVersion, claims.taskId, claims.panelId, claims.accountId,
-    claims.authorizedOrigin, claims.issuedAtMs, claims.expiresAtMs, claims.nonce
+    claims.authorizedOrigin, claims.issuedAtMs, claims.expiresAtMs, claims.nonce,
+    claims.pageIntervalMs, registry
   ].join("\n");
   return createHmac("sha256", secret).update(payload).digest("hex");
 }
@@ -261,7 +265,9 @@ export class AutopilotTaskQueue {
         authorizedOrigin: String(snap.get("authorizedOrigin")),
         issuedAtMs: Number(snap.get("leaseIssuedAtMs")),
         expiresAtMs: Number(snap.get("leaseExpiresAtMs")),
-        nonce: params.nonce
+        nonce: params.nonce,
+        pageIntervalMs: Number(snap.get("pageIntervalMs")),
+        pages: registeredPages
       };
       const expected = Buffer.from(signClaims(claims, this.signingSecret), "hex");
       const provided = Buffer.from(params.signature, "hex");
@@ -309,7 +315,9 @@ export class AutopilotTaskQueue {
         authorizedOrigin: String(snap.get("authorizedOrigin")),
         issuedAtMs: Number(snap.get("leaseIssuedAtMs")),
         expiresAtMs: Number(snap.get("leaseExpiresAtMs")),
-        nonce: params.nonce
+        nonce: params.nonce,
+        pageIntervalMs: Number(snap.get("pageIntervalMs")),
+        pages: Array.isArray(snap.get("pages")) ? snap.get("pages") as AutopilotRegisteredPage[] : []
       };
       const expected = Buffer.from(signClaims(claims, this.signingSecret), "hex");
       const provided = Buffer.from(params.signature, "hex");
