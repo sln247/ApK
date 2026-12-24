@@ -134,6 +134,25 @@ class AdminSyncRepository(
         UNAVAILABLE
     }
 
+    data class SnapshotFilterDiagnostics(
+        val batchQueryCount: Int = 0,
+        val fallbackQueryCount: Int = 0,
+        val postFilterCount: Int = 0,
+        val droppedBlankKey: Int = 0,
+        val droppedWrongAdmin: Int = 0,
+        val droppedMonitoringOnly: Int = 0,
+        val droppedCrossPanel: Int = 0,
+        val droppedStaleBatch: Int = 0,
+        val dedupedDuplicates: Int = 0,
+        val clientExpectedPages: Int = 0,
+        val clientPagesFetched: Int = 0,
+        val clientRowsParsed: Int = 0,
+        val clientRejectedRows: Int = 0,
+        val panelBatchCount: Int = 0,
+        val globalBatchCount: Int = 0,
+        val completenessReason: String = ""
+    )
+
     data class ActivePanelSnapshotState(
         val subscribers: List<SyncedSubscriber> = emptyList(),
         val activePanelId: String = "",
@@ -141,11 +160,13 @@ class AdminSyncRepository(
         val lastSyncStatus: String = "",
         val lastSyncError: String = "",
         val lastSyncAtMs: Long = 0L,
+        val lastSuccessfulSnapshotAtMs: Long = 0L,
         val reportedSubscriberCount: Int = 0,
         val isStale: Boolean = false,
         val monitoringComplete: Boolean = false,
         val dataSource: SubscriberDataSource = SubscriberDataSource.UNAVAILABLE,
-        val isUsingFallback: Boolean = false
+        val isUsingFallback: Boolean = false,
+        val diagnostics: SnapshotFilterDiagnostics = SnapshotFilterDiagnostics()
     )
 
     @OptIn(ExperimentalCoroutinesApi::class)
@@ -208,6 +229,9 @@ class AdminSyncRepository(
                                             .orEmpty()
                                             .ifBlank { accountSyncError }
                                         val panelLastSyncAtMs = panelSnapshot.getLong("lastSyncAtMs") ?: 0L
+                                        val panelLastSuccessfulAtMs =
+                                            (panelSnapshot.getLong("lastSuccessfulSnapshotAtMs") ?: 0L)
+                                                .let { if (it > 0L) it else panelLastSyncAtMs }
                                         val reportedCount = (panelSnapshot.getLong("subscriberCount") ?: 0L)
                                             .coerceAtLeast(0L)
                                             .toInt()
@@ -216,6 +240,15 @@ class AdminSyncRepository(
                                             accountIsStale ||
                                             !monitoringComplete ||
                                             panelSyncStatus.equals("PARTIAL", ignoreCase = true)
+                                        val panelDiagnostics = SnapshotFilterDiagnostics(
+                                            clientExpectedPages = (panelSnapshot.getLong("clientExpectedPages") ?: 0L).toInt().coerceAtLeast(0),
+                                            clientPagesFetched = (panelSnapshot.getLong("clientPagesFetched") ?: 0L).toInt().coerceAtLeast(0),
+                                            clientRowsParsed = (panelSnapshot.getLong("clientRowsParsed") ?: 0L).toInt().coerceAtLeast(0),
+                                            clientRejectedRows = (panelSnapshot.getLong("clientRejectedRows") ?: 0L).toInt().coerceAtLeast(0),
+                                            panelBatchCount = (panelSnapshot.getLong("panelBatchCount") ?: 0L).toInt().coerceAtLeast(0),
+                                            globalBatchCount = (panelSnapshot.getLong("globalBatchCount") ?: 0L).toInt().coerceAtLeast(0),
+                                            completenessReason = panelSnapshot.getString("completenessReason").orEmpty()
+                                        )
 
                                         val baseState = ActivePanelSnapshotState(
                                             activePanelId = activePanelId,
@@ -223,18 +256,23 @@ class AdminSyncRepository(
                                             lastSyncStatus = panelSyncStatus,
                                             lastSyncError = panelSyncError,
                                             lastSyncAtMs = panelLastSyncAtMs,
+                                            lastSuccessfulSnapshotAtMs = panelLastSuccessfulAtMs,
                                             reportedSubscriberCount = reportedCount,
                                             isStale = panelIsStale,
-                                            monitoringComplete = monitoringComplete
+                                            monitoringComplete = monitoringComplete,
+                                            diagnostics = panelDiagnostics
                                         )
 
                                         if (syncBatchId.isBlank()) {
                                             panelSubsFallbackFlow.map { fallbackRows ->
-                                                val cleaned = filterAndDeduplicateSubscribers(
+                                                val (cleaned, filterDiag) = filterAndDeduplicateSubscribersWithDiagnostics(
                                                     candidates = fallbackRows,
                                                     adminUid = adminUid,
                                                     activePanelId = activePanelId,
-                                                    expectedBatchId = ""
+                                                    expectedBatchId = "",
+                                                    baseDiagnostics = panelDiagnostics.copy(
+                                                        fallbackQueryCount = fallbackRows.size
+                                                    )
                                                 )
                                                 baseState.copy(
                                                     subscribers = cleaned,
@@ -244,47 +282,70 @@ class AdminSyncRepository(
                                                     } else {
                                                         SubscriberDataSource.UNAVAILABLE
                                                     },
-                                                    isUsingFallback = cleaned.isNotEmpty()
+                                                    isUsingFallback = cleaned.isNotEmpty(),
+                                                    diagnostics = filterDiag
                                                 )
                                             }
                                         } else {
-                                            val currentBatch = firestore.collection("subscribers")
+                                            val currentBatch: Flow<List<SyncedSubscriber>> = firestore.collection("subscribers")
                                                 .whereEqualTo("syncBatchId", syncBatchId)
                                                 .snapshots()
-                                            val previousBatch = firestore.collection("subscribers")
+                                                .map { snap ->
+                                                    snap.toObjects(
+                                                        SyncedSubscriber::class.java,
+                                                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                                                    )
+                                                }
+                                                .catch { error ->
+                                                    if (error is CancellationException) throw error
+                                                    emit(emptyList())
+                                                }
+                                            val previousBatch: Flow<List<SyncedSubscriber>> = firestore.collection("subscribers")
                                                 .whereEqualTo("previousSyncBatchId", syncBatchId)
                                                 .snapshots()
+                                                .map { snap ->
+                                                    snap.toObjects(
+                                                        SyncedSubscriber::class.java,
+                                                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                                                    )
+                                                }
+                                                .catch { error ->
+                                                    if (error is CancellationException) throw error
+                                                    emit(emptyList())
+                                                }
                                             combine(
                                                 currentBatch,
                                                 previousBatch,
                                                 panelSubsFallbackFlow
-                                            ) { currentSnapshot, previousSnapshot, fallbackRows ->
-                                                val currentDocs = currentSnapshot.toObjects(
-                                                    SyncedSubscriber::class.java,
-                                                    DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
-                                                )
-                                                val previousDocs = previousSnapshot.toObjects(
-                                                    SyncedSubscriber::class.java,
-                                                    DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
-                                                )
-                                                val batchCleaned = filterAndDeduplicateSubscribers(
-                                                    candidates = currentDocs + previousDocs,
+                                            ) { currentDocs, previousDocs, fallbackRows ->
+                                                val batchCandidates = currentDocs + previousDocs
+                                                val (batchCleaned, batchDiag) = filterAndDeduplicateSubscribersWithDiagnostics(
+                                                    candidates = batchCandidates,
                                                     adminUid = adminUid,
                                                     activePanelId = activePanelId,
-                                                    expectedBatchId = syncBatchId
+                                                    expectedBatchId = syncBatchId,
+                                                    baseDiagnostics = panelDiagnostics.copy(
+                                                        batchQueryCount = batchCandidates.size,
+                                                        fallbackQueryCount = fallbackRows.size
+                                                    )
                                                 )
                                                 if (batchCleaned.isNotEmpty()) {
                                                     baseState.copy(
                                                         subscribers = batchCleaned,
                                                         dataSource = SubscriberDataSource.AUTHORITATIVE_BATCH,
-                                                        isUsingFallback = false
+                                                        isUsingFallback = false,
+                                                        diagnostics = batchDiag
                                                     )
                                                 } else {
-                                                    val fallbackCleaned = filterAndDeduplicateSubscribers(
+                                                    val (fallbackCleaned, fallbackDiag) = filterAndDeduplicateSubscribersWithDiagnostics(
                                                         candidates = fallbackRows,
                                                         adminUid = adminUid,
                                                         activePanelId = activePanelId,
-                                                        expectedBatchId = ""
+                                                        expectedBatchId = "",
+                                                        baseDiagnostics = panelDiagnostics.copy(
+                                                            batchQueryCount = batchCandidates.size,
+                                                            fallbackQueryCount = fallbackRows.size
+                                                        )
                                                     )
                                                     baseState.copy(
                                                         subscribers = fallbackCleaned,
@@ -294,7 +355,8 @@ class AdminSyncRepository(
                                                         } else {
                                                             SubscriberDataSource.UNAVAILABLE
                                                         },
-                                                        isUsingFallback = fallbackCleaned.isNotEmpty()
+                                                        isUsingFallback = fallbackCleaned.isNotEmpty(),
+                                                        diagnostics = fallbackDiag
                                                     )
                                                 }
                                             }
@@ -3063,29 +3125,49 @@ class AdminSyncRepository(
         const val BOOTSTRAP_ADMIN_EMAIL = "sidratulmuntahahumaysha@gmail.com"
         private val CLAIM_TOKEN_REGEX = Regex("^[a-f0-9]{64}$")
 
-        internal fun filterAndDeduplicateSubscribers(
+        internal fun filterAndDeduplicateSubscribersWithDiagnostics(
             candidates: List<SyncedSubscriber>,
             adminUid: String,
             activePanelId: String = "",
-            expectedBatchId: String = ""
-        ): List<SyncedSubscriber> {
-            if (adminUid.isBlank()) return emptyList()
+            expectedBatchId: String = "",
+            baseDiagnostics: SnapshotFilterDiagnostics = SnapshotFilterDiagnostics()
+        ): Pair<List<SyncedSubscriber>, SnapshotFilterDiagnostics> {
+            if (adminUid.isBlank()) {
+                return emptyList<SyncedSubscriber>() to baseDiagnostics.copy(postFilterCount = 0)
+            }
             val cleanPanelId = activePanelId.trim()
             val cleanExpectedBatch = expectedBatchId.trim()
             val bestByKey = LinkedHashMap<String, SyncedSubscriber>()
+            var droppedBlankKey = 0
+            var droppedWrongAdmin = 0
+            var droppedMonitoringOnly = 0
+            var droppedCrossPanel = 0
+            var droppedStaleBatch = 0
+            var dedupedDuplicates = 0
 
             for (row in candidates) {
                 val key = row.subscriberKey.trim()
-                if (key.isEmpty()) continue
-                if (row.syncedByAdminUid != adminUid) continue
-                if (row.isMonitoringOnly) continue
+                if (key.isEmpty()) {
+                    droppedBlankKey++
+                    continue
+                }
+                if (row.syncedByAdminUid != adminUid) {
+                    droppedWrongAdmin++
+                    continue
+                }
+                if (row.isMonitoringOnly) {
+                    droppedMonitoringOnly++
+                    continue
+                }
                 if (cleanPanelId.isNotEmpty() && row.panelId.isNotBlank() && row.panelId != cleanPanelId) {
+                    droppedCrossPanel++
                     continue
                 }
                 if (cleanExpectedBatch.isNotEmpty()) {
                     val matchesCurrent = row.syncBatchId == cleanExpectedBatch
                     val matchesPrevious = row.previousSyncBatchId == cleanExpectedBatch && row.syncBatchId.isNotBlank()
                     if (!matchesCurrent && !matchesPrevious) {
+                        droppedStaleBatch++
                         continue
                     }
                 }
@@ -3096,6 +3178,7 @@ class AdminSyncRepository(
                     continue
                 }
 
+                dedupedDuplicates++
                 val rowIsCurrent = cleanExpectedBatch.isNotEmpty() && row.syncBatchId == cleanExpectedBatch
                 val existingIsCurrent = cleanExpectedBatch.isNotEmpty() && existing.syncBatchId == cleanExpectedBatch
                 val rowScore = (if (rowIsCurrent) 4 else 0) +
@@ -3120,7 +3203,29 @@ class AdminSyncRepository(
                     bestByKey[key] = row
                 }
             }
-            return bestByKey.values.sortedBy { it.subscriberKey }
+            val result = bestByKey.values.sortedBy { it.subscriberKey }
+            return result to baseDiagnostics.copy(
+                postFilterCount = result.size,
+                droppedBlankKey = droppedBlankKey,
+                droppedWrongAdmin = droppedWrongAdmin,
+                droppedMonitoringOnly = droppedMonitoringOnly,
+                droppedCrossPanel = droppedCrossPanel,
+                droppedStaleBatch = droppedStaleBatch,
+                dedupedDuplicates = dedupedDuplicates
+            )
         }
+
+        internal fun filterAndDeduplicateSubscribers(
+            candidates: List<SyncedSubscriber>,
+            adminUid: String,
+            activePanelId: String = "",
+            expectedBatchId: String = ""
+        ): List<SyncedSubscriber> =
+            filterAndDeduplicateSubscribersWithDiagnostics(
+                candidates = candidates,
+                adminUid = adminUid,
+                activePanelId = activePanelId,
+                expectedBatchId = expectedBatchId
+            ).first
     }
 }

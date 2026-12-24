@@ -84,6 +84,39 @@ export interface PanelVerificationResult {
   diagnostics?: PanelVerificationDiagnostics;
 }
 
+export interface ClientListParseDiagnostics {
+  headerFound: boolean;
+  rowsParsed: number;
+  uniqueSubscribers: number;
+  rejectedRows: number;
+  duplicateRows: number;
+  rejectedBlankId: number;
+  rejectedShortId: number;
+  expectedTotalEntries: number;
+  matchedIdHeader: string;
+  matchedNameHeader: string;
+  matchedPhoneHeader: string;
+}
+
+export interface ClientListSnapshotDiagnostics {
+  expectedPages: number;
+  pagesFetched: number;
+  expectedTotalEntries: number;
+  rowsParsed: number;
+  uniqueSubscribers: number;
+  rejectedRows: number;
+  duplicateRows: number;
+  rejectedBlankId: number;
+  rejectedShortId: number;
+  headerFound: boolean;
+  clientListComplete: boolean;
+  completenessReason: string;
+  usedAjaxFallback: boolean;
+  sessionExpiredOnPage: boolean;
+  truncatedAtPageLimit: boolean;
+  lastPageError: string;
+}
+
 export interface PanelSyncSnapshot {
   normalizedBaseUrl: string;
   fetchedAtMs: number;
@@ -92,6 +125,9 @@ export interface PanelSyncSnapshot {
   monitoringComplete: boolean;
   monitoringError?: string;
   monitoringPagesFetched: number;
+  clientListComplete?: boolean;
+  clientListError?: string;
+  clientDiagnostics?: ClientListSnapshotDiagnostics;
 }
 
 export type MonitoringClassification = "ONLINE" | "OFFLINE" | "UNKNOWN";
@@ -523,8 +559,13 @@ async function fetchWithCookies(
   );
 }
 
-export function parseTableRows(html: string): string[][] {
-  const rows: string[][] = [];
+interface ParsedHtmlTableRow {
+  cells: string[];
+  rawHtml: string;
+}
+
+function parseTableRowsWithHtml(html: string): ParsedHtmlTableRow[] {
+  const rows: ParsedHtmlTableRow[] = [];
   const trMatches = html.matchAll(/<tr\b[^>]*>([\s\S]*?)<\/tr>/gi);
   for (const tr of trMatches) {
     const rowHtml = tr[1];
@@ -534,10 +575,14 @@ export function parseTableRows(html: string): string[][] {
       cells.push(stripTags(cell[1]));
     }
     if (cells.length >= 3) {
-      rows.push(cells);
+      rows.push({ cells, rawHtml: rowHtml });
     }
   }
   return rows;
+}
+
+export function parseTableRows(html: string): string[][] {
+  return parseTableRowsWithHtml(html).map((row) => row.cells);
 }
 
 export function parseMoneyBdt(raw: string): number {
@@ -574,21 +619,143 @@ function selectPanelTableHtml(html: string, expectedTableId: string | string[]):
   return hasIdentifiedTable ? "" : html;
 }
 
-export function extractSubscribersFromHtml(html: string): PanelSubscriberRow[] {
+const CLIENT_ID_HEADER_ALIASES = [
+  "useridip",
+  "pppoeid",
+  "pppoeusername",
+  "username",
+  "userid",
+  "idip",
+  "loginid",
+];
+const CLIENT_NAME_HEADER_ALIASES = [
+  "customername",
+  "clientname",
+  "fullname",
+  "subscribername",
+  "name",
+  "customer",
+];
+const CLIENT_PHONE_HEADER_ALIASES = [
+  "phone",
+  "mobile",
+  "mobilenumber",
+  "mobileno",
+  "phonenumber",
+  "contact",
+  "contactnumber",
+  "cell",
+  "cellno",
+  "tel",
+  "telephone",
+];
+
+function mergeSubscriberRow(
+  existing: PanelSubscriberRow,
+  incoming: PanelSubscriberRow
+): PanelSubscriberRow {
+  const pickNonEmpty = (a: string, b: string) => (a && a.trim() ? a : b);
+  const pickBetterName = (a: string, b: string, id: string) => {
+    const aIsFallback = !a.trim() || a.trim() === id;
+    const bIsFallback = !b.trim() || b.trim() === id;
+    if (aIsFallback && !bIsFallback) return b;
+    return a || b;
+  };
+  return {
+    ...existing,
+    clientCode: pickNonEmpty(existing.clientCode || "", incoming.clientCode || ""),
+    ...(existing.panelCustomerId || incoming.panelCustomerId
+      ? { panelCustomerId: existing.panelCustomerId || incoming.panelCustomerId }
+      : {}),
+    customerName: pickBetterName(existing.customerName, incoming.customerName, existing.subscriberId),
+    phoneNumber: pickNonEmpty(existing.phoneNumber, incoming.phoneNumber),
+    packageName: pickNonEmpty(existing.packageName, incoming.packageName),
+    monthlyFeeBdt: existing.monthlyFeeBdt > 0 ? existing.monthlyFeeBdt : incoming.monthlyFeeBdt,
+    dueAmountBdt: existing.dueAmountBdt > 0 ? existing.dueAmountBdt : incoming.dueAmountBdt,
+    billingCycle: pickNonEmpty(existing.billingCycle, incoming.billingCycle),
+    connectionStatus:
+      existing.connectionStatus !== "UNKNOWN" ? existing.connectionStatus : incoming.connectionStatus,
+    rawPanelStatus: pickNonEmpty(existing.rawPanelStatus, incoming.rawPanelStatus),
+    zoneArea: pickNonEmpty(existing.zoneArea, incoming.zoneArea),
+    subZoneBox: pickNonEmpty(existing.subZoneBox, incoming.subZoneBox),
+    connectionType: pickNonEmpty(existing.connectionType, incoming.connectionType),
+    ipAddress: pickNonEmpty(existing.ipAddress, incoming.ipAddress),
+    macAddress: pickNonEmpty(existing.macAddress, incoming.macAddress),
+    connectionDate: pickNonEmpty(existing.connectionDate, incoming.connectionDate),
+    address: pickNonEmpty(existing.address, incoming.address),
+  };
+}
+
+export function extractExpectedTotalEntries(html: string): number {
+  const plain = stripTags(html).replace(/\s+/g, " ");
+  const showingMatch = plain.match(
+    /\bshowing\s+[\d,]+\s+(?:to|-)\s+[\d,]+\s+of\s+([\d,]+)\s+(?:entries|records|results|clients|rows)\b/i
+  );
+  if (showingMatch?.[1]) {
+    const parsed = Number.parseInt(showingMatch[1].replace(/,/g, ""), 10);
+    if (Number.isFinite(parsed) && parsed >= 0) return parsed;
+  }
+  const filteredMatch = plain.match(/\bfiltered\s+from\s+([\d,]+)\s+total\s+entries\b/i);
+  if (filteredMatch?.[1]) {
+    const parsed = Number.parseInt(filteredMatch[1].replace(/,/g, ""), 10);
+    if (Number.isFinite(parsed) && parsed >= 0) return parsed;
+  }
+  return 0;
+}
+
+export function extractSubscribersFromHtmlWithDiagnostics(html: string): {
+  subscribers: PanelSubscriberRow[];
+  diagnostics: ClientListParseDiagnostics;
+} {
+  const expectedTotalEntries = extractExpectedTotalEntries(html);
+  const emptyDiag: ClientListParseDiagnostics = {
+    headerFound: false,
+    rowsParsed: 0,
+    uniqueSubscribers: 0,
+    rejectedRows: 0,
+    duplicateRows: 0,
+    rejectedBlankId: 0,
+    rejectedShortId: 0,
+    expectedTotalEntries,
+    matchedIdHeader: "",
+    matchedNameHeader: "",
+    matchedPhoneHeader: "",
+  };
+
   const selectedTableHtml = selectPanelTableHtml(html, "tblMACResellerClients");
-  const tableRows = parseTableRows(selectedTableHtml);
-  if (tableRows.length < 2) return [];
+  if (!selectedTableHtml) {
+    return { subscribers: [], diagnostics: emptyDiag };
+  }
+  const tableRows = parseTableRowsWithHtml(selectedTableHtml);
+  if (tableRows.length < 2) {
+    return { subscribers: [], diagnostics: emptyDiag };
+  }
 
-  // Fail closed: never guess column positions when the panel's table schema is unknown.
-  const header = tableRows[0].map(normalizeTableHeader);
-  const idIdx = findHeaderIndex(header, [
-    "useridip", "pppoeid", "username", "userid", "idip",
-  ]);
+  // Scan up to the first 5 rows so a group/banner row before headers does not silently break parsing.
+  // Still fail closed if no row exposes both a semantic ID column and a semantic Name column.
+  let headerRowIndex = -1;
+  let header: string[] = [];
+  let idIdx = -1;
+  let nameIdx = -1;
+  const maxHeaderScan = Math.min(5, tableRows.length - 1);
+  for (let i = 0; i < maxHeaderScan; i += 1) {
+    const candidateHeader = tableRows[i].cells.map(normalizeTableHeader);
+    const candidateIdIdx = findHeaderIndex(candidateHeader, CLIENT_ID_HEADER_ALIASES);
+    const candidateNameIdx = findHeaderIndex(candidateHeader, CLIENT_NAME_HEADER_ALIASES);
+    if (candidateIdIdx >= 0 && candidateNameIdx >= 0) {
+      headerRowIndex = i;
+      header = candidateHeader;
+      idIdx = candidateIdIdx;
+      nameIdx = candidateNameIdx;
+      break;
+    }
+  }
+  if (headerRowIndex < 0 || idIdx < 0 || nameIdx < 0) {
+    return { subscribers: [], diagnostics: emptyDiag };
+  }
+
   const clientCodeIdx = findHeaderIndex(header, ["ccode", "clientcode"]);
-  const nameIdx = findHeaderIndex(header, ["customername", "clientname", "name"]);
-  if (idIdx < 0 || nameIdx < 0) return [];
-
-  const phoneIdx = findHeaderIndex(header, ["phone", "mobile", "mobilenumber", "contact"]);
+  const phoneIdx = findHeaderIndex(header, CLIENT_PHONE_HEADER_ALIASES);
   const pkgIdx = findHeaderIndex(header, ["package", "packagename", "packagespeed", "plan"]);
   const billIdx = findHeaderIndex(header, ["monthlybill", "mbill", "bill", "fee"]);
   const connectionTypeIdx = findHeaderIndex(header, ["connectiontype", "conntype"]);
@@ -598,19 +765,45 @@ export function extractSubscribersFromHtml(html: string): PanelSubscriberRow[] {
   const dueIdx = findHeaderIndex(header, ["due", "dueamount", "balance", "outstanding"]);
   const statusIdx = findHeaderIndex(header, ["clientstatus", "bstatus", "status", "state"]);
   const zoneIdx = findHeaderIndex(header, ["zone", "area"]);
-  const connectionDateIdx = findHeaderIndex(header, ["connectiondate", "joindate", "registrationdate", "installdate", "createddate"]);
-  const addressIdx = findHeaderIndex(header, ["streetaddress", "fulladdress", "customeraddress", "installationaddress", "address"]);
+  const connectionDateIdx = findHeaderIndex(header, [
+    "connectiondate",
+    "joindate",
+    "registrationdate",
+    "installdate",
+    "createddate",
+  ]);
+  const addressIdx = findHeaderIndex(header, [
+    "streetaddress",
+    "fulladdress",
+    "customeraddress",
+    "installationaddress",
+    "address",
+  ]);
 
-  const rawTableRows = Array.from(selectedTableHtml.matchAll(/<tr\b[^>]*>([\s\S]*?)<\/tr>/gi));
-  const seen = new Set<string>();
-  const out: PanelSubscriberRow[] = [];
+  const byKey = new Map<string, PanelSubscriberRow>();
+  let rowsParsed = 0;
+  let rejectedRows = 0;
+  let duplicateRows = 0;
+  let rejectedBlankId = 0;
+  let rejectedShortId = 0;
 
-  for (let rowIndex = 1; rowIndex < tableRows.length; rowIndex += 1) {
-    const row = tableRows[rowIndex];
+  for (let rowIndex = headerRowIndex + 1; rowIndex < tableRows.length; rowIndex += 1) {
+    const parsedRow = tableRows[rowIndex];
+    const row = parsedRow.cells;
+    rowsParsed += 1;
+
     const rawId = (row[idIdx] || "").trim();
+    if (!rawId) {
+      rejectedRows += 1;
+      rejectedBlankId += 1;
+      continue;
+    }
     const key = normalizeSubscriberKey(rawId);
-    if (!key || key.length < 2 || seen.has(key)) continue;
-    seen.add(key);
+    if (!key || key.length < 2) {
+      rejectedRows += 1;
+      rejectedShortId += 1;
+      continue;
+    }
 
     const rawStatus = statusIdx >= 0 ? (row[statusIdx] || "").trim() : "";
     const statusLower = rawStatus.toLowerCase();
@@ -627,9 +820,11 @@ export function extractSubscribersFromHtml(html: string): PanelSubscriberRow[] {
         ? "ACTIVE"
         : "UNKNOWN";
 
-    const rawRowHtml = rawTableRows[rowIndex]?.[1] || "";
-    const detailsHref = rawRowHtml.match(/href\s*=\s*["\']([^"\']*\/MACResellerClient\/Details\/(\d+)[^"\']*)["\']/i);
-    out.push({
+    // Use the exact raw HTML paired with this parsed row so skipped <3-cell <tr> rows never shift IDs.
+    const detailsHref = parsedRow.rawHtml.match(
+      /href\s*=\s*["']([^"']*\/MACResellerClient\/Details\/(\d+)[^"']*)["']/i
+    );
+    const record: PanelSubscriberRow = {
       subscriberKey: key,
       subscriberId: rawId.slice(0, 40),
       clientCode: clientCodeIdx >= 0 ? (row[clientCodeIdx] || "").trim().slice(0, 40) : "",
@@ -646,16 +841,202 @@ export function extractSubscribersFromHtml(html: string): PanelSubscriberRow[] {
       subZoneBox: [
         subZoneIdx >= 0 ? (row[subZoneIdx] || "").trim() : "",
         boxIdx >= 0 ? (row[boxIdx] || "").trim() : "",
-      ].filter(Boolean).join(" / ").slice(0, 120),
+      ]
+        .filter(Boolean)
+        .join(" / ")
+        .slice(0, 120),
       connectionType: connectionTypeIdx >= 0 ? (row[connectionTypeIdx] || "").slice(0, 40) : "",
       ipAddress: "",
       macAddress: macAddressIdx >= 0 ? (row[macAddressIdx] || "").slice(0, 40) : "",
       connectionDate: connectionDateIdx >= 0 ? (row[connectionDateIdx] || "").trim().slice(0, 48) : "",
       address: addressIdx >= 0 ? (row[addressIdx] || "").trim().slice(0, 180) : "",
-    });
+    };
+
+    const existing = byKey.get(key);
+    if (existing) {
+      duplicateRows += 1;
+      byKey.set(key, mergeSubscriberRow(existing, record));
+    } else {
+      byKey.set(key, record);
+    }
   }
 
-  return out;
+  return {
+    subscribers: Array.from(byKey.values()),
+    diagnostics: {
+      headerFound: true,
+      rowsParsed,
+      uniqueSubscribers: byKey.size,
+      rejectedRows,
+      duplicateRows,
+      rejectedBlankId,
+      rejectedShortId,
+      expectedTotalEntries,
+      matchedIdHeader: header[idIdx] || "",
+      matchedNameHeader: header[nameIdx] || "",
+      matchedPhoneHeader: phoneIdx >= 0 ? header[phoneIdx] || "" : "",
+    },
+  };
+}
+
+export function extractSubscribersFromHtml(html: string): PanelSubscriberRow[] {
+  return extractSubscribersFromHtmlWithDiagnostics(html).subscribers;
+}
+
+export function extractSubscribersFromJsonWithDiagnostics(rawJson: string): {
+  subscribers: PanelSubscriberRow[];
+  diagnostics: ClientListParseDiagnostics;
+} {
+  const emptyDiag: ClientListParseDiagnostics = {
+    headerFound: false,
+    rowsParsed: 0,
+    uniqueSubscribers: 0,
+    rejectedRows: 0,
+    duplicateRows: 0,
+    rejectedBlankId: 0,
+    rejectedShortId: 0,
+    expectedTotalEntries: 0,
+    matchedIdHeader: "",
+    matchedNameHeader: "",
+    matchedPhoneHeader: "",
+  };
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawJson);
+  } catch {
+    return { subscribers: [], diagnostics: emptyDiag };
+  }
+  let rows: unknown[] | null = null;
+  let expectedTotalEntries = 0;
+  if (Array.isArray(parsed)) {
+    rows = parsed;
+    expectedTotalEntries = parsed.length;
+  } else if (parsed && typeof parsed === "object") {
+    const obj = parsed as Record<string, unknown>;
+    const candidate = obj.data ?? obj.rows ?? obj.clients ?? obj.subscribers;
+    if (Array.isArray(candidate)) {
+      rows = candidate;
+    }
+    const rawTotal = Number(obj.recordsTotal ?? obj.total ?? obj.totalCount ?? 0);
+    if (Number.isFinite(rawTotal) && rawTotal >= 0) {
+      expectedTotalEntries = Math.trunc(rawTotal);
+    }
+  }
+  if (!rows) {
+    return { subscribers: [], diagnostics: { ...emptyDiag, expectedTotalEntries } };
+  }
+
+  const pickStr = (obj: Record<string, unknown>, keys: string[]): string => {
+    for (const k of keys) {
+      const val = obj[k];
+      if (typeof val === "string" && val.trim()) return val.trim();
+      if (typeof val === "number" && Number.isFinite(val)) return String(val);
+    }
+    return "";
+  };
+
+  const byKey = new Map<string, PanelSubscriberRow>();
+  let rowsParsed = 0;
+  let rejectedRows = 0;
+  let duplicateRows = 0;
+  let rejectedBlankId = 0;
+  let rejectedShortId = 0;
+
+  for (const item of rows) {
+    if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+    const obj = item as Record<string, unknown>;
+    rowsParsed += 1;
+
+    const rawId = pickStr(obj, [
+      "subscriberId",
+      "pppoeUsername",
+      "username",
+      "userName",
+      "UserName",
+      "UserId",
+      "userId",
+      "idIp",
+      "ID_IP",
+      "ClientID",
+      "clientId",
+    ]);
+    if (!rawId) {
+      rejectedRows += 1;
+      rejectedBlankId += 1;
+      continue;
+    }
+    const key = normalizeSubscriberKey(rawId);
+    if (!key || key.length < 2) {
+      rejectedRows += 1;
+      rejectedShortId += 1;
+      continue;
+    }
+
+    const rawStatus = pickStr(obj, ["rawPanelStatus", "clientStatus", "status", "Status", "connectionStatus"]);
+    const statusLower = rawStatus.toLowerCase();
+    const dueBdt = parseMoneyBdt(
+      pickStr(obj, ["dueAmountBdt", "dueAmount", "DueAmount", "due", "Due", "balance"]) || "0"
+    );
+    const connStatus: "ACTIVE" | "DUE" | "SUSPENDED" | "UNKNOWN" =
+      statusLower.includes("suspend") ||
+      statusLower.includes("inactive") ||
+      statusLower.includes("disable") ||
+      statusLower.includes("expire")
+        ? "SUSPENDED"
+        : dueBdt > 0
+        ? "DUE"
+        : /^(active|enabled|connected)$/i.test(rawStatus)
+        ? "ACTIVE"
+        : "UNKNOWN";
+
+    const record: PanelSubscriberRow = {
+      subscriberKey: key,
+      subscriberId: rawId.slice(0, 40),
+      clientCode: pickStr(obj, ["clientCode", "ClientCode", "cCode"]).slice(0, 40),
+      customerName: pickStr(obj, ["customerName", "clientName", "ClientName", "fullName", "name", "Name"]).slice(0, 80) || rawId,
+      phoneNumber: pickStr(obj, ["phoneNumber", "mobileNo", "mobile", "Mobile", "phone", "Phone", "contact"]).replace(/[^0-9+]/g, "").slice(0, 20),
+      packageName: pickStr(obj, ["packageName", "PackageName", "package", "Package", "profile"]).slice(0, 60),
+      monthlyFeeBdt: parseMoneyBdt(
+        pickStr(obj, ["monthlyFeeBdt", "monthlyFee", "MonthlyBill", "bill", "fee"]) || "0"
+      ),
+      dueAmountBdt: dueBdt,
+      billingCycle: pickStr(obj, ["billingCycle", "expiryDate"]).slice(0, 40),
+      connectionStatus: connStatus,
+      rawPanelStatus: rawStatus.slice(0, 40),
+      zoneArea: pickStr(obj, ["zoneArea", "zone", "Zone"]).slice(0, 60),
+      subZoneBox: pickStr(obj, ["subZoneBox", "subZone", "box"]).slice(0, 120),
+      connectionType: pickStr(obj, ["connectionType", "connType"]).slice(0, 40),
+      ipAddress: pickStr(obj, ["ipAddress", "ip"]).slice(0, 64),
+      macAddress: pickStr(obj, ["macAddress", "mac"]).slice(0, 40),
+      connectionDate: pickStr(obj, ["connectionDate", "joinDate", "createdDate"]).slice(0, 48),
+      address: pickStr(obj, ["address", "Address", "customerAddress"]).slice(0, 180),
+    };
+
+    const existing = byKey.get(key);
+    if (existing) {
+      duplicateRows += 1;
+      byKey.set(key, mergeSubscriberRow(existing, record));
+    } else {
+      byKey.set(key, record);
+    }
+  }
+
+  return {
+    subscribers: Array.from(byKey.values()),
+    diagnostics: {
+      headerFound: rowsParsed > 0 || rows.length === 0,
+      rowsParsed,
+      uniqueSubscribers: byKey.size,
+      rejectedRows,
+      duplicateRows,
+      rejectedBlankId,
+      rejectedShortId,
+      expectedTotalEntries,
+      matchedIdHeader: "json",
+      matchedNameHeader: "json",
+      matchedPhoneHeader: "json",
+    },
+  };
 }
 
 export function extractMonitoringFromHtml(
@@ -938,6 +1319,8 @@ export class IspPanelClient {
     diagnostics: Partial<PanelVerificationDiagnostics>
   ): Promise<{
     clientsHtml: string;
+    clientSubscribers: PanelSubscriberRow[];
+    clientDiagnostics: ClientListSnapshotDiagnostics;
     monitoringHtml: string;
     monitoringHtmlPages: string[];
     monitoringComplete: boolean;
@@ -984,6 +1367,164 @@ export class IspPanelClient {
         diagnostics
       );
     }
+
+    // Crawl all paginated Client List pages (BFS, same-origin HTTPS only) and optional AJAX fallback.
+    const MAX_CLIENT_PAGES = 25;
+    const baseClientUrl = `${baseUrl}${clientPath}`;
+    const visitedClientUrls = new Set<string>();
+    const discoveredClientUrls = new Set<string>([baseClientUrl]);
+    const clientQueue: string[] = [];
+    const combinedByKey = new Map<string, PanelSubscriberRow>();
+
+    let pagesFetched = 0;
+    let totalRowsParsed = 0;
+    let totalRejectedRows = 0;
+    let totalDuplicateRows = 0;
+    let totalRejectedBlankId = 0;
+    let totalRejectedShortId = 0;
+    let expectedTotalEntries = 0;
+    let anyHeaderFound = false;
+    let clientListComplete = true;
+    let completenessReason = "";
+    let usedAjaxFallback = false;
+    let sessionExpiredOnPage = false;
+    let truncatedAtPageLimit = false;
+    let lastPageError = "";
+
+    const ingestClientParseResult = (res: {
+      subscribers: PanelSubscriberRow[];
+      diagnostics: ClientListParseDiagnostics;
+    }) => {
+      if (res.diagnostics.headerFound) anyHeaderFound = true;
+      totalRowsParsed += res.diagnostics.rowsParsed;
+      totalRejectedRows += res.diagnostics.rejectedRows;
+      totalRejectedBlankId += res.diagnostics.rejectedBlankId;
+      totalRejectedShortId += res.diagnostics.rejectedShortId;
+      totalDuplicateRows += res.diagnostics.duplicateRows;
+      if (res.diagnostics.expectedTotalEntries > expectedTotalEntries) {
+        expectedTotalEntries = res.diagnostics.expectedTotalEntries;
+      }
+      for (const sub of res.subscribers) {
+        const existing = combinedByKey.get(sub.subscriberKey);
+        if (existing) {
+          totalDuplicateRows += 1;
+          combinedByKey.set(sub.subscriberKey, mergeSubscriberRow(existing, sub));
+        } else {
+          combinedByKey.set(sub.subscriberKey, sub);
+        }
+      }
+    };
+
+    const enqueueClientUrls = (urls: string[]) => {
+      for (const u of urls) {
+        if (!discoveredClientUrls.has(u) && !visitedClientUrls.has(u)) {
+          discoveredClientUrls.add(u);
+          clientQueue.push(u);
+        }
+      }
+    };
+
+    // Process page 1 (already fetched above)
+    visitedClientUrls.add(baseClientUrl);
+    pagesFetched += 1;
+    const page1Trimmed = clientsPage.body.trimStart();
+    if (page1Trimmed.startsWith("[") || page1Trimmed.startsWith("{")) {
+      ingestClientParseResult(extractSubscribersFromJsonWithDiagnostics(clientsPage.body));
+    } else {
+      const page1Parsed = extractSubscribersFromHtmlWithDiagnostics(clientsPage.body);
+      ingestClientParseResult(page1Parsed);
+      enqueueClientUrls(extractClientListPaginationUrls(clientsPage.body, baseUrl, clientPath));
+      if (page1Parsed.subscribers.length === 0) {
+        const ajaxUrls = extractClientDataTableAjaxUrls(clientsPage.body, baseClientUrl);
+        if (ajaxUrls.length > 0) {
+          usedAjaxFallback = true;
+          enqueueClientUrls(ajaxUrls);
+        }
+      }
+    }
+
+    while (clientQueue.length > 0) {
+      if (visitedClientUrls.size >= MAX_CLIENT_PAGES) {
+        clientListComplete = false;
+        truncatedAtPageLimit = true;
+        completenessReason = "CLIENT_PAGINATION_TRUNCATED";
+        lastPageError = `Client list pagination truncated at ${MAX_CLIENT_PAGES} pages.`;
+        break;
+      }
+      const nextUrl = clientQueue.shift()!;
+      if (visitedClientUrls.has(nextUrl)) continue;
+      visitedClientUrls.add(nextUrl);
+
+      try {
+        const extraPage = await fetchWithCookies(nextUrl, jar, "DASHBOARD_PROBE");
+        pagesFetched += 1;
+        if (
+          isLoginOrLogoffLocation(extraPage.finalUrl) ||
+          looksLikeLoginHtml(extraPage.body)
+        ) {
+          clientListComplete = false;
+          sessionExpiredOnPage = true;
+          completenessReason = "SESSION_EXPIRED_MID_PAGINATION";
+          lastPageError = `ISP Panel session expired while reading client list page ${pagesFetched}.`;
+          break;
+        }
+        if (extraPage.status < 200 || extraPage.status >= 400 || !extraPage.body.trim()) {
+          clientListComplete = false;
+          completenessReason = completenessReason || "CLIENT_PAGE_FETCH_ERROR";
+          lastPageError = `Client list page ${safePath(nextUrl)} returned HTTP ${extraPage.status}.`;
+          continue;
+        }
+        const extraTrimmed = extraPage.body.trimStart();
+        if (extraTrimmed.startsWith("[") || extraTrimmed.startsWith("{")) {
+          ingestClientParseResult(extractSubscribersFromJsonWithDiagnostics(extraPage.body));
+        } else {
+          const extraParsed = extractSubscribersFromHtmlWithDiagnostics(extraPage.body);
+          ingestClientParseResult(extraParsed);
+          enqueueClientUrls(extractClientListPaginationUrls(extraPage.body, baseUrl, clientPath));
+        }
+      } catch (err) {
+        clientListComplete = false;
+        completenessReason = completenessReason || "CLIENT_PAGE_FETCH_ERROR";
+        lastPageError =
+          err instanceof Error ? err.message : "Failed to fetch paginated client list page.";
+      }
+    }
+
+    const uniqueSubscribers = combinedByKey.size;
+    if (clientListComplete) {
+      if (uniqueSubscribers === 0) {
+        clientListComplete = false;
+        completenessReason = anyHeaderFound ? "EMPTY_CLIENT_LIST" : "SCHEMA_HEADER_MISMATCH";
+        lastPageError = anyHeaderFound
+          ? "ISP Panel returned an empty client list snapshot."
+          : "Could not locate expected subscriber table headers in ISP Panel HTML.";
+      } else if (expectedTotalEntries > uniqueSubscribers) {
+        clientListComplete = false;
+        completenessReason = "ENTRY_COUNT_BELOW_EXPECTED";
+        lastPageError = `Parsed ${uniqueSubscribers} unique subscribers, fewer than panel total ${expectedTotalEntries}.`;
+      } else {
+        completenessReason = "COMPLETE";
+      }
+    }
+
+    const clientDiagnostics: ClientListSnapshotDiagnostics = {
+      expectedPages: discoveredClientUrls.size,
+      pagesFetched,
+      expectedTotalEntries,
+      rowsParsed: totalRowsParsed,
+      uniqueSubscribers,
+      rejectedRows: totalRejectedRows,
+      duplicateRows: totalDuplicateRows,
+      rejectedBlankId: totalRejectedBlankId,
+      rejectedShortId: totalRejectedShortId,
+      headerFound: anyHeaderFound,
+      clientListComplete,
+      completenessReason,
+      usedAjaxFallback,
+      sessionExpiredOnPage,
+      truncatedAtPageLimit,
+      lastPageError,
+    };
 
     const monitoringHtmlPages: string[] = [];
     let monitoringComplete = true;
@@ -1074,6 +1615,8 @@ export class IspPanelClient {
 
     return {
       clientsHtml: clientsPage.body,
+      clientSubscribers: Array.from(combinedByKey.values()),
+      clientDiagnostics,
       monitoringHtml: monitoringHtmlPages[0] || "",
       monitoringHtmlPages,
       monitoringComplete,
@@ -1085,13 +1628,13 @@ export class IspPanelClient {
   async verifyAndProbe(creds: PanelCredentials): Promise<PanelVerificationResult> {
     const { baseUrl, jar, diagnostics } = await this.authenticateJar(creds);
     const {
-      clientsHtml,
+      clientSubscribers,
       monitoringHtmlPages,
       monitoringComplete,
       diagnostics: fullDiag,
     } = await this.fetchClientAndMonitoringPages(baseUrl, jar, diagnostics);
 
-    const subscribers = extractSubscribersFromHtml(clientsHtml);
+    const subscribers = clientSubscribers;
     const now = Date.now();
     const monitoring: Record<string, PanelMonitoringRow> = {};
     for (const pageHtml of monitoringHtmlPages) {
@@ -1128,7 +1671,8 @@ export class IspPanelClient {
   async fetchFullSnapshot(creds: PanelCredentials): Promise<PanelSyncSnapshot> {
     const { baseUrl, jar, diagnostics } = await this.authenticateJar(creds);
     const {
-      clientsHtml,
+      clientSubscribers,
+      clientDiagnostics,
       monitoringHtmlPages,
       monitoringComplete,
       monitoringError,
@@ -1142,13 +1686,113 @@ export class IspPanelClient {
     return {
       normalizedBaseUrl: baseUrl,
       fetchedAtMs: now,
-      subscribers: extractSubscribersFromHtml(clientsHtml),
+      subscribers: clientSubscribers,
       monitoringByKey,
       monitoringComplete,
       monitoringError: monitoringError || undefined,
       monitoringPagesFetched: monitoringHtmlPages.length,
+      clientListComplete: clientDiagnostics.clientListComplete,
+      clientListError: clientDiagnostics.lastPageError || undefined,
+      clientDiagnostics,
     };
   }
+}
+
+export function extractClientListPaginationUrls(
+  html: string,
+  baseUrl: string,
+  basePath: string
+): string[] {
+  const urls = new Set<string>();
+  const baseOrigin = new URL(baseUrl).origin;
+  const hrefMatches = html.matchAll(/<a\b([^>]*)\bhref\s*=\s*["']([^"']+)["']([^>]*)>/gi);
+  for (const match of hrefMatches) {
+    const attrs = `${match[1] || ""} ${match[3] || ""}`.toLowerCase();
+    const rawHref = (match[2] || "").trim().replace(/&amp;/gi, "&");
+    if (!rawHref || rawHref.startsWith("#") || rawHref.toLowerCase().startsWith("javascript:")) {
+      continue;
+    }
+    try {
+      const resolved = new URL(rawHref, `${baseUrl}${basePath}`);
+      if (resolved.origin !== baseOrigin) continue;
+      if (resolved.protocol !== "https:") continue;
+      const lowerPath = resolved.pathname.toLowerCase();
+      if (
+        !lowerPath.startsWith("/macresellerclient") &&
+        !lowerPath.startsWith("/client/") &&
+        lowerPath !== "/client"
+      ) {
+        continue;
+      }
+      if (
+        lowerPath.includes("/details") ||
+        lowerPath.includes("/edit") ||
+        lowerPath.includes("/delete") ||
+        lowerPath.includes("login") ||
+        lowerPath.includes("logout") ||
+        lowerPath.includes("logoff")
+      ) {
+        continue;
+      }
+      const hasPaginationParam =
+        attrs.includes("page-link") ||
+        resolved.searchParams.has("page") ||
+        resolved.searchParams.has("Page") ||
+        resolved.searchParams.has("p") ||
+        resolved.searchParams.has("start") ||
+        resolved.searchParams.has("offset") ||
+        resolved.searchParams.has("pageIndex") ||
+        resolved.searchParams.has("pageindex");
+      if (!hasPaginationParam) continue;
+      resolved.hash = "";
+      urls.add(resolved.toString());
+    } catch {
+      // Ignore malformed hrefs
+    }
+  }
+  return Array.from(urls);
+}
+
+export function extractClientDataTableAjaxUrls(
+  rawHtml: string,
+  baseUrl: string
+): string[] {
+  const urls = new Set<string>();
+  let base: URL;
+  try {
+    base = new URL(baseUrl);
+  } catch {
+    return [];
+  }
+  const patterns = [
+    /(?:ajax|url)\s*:\s*["']([^"']*(?:macresellerclient|getclient|loadclient|clientlist|client\/index|client\/list)[^"']*)["']/gi,
+    /["']ajax["']\s*:\s*\{\s*["']url["']\s*:\s*["']([^"']+)["']/gi,
+  ];
+  for (const regex of patterns) {
+    for (const match of rawHtml.matchAll(regex)) {
+      const rawPath = (match[1] || "").trim().replace(/&amp;/gi, "&");
+      if (!rawPath || rawPath.startsWith("#")) continue;
+      try {
+        const resolved = new URL(rawPath, base);
+        if (resolved.protocol !== "https:") continue;
+        if (resolved.origin !== base.origin) continue;
+        const lower = resolved.pathname.toLowerCase();
+        if (
+          lower.includes("login") ||
+          lower.includes("logout") ||
+          lower.includes("logoff") ||
+          lower.includes("delete") ||
+          lower.includes("remove")
+        ) {
+          continue;
+        }
+        urls.add(resolved.toString());
+      } catch {
+        // Ignore malformed URLs
+      }
+    }
+  }
+  return Array.from(urls).slice(0, 3);
 }
 
 export function extractMonitoringPaginationUrls(

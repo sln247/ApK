@@ -380,21 +380,40 @@ class PppoeClientListSyncService(
         val subscribers: List<ExtractedMainPanelSubscriber> = emptyList(),
         val needsPanelLogin: Boolean = false,
         val hitRedirectLoop: Boolean = false,
-        val errorMessage: String? = null
+        val errorMessage: String? = null,
+        val isComplete: Boolean = true,
+        val completenessReason: String = "COMPLETE",
+        val pagesFetched: Int = 0,
+        val expectedPages: Int = 0,
+        val rowsParsed: Int = 0,
+        val uniqueSubscribers: Int = 0,
+        val truncatedAtPageLimit: Boolean = false,
+        val sessionExpiredMidPagination: Boolean = false
     )
 
     private suspend fun fetchAllPagesFromEndpoint(endpointUrl: String): EndpointFetchSummary {
         val visited = linkedSetOf<String>()
+        val discovered = linkedSetOf<String>()
         val queue = ArrayDeque<String>()
+        discovered.add(endpointUrl)
         queue.add(endpointUrl)
 
         val combinedByKey = linkedMapOf<String, ExtractedMainPanelSubscriber>()
         var anyLoginDetected = false
         var anyRedirectLoop = false
+        var anyPageError = false
+        var sessionExpiredMidPagination = false
+        var truncatedAtPageLimit = false
         var lastError: String? = null
         var pagesFetched = 0
+        var rowsParsed = 0
 
-        while (queue.isNotEmpty() && pagesFetched < MAX_PAGINATION_PAGES) {
+        while (queue.isNotEmpty()) {
+            if (pagesFetched >= MAX_PAGINATION_PAGES) {
+                truncatedAtPageLimit = true
+                lastError = lastError ?: "Client list pagination truncated at $MAX_PAGINATION_PAGES pages."
+                break
+            }
             val targetUrl = queue.removeFirst()
             if (!visited.add(targetUrl)) continue
             if (!UrlPolicy.isAllowedHttpsUrl(targetUrl)) continue
@@ -407,18 +426,24 @@ class PppoeClientListSyncService(
 
             if (outcome.redirectedToLogin) {
                 anyLoginDetected = true
-                continue
+                if (combinedByKey.isNotEmpty()) {
+                    sessionExpiredMidPagination = true
+                }
+                break
             }
             if (outcome.hitRedirectLoop) {
                 anyRedirectLoop = true
+                anyPageError = true
                 lastError = outcome.errorMessage
                 continue
             }
             if (outcome.errorMessage != null) {
+                anyPageError = true
                 lastError = outcome.errorMessage
                 continue
             }
             if (outcome.statusCode !in 200..299 || outcome.body.isBlank()) {
+                anyPageError = true
                 lastError = "HTTP ${outcome.statusCode} while fetching $targetUrl"
                 continue
             }
@@ -429,6 +454,7 @@ class PppoeClientListSyncService(
                 trimmed.startsWith("{")
             ) {
                 val jsonRows = parseClientListJson(outcome.body)
+                rowsParsed += jsonRows.size
                 jsonRows.forEach { row ->
                     val key = MainPanelDomBridge.normalizeSubscriberKey(row.subscriberId)
                     if (key.length >= 2 && !combinedByKey.containsKey(key)) {
@@ -441,8 +467,12 @@ class PppoeClientListSyncService(
             val parsedPage = parseClientListHtml(outcome.body, outcome.finalUrl.ifBlank { targetUrl })
             if (parsedPage.isLoginPage) {
                 anyLoginDetected = true
-                continue
+                if (combinedByKey.isNotEmpty()) {
+                    sessionExpiredMidPagination = true
+                }
+                break
             }
+            rowsParsed += parsedPage.subscribers.size
             parsedPage.subscribers.forEach { row ->
                 val key = MainPanelDomBridge.normalizeSubscriberKey(row.subscriberId)
                 if (key.length >= 2 && !combinedByKey.containsKey(key)) {
@@ -451,23 +481,41 @@ class PppoeClientListSyncService(
             }
             if (parsedPage.subscribers.isEmpty()) {
                 extractDataTableAjaxUrls(outcome.body, outcome.finalUrl.ifBlank { targetUrl }).forEach { ajaxUrl ->
-                    if (ajaxUrl !in visited && queue.size < MAX_PAGINATION_PAGES) {
+                    if (ajaxUrl !in visited && discovered.add(ajaxUrl)) {
                         queue.add(ajaxUrl)
                     }
                 }
             }
             parsedPage.paginationUrls.forEach { nextUrl ->
-                if (nextUrl !in visited && queue.size < MAX_PAGINATION_PAGES) {
+                if (nextUrl !in visited && discovered.add(nextUrl)) {
                     queue.add(nextUrl)
                 }
             }
         }
 
+        val completenessReason = when {
+            sessionExpiredMidPagination -> "SESSION_EXPIRED_MID_PAGINATION"
+            anyLoginDetected && combinedByKey.isEmpty() -> "PANEL_LOGIN_REQUIRED"
+            truncatedAtPageLimit -> "CLIENT_PAGINATION_TRUNCATED"
+            anyPageError -> "CLIENT_PAGE_FETCH_ERROR"
+            combinedByKey.isEmpty() -> "EMPTY_CLIENT_LIST"
+            else -> "COMPLETE"
+        }
+        val isComplete = completenessReason == "COMPLETE"
+
         return EndpointFetchSummary(
             subscribers = combinedByKey.values.toList(),
             needsPanelLogin = anyLoginDetected && combinedByKey.isEmpty(),
             hitRedirectLoop = anyRedirectLoop && combinedByKey.isEmpty(),
-            errorMessage = lastError
+            errorMessage = lastError,
+            isComplete = isComplete,
+            completenessReason = completenessReason,
+            pagesFetched = pagesFetched,
+            expectedPages = discovered.size,
+            rowsParsed = rowsParsed,
+            uniqueSubscribers = combinedByKey.size,
+            truncatedAtPageLimit = truncatedAtPageLimit,
+            sessionExpiredMidPagination = sessionExpiredMidPagination
         )
     }
 

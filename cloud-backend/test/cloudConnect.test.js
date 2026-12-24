@@ -12,8 +12,13 @@ const {
 
 const {
   classifyMonitoringStatus,
+  extractClientDataTableAjaxUrls,
+  extractClientListPaginationUrls,
+  extractExpectedTotalEntries,
   extractMonitoringPaginationUrls,
   extractSubscribersFromHtml,
+  extractSubscribersFromHtmlWithDiagnostics,
+  extractSubscribersFromJsonWithDiagnostics,
   extractMonitoringFromHtml,
   normalizeSubscriberKey,
 } = require("../dist/panel/ispPanelClient");
@@ -2746,6 +2751,402 @@ test("syncPanelOnce handles duplicates, empty client list with monitoring rows, 
     const syn1Recovered = await db.collection("subscribers").doc("syn_1").get();
     assert.equal(syn1Recovered.get("address"), "Road 1, Block A");
     assert.equal(syn1Recovered.get("connectionDate"), "2025-01-10");
+  } finally {
+    if (prevKey === undefined) delete process.env.CLOUD_CONNECT_MASTER_KEY;
+    else process.env.CLOUD_CONNECT_MASTER_KEY = prevKey;
+  }
+});
+
+test("extractSubscribersFromHtmlWithDiagnostics fixes row HTML alignment, scans header rows, maps aliases, and counts rejects", () => {
+  const html = `
+    <div>Showing 1 to 3 of 3 entries</div>
+    <table id="tblMACResellerClients">
+      <tr><td colspan="5">Reseller Client Directory</td></tr>
+      <tr><th>PPPoE Username</th><th>Full Name</th><th>Mobile No.</th><th>Package</th><th>Action</th></tr>
+      <tr><td>spacer</td></tr>
+      <tr><td>alpha_01</td><td>Alpha One</td><td>01700-111222</td><td>20Mbps</td><td><a href="/MACResellerClient/Details/101">View</a></td></tr>
+      <tr><td></td><td>Blank ID Row</td><td>01700000000</td><td>10Mbps</td><td><a href="/MACResellerClient/Details/999">View</a></td></tr>
+      <tr><td>x</td><td>Short ID Row</td><td>01700000001</td><td>10Mbps</td><td><a href="/MACResellerClient/Details/998">View</a></td></tr>
+      <tr><td>beta_02</td><td>beta_02</td><td></td><td>15Mbps</td><td><a href="/MACResellerClient/Details/202">View</a></td></tr>
+      <tr><td>beta_02</td><td>Beta Two</td><td>01800-333444</td><td>15Mbps</td><td><a href="/MACResellerClient/Details/202">View</a></td></tr>
+    </table>
+  `;
+  const parsed = extractSubscribersFromHtmlWithDiagnostics(html);
+  assert.equal(parsed.diagnostics.headerFound, true);
+  assert.equal(parsed.diagnostics.expectedTotalEntries, 3);
+  assert.equal(parsed.diagnostics.rowsParsed, 5);
+  assert.equal(parsed.diagnostics.rejectedRows, 2);
+  assert.equal(parsed.diagnostics.rejectedBlankId, 1);
+  assert.equal(parsed.diagnostics.rejectedShortId, 1);
+  assert.equal(parsed.diagnostics.duplicateRows, 1);
+  assert.equal(parsed.diagnostics.uniqueSubscribers, 2);
+  assert.equal(parsed.diagnostics.matchedIdHeader, "pppoeusername");
+  assert.equal(parsed.diagnostics.matchedNameHeader, "fullname");
+  assert.equal(parsed.diagnostics.matchedPhoneHeader, "mobileno");
+
+  const alpha = parsed.subscribers.find((s) => s.subscriberKey === "alpha_01");
+  const beta = parsed.subscribers.find((s) => s.subscriberKey === "beta_02");
+  assert.equal(alpha.panelCustomerId, "101"); // Not shifted by banner/spacer rows!
+  assert.equal(alpha.phoneNumber, "01700111222");
+  assert.equal(beta.panelCustomerId, "202");
+  assert.equal(beta.customerName, "Beta Two"); // Richer duplicate name kept
+  assert.equal(beta.phoneNumber, "01800333444"); // Richer duplicate phone kept
+
+  // Unknown schema fails closed with explicit headerFound=false
+  const unknown = extractSubscribersFromHtmlWithDiagnostics(
+    `<table id="tblMACResellerClients"><tr><th>ColA</th><th>ColB</th><th>ColC</th></tr><tr><td>1</td><td>2</td><td>3</td></tr></table>`
+  );
+  assert.equal(unknown.subscribers.length, 0);
+  assert.equal(unknown.diagnostics.headerFound, false);
+
+  // Pagination & AJAX URL extractors strictly enforce same-origin HTTPS and read-only paths
+  const navHtml = `
+    <a class="page-link" href="/MACResellerClient/Index?page=2">2</a>
+    <a class="page-link" href="https://evil.example/MACResellerClient/Index?page=3">Evil</a>
+    <a href="/MACResellerClient/Details/55?page=2">Details</a>
+    <a href="/Account/Logoff?page=2">Logout</a>
+  `;
+  const pageUrls = extractClientListPaginationUrls(navHtml, "https://panel.example", "/MACResellerClient/Index");
+  assert.deepEqual(pageUrls, ["https://panel.example/MACResellerClient/Index?page=2"]);
+
+  const ajaxHtml = `<script>$('#tbl').DataTable({ ajax: { url: '/MACResellerClient/GetClientList' } });</script>`;
+  assert.deepEqual(
+    extractClientDataTableAjaxUrls(ajaxHtml, "https://panel.example/MACResellerClient/Index"),
+    ["https://panel.example/MACResellerClient/GetClientList"]
+  );
+  assert.equal(extractExpectedTotalEntries("<div>Showing 1 to 25 of 52 entries</div>"), 52);
+
+  const jsonParsed = extractSubscribersFromJsonWithDiagnostics(
+    JSON.stringify({
+      recordsTotal: 2,
+      data: [
+        { userName: "json_1", fullName: "Json One", mobileNo: "01900111222", status: "Active" },
+        { userName: "json_2", fullName: "Json Two", status: "Active" },
+      ],
+    })
+  );
+  assert.equal(jsonParsed.subscribers.length, 2);
+  assert.equal(jsonParsed.diagnostics.expectedTotalEntries, 2);
+  assert.equal(jsonParsed.subscribers[0].phoneNumber, "01900111222");
+  assert.equal(jsonParsed.subscribers[1].phoneNumber, "");
+});
+
+test("IspPanelClient fetchFullSnapshot crawls multi-page client list and reports incomplete states safely", async () => {
+  const originalFetch = global.fetch;
+  const makeResponse = (body, status = 200, headers = {}) => {
+    const hdrs = new Headers(headers);
+    return {
+      status,
+      url: "https://panel.example",
+      headers: hdrs,
+      text: async () => body,
+    };
+  };
+  const loginFormHtml = `<form action="/Account/Login" method="post"><input name="Username"/><input type="password" name="Password"/></form>`;
+  const makeClientTable = (rows, extraHtml = "") => `
+    <table id="tblMACResellerClients">
+      <tr><th>User ID/IP</th><th>Customer Name</th><th>Mobile</th><th>Status</th></tr>
+      ${rows.map(([id, name, phone]) => `<tr><td>${id}</td><td>${name}</td><td>${phone}</td><td>Active</td></tr>`).join("")}
+    </table>${extraHtml}
+  `;
+  const monHtml = `<table id="adminOnlineClientMonitoringList"><tr><th>User ID</th><th>Status</th></tr><tr><td>u1</td><td>Online</td></tr></table>`;
+
+  let scenario = "multipage_ok";
+  global.fetch = async (url, init = {}) => {
+    const u = String(url);
+    const method = String(init.method || "GET").toUpperCase();
+    if (u.endsWith("/Account/Login") && method === "POST") {
+      return makeResponse("", 302, {
+        location: "/MacResellerDashboard/Index",
+        "set-cookie": "ASP.NET_SessionId=abc; Path=/",
+      });
+    }
+    if (u.endsWith("/Account/Login")) {
+      return makeResponse(loginFormHtml, 200, { "set-cookie": "ASP.NET_SessionId=abc; Path=/" });
+    }
+    if (u.includes("/MacResellerDashboard/Index")) {
+      return makeResponse("<html><body>Dashboard</body></html>", 200);
+    }
+    if (u.includes("/MACResellerMonitoring/Index")) {
+      return makeResponse(monHtml, 200);
+    }
+    if (scenario === "multipage_ok") {
+      if (u.endsWith("/MACResellerClient/Index")) {
+        return makeResponse(
+          makeClientTable(
+            [["u1", "User 1", "01700000001"], ["u2", "u2", ""]],
+            `<div>Showing 1 to 2 of 4 entries</div><a class="page-link" href="/MACResellerClient/Index?page=2">2</a><a class="page-link" href="/MACResellerClient/Index?page=3">3</a>`
+          )
+        );
+      }
+      if (u.includes("page=2")) {
+        return makeResponse(makeClientTable([["u2", "User 2 Full", "01700000002"], ["u3", "User 3", "01700000003"]]));
+      }
+      if (u.includes("page=3")) {
+        return makeResponse(makeClientTable([["u4", "User 4", "01700000004"]]));
+      }
+    }
+    if (scenario === "page2_login_redirect") {
+      if (u.endsWith("/MACResellerClient/Index")) {
+        return makeResponse(
+          makeClientTable(
+            [["u1", "User 1", "01700000001"]],
+            `<a class="page-link" href="/MACResellerClient/Index?page=2">2</a>`
+          )
+        );
+      }
+      if (u.includes("page=2")) {
+        return makeResponse("", 302, { location: "/Account/Login" });
+      }
+    }
+    if (scenario === "page2_http_500") {
+      if (u.endsWith("/MACResellerClient/Index")) {
+        return makeResponse(
+          makeClientTable(
+            [["u1", "User 1", "01700000001"]],
+            `<a class="page-link" href="/MACResellerClient/Index?page=2">2</a>`
+          )
+        );
+      }
+      if (u.includes("page=2")) {
+        return makeResponse("Server error", 500);
+      }
+    }
+    if (scenario === "entry_count_mismatch") {
+      return makeResponse(
+        makeClientTable([["u1", "User 1", "01700000001"]], `<div>Showing 1 to 1 of 5 entries</div>`)
+      );
+    }
+    if (scenario === "ajax_fallback") {
+      if (u.endsWith("/MACResellerClient/Index")) {
+        return makeResponse(`<table id="tblMACResellerClients"></table><script>const cfg = { ajax: { url: '/MACResellerClient/LoadClients' } };</script>`);
+      }
+      if (u.includes("LoadClients")) {
+        return makeResponse(JSON.stringify({ recordsTotal: 2, data: [{ username: "aj1", fullName: "Ajax One", status: "Active" }, { username: "aj2", fullName: "Ajax Two", status: "Active" }] }));
+      }
+    }
+    if (scenario === "truncated_limit") {
+      if (u.endsWith("/MACResellerClient/Index")) {
+        const links = Array.from({ length: 28 }, (_, i) => `<a class="page-link" href="/MACResellerClient/Index?page=${i + 2}">${i + 2}</a>`).join("");
+        return makeResponse(makeClientTable([["u1", "User 1", "01700000001"]], links));
+      }
+      return makeResponse(makeClientTable([["ux", "Extra User", ""]]));
+    }
+    return makeResponse("not found", 404);
+  };
+
+  try {
+    const client = new IspPanelClient();
+    const creds = { panelUrl: "https://panel.example", username: "admin", password: "secret" };
+
+    const multi = await client.fetchFullSnapshot(creds);
+    assert.equal(multi.clientListComplete, true);
+    assert.equal(multi.subscribers.length, 4);
+    assert.equal(multi.clientDiagnostics.expectedPages, 3);
+    assert.equal(multi.clientDiagnostics.pagesFetched, 3);
+    assert.equal(multi.clientDiagnostics.duplicateRows, 1);
+    assert.equal(multi.clientDiagnostics.completenessReason, "COMPLETE");
+    const u2 = multi.subscribers.find((s) => s.subscriberKey === "u2");
+    assert.equal(u2.customerName, "User 2 Full");
+    assert.equal(u2.phoneNumber, "01700000002");
+
+    scenario = "page2_login_redirect";
+    const expired = await client.fetchFullSnapshot(creds);
+    assert.equal(expired.clientListComplete, false);
+    assert.equal(expired.clientDiagnostics.sessionExpiredOnPage, true);
+    assert.equal(expired.clientDiagnostics.completenessReason, "SESSION_EXPIRED_MID_PAGINATION");
+
+    scenario = "page2_http_500";
+    const pageErr = await client.fetchFullSnapshot(creds);
+    assert.equal(pageErr.clientListComplete, false);
+    assert.equal(pageErr.clientDiagnostics.completenessReason, "CLIENT_PAGE_FETCH_ERROR");
+
+    scenario = "entry_count_mismatch";
+    const mismatch = await client.fetchFullSnapshot(creds);
+    assert.equal(mismatch.clientListComplete, false);
+    assert.equal(mismatch.clientDiagnostics.completenessReason, "ENTRY_COUNT_BELOW_EXPECTED");
+
+    scenario = "ajax_fallback";
+    const ajaxRes = await client.fetchFullSnapshot(creds);
+    assert.equal(ajaxRes.clientListComplete, true);
+    assert.equal(ajaxRes.subscribers.length, 2);
+    assert.equal(ajaxRes.clientDiagnostics.usedAjaxFallback, true);
+
+    scenario = "truncated_limit";
+    const trunc = await client.fetchFullSnapshot(creds);
+    assert.equal(trunc.clientListComplete, false);
+    assert.equal(trunc.clientDiagnostics.truncatedAtPageLimit, true);
+    assert.equal(trunc.clientDiagnostics.completenessReason, "CLIENT_PAGINATION_TRUNCATED");
+  } finally {
+    global.fetch = originalFetch;
+  }
+});
+
+test("CloudSyncEngine guards partial multi-page client lists and verifies panel vs global mirror batch counts", async () => {
+  const prevKey = process.env.CLOUD_CONNECT_MASTER_KEY;
+  process.env.CLOUD_CONNECT_MASTER_KEY = TEST_MASTER_KEY;
+  try {
+    const db = createMemoryFirestore();
+    const t1 = 1_700_200_000_000;
+    const t2 = 1_700_200_060_000;
+    const t3 = 1_700_200_120_000;
+    let mode = "complete";
+
+    const makeSub = (id, name, phone = "") => ({
+      subscriberKey: id,
+      subscriberId: id,
+      customerName: name,
+      phoneNumber: phone,
+      packageName: "20Mbps",
+      monthlyFeeBdt: 800,
+      dueAmountBdt: 0,
+      billingCycle: "",
+      connectionStatus: "ACTIVE",
+      rawPanelStatus: "Active",
+      zoneArea: "",
+      subZoneBox: "",
+      connectionType: "PPPoE",
+      ipAddress: "",
+      macAddress: "",
+      connectionDate: "",
+      address: "",
+    });
+    const mockClient = {
+      async verifyAndProbe(creds) {
+        return {
+          authenticated: true,
+          code: "AUTH_SUCCESS",
+          statusLabel: "Authentication Successful",
+          normalizedBaseUrl: creds.panelUrl,
+          clientCount: 2,
+          onlineCount: 1,
+          offlineCount: 0,
+          unknownCount: 0,
+          totalMonitored: 1,
+          monitoringComplete: true,
+          message: "ok",
+        };
+      },
+      async fetchFullSnapshot(creds) {
+        if (mode === "complete") {
+          return {
+            normalizedBaseUrl: creds.panelUrl,
+            fetchedAtMs: t1,
+            monitoringComplete: true,
+            monitoringPagesFetched: 1,
+            clientListComplete: true,
+            subscribers: [makeSub("m1", "Mirror One", "01711111111"), makeSub("m2", "Mirror Two")],
+            monitoringByKey: {
+              m1: {
+                subscriberKey: "m1", subscriberId: "m1", activeOnline: true, monitoringStatus: "Online",
+                liveIp: "10.0.0.1", uptime: "1h", callerIdMac: "", rxRate: "", txRate: "", rxTotal: "", txTotal: "",
+                nasInterface: "", pingDetails: "", observedAtMs: t1,
+              },
+            },
+            clientDiagnostics: {
+              expectedPages: 2, pagesFetched: 2, expectedTotalEntries: 2, rowsParsed: 2, uniqueSubscribers: 2,
+              rejectedRows: 0, duplicateRows: 0, rejectedBlankId: 0, rejectedShortId: 0, headerFound: true,
+              clientListComplete: true, completenessReason: "COMPLETE", usedAjaxFallback: false,
+              sessionExpiredOnPage: false, truncatedAtPageLimit: false, lastPageError: "",
+            },
+          };
+        }
+        if (mode === "partial_multipage") {
+          return {
+            normalizedBaseUrl: creds.panelUrl,
+            fetchedAtMs: t2,
+            monitoringComplete: true,
+            monitoringPagesFetched: 1,
+            clientListComplete: false,
+            clientListError: "Page 2 returned HTTP 500",
+            subscribers: [makeSub("m1", "Partial Overwrite Attempt", "")],
+            monitoringByKey: {},
+            clientDiagnostics: {
+              expectedPages: 2, pagesFetched: 2, expectedTotalEntries: 2, rowsParsed: 1, uniqueSubscribers: 1,
+              rejectedRows: 0, duplicateRows: 0, rejectedBlankId: 0, rejectedShortId: 0, headerFound: true,
+              clientListComplete: false, completenessReason: "CLIENT_PAGE_FETCH_ERROR", usedAjaxFallback: false,
+              sessionExpiredOnPage: false, truncatedAtPageLimit: false, lastPageError: "Page 2 returned HTTP 500",
+            },
+          };
+        }
+        return {
+          normalizedBaseUrl: creds.panelUrl,
+          fetchedAtMs: t3,
+          monitoringComplete: true,
+          monitoringPagesFetched: 1,
+          clientListComplete: true,
+          subscribers: [makeSub("m1", "Mirror One"), makeSub("m2", "Mirror Two")],
+          monitoringByKey: {},
+        };
+      },
+    };
+
+    const engine = new CloudSyncEngine(db, null, mockClient);
+    const conn = await engine.connectOrReplacePanel({
+      userId: "admin_mirror",
+      email: "sidratulmuntahahumaysha@gmail.com",
+      displayName: "Admin",
+      panelName: "Mirror Panel",
+      panelUrl: "https://rocketinternet.ispdigital.cloud",
+      username: "u",
+      password: "p",
+    });
+
+    const panel1 = await db.collection("cloud_accounts").doc("admin_mirror").collection("panels").doc(conn.panelId).get();
+    assert.equal(panel1.get("lastSyncBatchId"), `sync_${t1}`);
+    assert.equal(panel1.get("lastSuccessfulSnapshotAtMs"), t1);
+    assert.equal(panel1.get("panelBatchCount"), 2);
+    assert.equal(panel1.get("globalBatchCount"), 2);
+    assert.equal(panel1.get("completenessReason"), "COMPLETE");
+    assert.equal(panel1.get("clientExpectedPages"), 2);
+    assert.equal(panel1.get("clientPagesFetched"), 2);
+
+    // Partial multi-page sync MUST NOT overwrite m1 or advance lastSyncBatchId or lastSuccessfulSnapshotAtMs
+    mode = "partial_multipage";
+    const partialRes = await engine.syncPanelWithRetry("admin_mirror", conn.panelId, "PARTIAL_TEST", 1);
+    assert.equal(partialRes.monitoringComplete, false);
+    const m1AfterPartial = await db.collection("subscribers").doc("m1").get();
+    assert.equal(m1AfterPartial.get("customerName"), "Mirror One");
+    assert.equal(m1AfterPartial.get("phoneNumber"), "01711111111");
+    const panelAfterPartial = await db.collection("cloud_accounts").doc("admin_mirror").collection("panels").doc(conn.panelId).get();
+    assert.equal(panelAfterPartial.get("lastSyncBatchId"), `sync_${t1}`);
+    assert.equal(panelAfterPartial.get("lastSuccessfulSnapshotAtMs"), t1);
+    assert.equal(panelAfterPartial.get("subscriberCount"), 2);
+    assert.equal(panelAfterPartial.get("completenessReason"), "CLIENT_PAGE_FETCH_ERROR");
+
+    // Simulate global mirror dropping 1 document for candidate batch sync_t3 -> MUST block advancing lastSyncBatchId
+    const origCollection = db.collection.bind(db);
+    db.collection = (name) => {
+      const col = origCollection(name);
+      if (name !== "subscribers") return col;
+      return {
+        ...col,
+        where: (field, op, val) => {
+          const q = col.where(field, op, val);
+          return {
+            async get() {
+              const snap = await q.get();
+              if (field === "syncBatchId" && val === `sync_${t3}`) {
+                const sliced = snap.docs.slice(0, 1);
+                return { docs: sliced, size: sliced.length, empty: sliced.length === 0 };
+              }
+              return snap;
+            },
+          };
+        },
+      };
+    };
+
+    mode = "mirror_mismatch";
+    const mismatchRes = await engine.syncPanelWithRetry("admin_mirror", conn.panelId, "MISMATCH_TEST", 1);
+    assert.equal(mismatchRes.monitoringComplete, false);
+    const panelAfterMismatch = await origCollection("cloud_accounts").doc("admin_mirror").collection("panels").doc(conn.panelId).get();
+    assert.equal(panelAfterMismatch.get("lastSyncBatchId"), `sync_${t1}`);
+    assert.equal(panelAfterMismatch.get("lastSuccessfulSnapshotAtMs"), t1);
+    assert.equal(panelAfterMismatch.get("completenessReason"), "MIRROR_COUNT_MISMATCH");
+    assert.equal(panelAfterMismatch.get("panelBatchCount"), 2);
+    assert.equal(panelAfterMismatch.get("globalBatchCount"), 1);
+    db.collection = origCollection;
   } finally {
     if (prevKey === undefined) delete process.env.CLOUD_CONNECT_MASTER_KEY;
     else process.env.CLOUD_CONNECT_MASTER_KEY = prevKey;

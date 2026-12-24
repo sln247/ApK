@@ -70,6 +70,9 @@ data class PppoeDashboardUiState(
     val isSnapshotPartialOrStale: Boolean = false,
     val snapshotStatusNote: String = "",
     val panelLastSyncAtMs: Long = 0L,
+    val lastSuccessfulSnapshotAtMs: Long = 0L,
+    val snapshotAgeLabel: String = "",
+    val diagnosticsSummary: String = "",
     val panelReportedSubscriberCount: Int = 0,
     val subscriberDataSource: AdminSyncRepository.SubscriberDataSource = AdminSyncRepository.SubscriberDataSource.UNAVAILABLE,
     val hasMonitoringData: Boolean = false,
@@ -683,14 +686,68 @@ class PppoeDashboardViewModel(
                     lastSyncStatus = incoming.lastSyncStatus.ifBlank { previous.lastSyncStatus },
                     lastSyncError = incoming.lastSyncError.ifBlank { previous.lastSyncError },
                     lastSyncAtMs = maxOf(previous.lastSyncAtMs, incoming.lastSyncAtMs),
+                    lastSuccessfulSnapshotAtMs = maxOf(
+                        previous.lastSuccessfulSnapshotAtMs,
+                        previous.lastSyncAtMs,
+                        incoming.lastSuccessfulSnapshotAtMs
+                    ),
                     reportedSubscriberCount = maxOf(previous.reportedSubscriberCount, incoming.reportedSubscriberCount),
                     isStale = true,
                     monitoringComplete = false,
-                    isUsingFallback = true
+                    isUsingFallback = true,
+                    diagnostics = if (incoming.diagnostics.completenessReason.isNotBlank()) {
+                        previous.diagnostics.copy(
+                            completenessReason = incoming.diagnostics.completenessReason,
+                            clientExpectedPages = incoming.diagnostics.clientExpectedPages,
+                            clientPagesFetched = incoming.diagnostics.clientPagesFetched,
+                            clientRejectedRows = incoming.diagnostics.clientRejectedRows
+                        )
+                    } else {
+                        previous.diagnostics
+                    }
                 )
             } else {
                 incoming
             }
+        }
+
+        internal fun formatSnapshotAge(
+            lastSuccessfulAtMs: Long,
+            nowMillis: Long = System.currentTimeMillis()
+        ): String {
+            if (lastSuccessfulAtMs <= 0L) return ""
+            val ageMs = (nowMillis - lastSuccessfulAtMs).coerceAtLeast(0L)
+            val minutes = ageMs / 60_000L
+            val hours = minutes / 60L
+            val days = hours / 24L
+            return when {
+                minutes < 1L -> "just now"
+                minutes < 60L -> "${minutes}m ago"
+                hours < 24L -> "${hours}h ago"
+                else -> "${days}d ago"
+            }
+        }
+
+        internal fun formatDiagnosticsSummary(
+            diagnostics: AdminSyncRepository.SnapshotFilterDiagnostics
+        ): String {
+            val parts = mutableListOf<String>()
+            if (diagnostics.completenessReason.isNotBlank() && diagnostics.completenessReason != "COMPLETE") {
+                parts += diagnostics.completenessReason
+            }
+            if (diagnostics.clientPagesFetched > 0 || diagnostics.clientExpectedPages > 0) {
+                parts += "Pages ${diagnostics.clientPagesFetched}/${diagnostics.clientExpectedPages}"
+            }
+            if (diagnostics.panelBatchCount > 0 || diagnostics.globalBatchCount > 0) {
+                parts += "Mirror ${diagnostics.panelBatchCount}/${diagnostics.globalBatchCount}"
+            }
+            if (diagnostics.batchQueryCount > 0 || diagnostics.fallbackQueryCount > 0) {
+                parts += "Filtered ${diagnostics.postFilterCount}"
+            }
+            if (diagnostics.clientRejectedRows > 0) {
+                parts += "Rejected ${diagnostics.clientRejectedRows}"
+            }
+            return parts.joinToString(" • ")
         }
 
         internal fun buildDashboardUiState(
@@ -761,6 +818,10 @@ class PppoeDashboardViewModel(
                 lastMonitoringSyncAtMs <= 0L ||
                     (nowMillis - lastMonitoringSyncAtMs) > MONITORING_STALE_THRESHOLD_MS
                 )
+            val effectiveLastSuccessMs = snapshotState.lastSuccessfulSnapshotAtMs
+                .takeIf { it > 0L } ?: snapshotState.lastSyncAtMs
+            val snapshotAgeLabel = formatSnapshotAge(effectiveLastSuccessMs, nowMillis)
+            val diagnosticsSummary = formatDiagnosticsSummary(snapshotState.diagnostics)
             return PppoeDashboardUiState(
                 searchQuery = query,
                 selectedFilter = accountFilter,
@@ -781,6 +842,9 @@ class PppoeDashboardViewModel(
                 isSnapshotPartialOrStale = isSnapshotPartialOrStale,
                 snapshotStatusNote = snapshotState.lastSyncError,
                 panelLastSyncAtMs = snapshotState.lastSyncAtMs,
+                lastSuccessfulSnapshotAtMs = effectiveLastSuccessMs,
+                snapshotAgeLabel = snapshotAgeLabel,
+                diagnosticsSummary = diagnosticsSummary,
                 panelReportedSubscriberCount = snapshotState.reportedSubscriberCount,
                 subscriberDataSource = snapshotState.dataSource,
                 hasMonitoringData = hasMonitoringData,

@@ -206,4 +206,86 @@ class DashboardSnapshotIntegrityTest {
         assertEquals(3, mixedTelemetry.totalMonitoredCount)
         assertTrue(mixedTelemetry.isSnapshotPartialOrStale)
     }
+
+    @Test
+    fun filterAndDeduplicateSubscribersWithDiagnostics_reportsExactDropCounts() {
+        val candidates = listOf(
+            sub(key = "", syncBatchId = "sync_200"),
+            sub(key = "u_valid", name = "Valid Customer", phone = "01712345678", syncBatchId = "sync_200"),
+            sub(key = "u_valid", name = "Older Copy", phone = "", syncBatchId = "sync_210", previousSyncBatchId = "sync_200"),
+            sub(key = "u_mon_only", syncBatchId = "", previousSyncBatchId = "sync_200", isMonitoringOnly = true),
+            sub(key = "u_wrong_admin", adminUid = "admin_2", syncBatchId = "sync_200"),
+            sub(key = "u_other_panel", panelId = "panel_b", syncBatchId = "sync_200"),
+            sub(key = "u_stale_batch", syncBatchId = "sync_050", previousSyncBatchId = "sync_040")
+        )
+        val (result, diag) = AdminSyncRepository.filterAndDeduplicateSubscribersWithDiagnostics(
+            candidates = candidates,
+            adminUid = "admin_1",
+            activePanelId = "panel_a",
+            expectedBatchId = "sync_200",
+            baseDiagnostics = AdminSyncRepository.SnapshotFilterDiagnostics(
+                batchQueryCount = candidates.size,
+                clientExpectedPages = 3,
+                clientPagesFetched = 3,
+                panelBatchCount = 1,
+                globalBatchCount = 1
+            )
+        )
+        assertEquals(listOf("u_valid"), result.map { it.subscriberKey })
+        assertEquals("Valid Customer", result.single().customerName)
+        assertEquals("01712345678", result.single().phoneNumber)
+        assertEquals(1, diag.postFilterCount)
+        assertEquals(1, diag.droppedBlankKey)
+        assertEquals(1, diag.droppedWrongAdmin)
+        assertEquals(1, diag.droppedMonitoringOnly)
+        assertEquals(1, diag.droppedCrossPanel)
+        assertEquals(1, diag.droppedStaleBatch)
+        assertEquals(1, diag.dedupedDuplicates)
+        assertEquals("Pages 3/3 • Mirror 1/1 • Filtered 1", PppoeDashboardViewModel.formatDiagnosticsSummary(diag))
+    }
+
+    @Test
+    fun formatSnapshotAge_andPreservedDiagnosticsRenderAccurately() {
+        val now = 1_700_000_000_000L
+        assertEquals("", PppoeDashboardViewModel.formatSnapshotAge(0L, now))
+        assertEquals("just now", PppoeDashboardViewModel.formatSnapshotAge(now - 20_000L, now))
+        assertEquals("15m ago", PppoeDashboardViewModel.formatSnapshotAge(now - 15 * 60_000L, now))
+        assertEquals("2h ago", PppoeDashboardViewModel.formatSnapshotAge(now - 2 * 3_600_000L, now))
+        assertEquals("3d ago", PppoeDashboardViewModel.formatSnapshotAge(now - 3 * 86_400_000L, now))
+
+        val previous = AdminSyncRepository.ActivePanelSnapshotState(
+            subscribers = listOf(sub("u1", phone = "01700000001")),
+            activePanelId = "panel_a",
+            lastSyncBatchId = "sync_100",
+            lastSyncStatus = "SYNCED",
+            lastSyncAtMs = now - 2 * 3_600_000L,
+            lastSuccessfulSnapshotAtMs = now - 2 * 3_600_000L,
+            monitoringComplete = true,
+            dataSource = AdminSyncRepository.SubscriberDataSource.AUTHORITATIVE_BATCH
+        )
+        val incoming = AdminSyncRepository.ActivePanelSnapshotState(
+            subscribers = emptyList(),
+            activePanelId = "panel_a",
+            lastSyncStatus = "PARTIAL",
+            lastSyncError = "Page 2 fetch failed",
+            isStale = true,
+            monitoringComplete = false,
+            dataSource = AdminSyncRepository.SubscriberDataSource.UNAVAILABLE,
+            diagnostics = AdminSyncRepository.SnapshotFilterDiagnostics(
+                completenessReason = "CLIENT_PAGE_FETCH_ERROR",
+                clientExpectedPages = 3,
+                clientPagesFetched = 2,
+                clientRejectedRows = 1
+            )
+        )
+        val preserved = PppoeDashboardViewModel.preserveLastValidSnapshot(previous, incoming)
+        val uiState = PppoeDashboardViewModel.buildDashboardUiState(preserved, query = "", nowMillis = now)
+        assertEquals(now - 2 * 3_600_000L, uiState.lastSuccessfulSnapshotAtMs)
+        assertEquals("2h ago", uiState.snapshotAgeLabel)
+        assertEquals(1, uiState.totalCount)
+        assertTrue(uiState.isSnapshotPartialOrStale)
+        assertTrue(uiState.diagnosticsSummary.contains("CLIENT_PAGE_FETCH_ERROR"))
+        assertTrue(uiState.diagnosticsSummary.contains("Pages 2/3"))
+        assertTrue(uiState.diagnosticsSummary.contains("Rejected 1"))
+    }
 }

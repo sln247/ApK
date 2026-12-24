@@ -419,6 +419,11 @@ export class CloudSyncEngine {
     const panelSubsCol = panelRef.collection("subscribers");
     const activePanelSnapshot = await panelRef.get();
     const previousActiveBatchId = String(activePanelSnapshot.get("lastSyncBatchId") || "");
+    const previousLastSuccessfulAtMs = Number(
+      activePanelSnapshot.get("lastSuccessfulSnapshotAtMs") ||
+        activePanelSnapshot.get("lastSyncAtMs") ||
+        0
+    );
 
     let batch = this.db.batch();
     let ops = 0;
@@ -439,11 +444,16 @@ export class CloudSyncEngine {
     const isSubscriberListEmpty = dedupedSubscribers.length === 0;
     const isTransientEmpty =
       isSubscriberListEmpty && Object.keys(snapshot.monitoringByKey).length === 0;
+    const clientListComplete =
+      snapshot.clientListComplete !== false && !isSubscriberListEmpty;
     const effectiveMonitoringComplete =
-      monitoringComplete && !isTransientEmpty && !isSubscriberListEmpty;
+      monitoringComplete && clientListComplete && !isTransientEmpty && !isSubscriberListEmpty;
     // Only a complete, non-empty client-list snapshot becomes the dashboard's authoritative row set.
     const syncBatchId =
       effectiveMonitoringComplete ? `sync_${snapshot.fetchedAtMs}` : "";
+    // Never overwrite valid subscriber profiles with a truncated/partial multi-page client list.
+    // Still allow fresh monitoring updates to flow for existing subscribers when monitoring completed cleanly.
+    const shouldWriteClientProfiles = clientListComplete;
 
     const flushBatch = async () => {
       if (ops > 0) {
@@ -467,11 +477,13 @@ export class CloudSyncEngine {
       mon?: PanelMonitoringRow;
       isMonitoringOnly: boolean;
     }> = [
-      ...dedupedSubscribers.map((row) => ({
-        row,
-        mon: snapshot.monitoringByKey[row.subscriberKey],
-        isMonitoringOnly: false,
-      })),
+      ...(shouldWriteClientProfiles
+        ? dedupedSubscribers.map((row) => ({
+            row,
+            mon: snapshot.monitoringByKey[row.subscriberKey],
+            isMonitoringOnly: false,
+          }))
+        : []),
       ...additionalMonitoringRows.map((mon) => ({
         row: {
           subscriberKey: mon.subscriberKey,
@@ -650,15 +662,84 @@ export class CloudSyncEngine {
     }
     await flushBatch();
 
+    // Verify per-panel vs global mirror counts for the exact same candidate batch before advancing lastSyncBatchId.
+    let panelBatchCount = 0;
+    let globalBatchCount = 0;
+    let mirrorCountsMatch = true;
+    if (syncBatchId) {
+      const [panelBatchSnap, globalBatchSnap] = await Promise.all([
+        panelSubsCol.where("syncBatchId", "==", syncBatchId).get(),
+        this.db.collection("subscribers").where("syncBatchId", "==", syncBatchId).get(),
+      ]);
+      panelBatchCount = panelBatchSnap.docs.filter(
+        (d) => d.get("isMonitoringOnly") !== true
+      ).length;
+      globalBatchCount = globalBatchSnap.docs.filter(
+        (d) =>
+          d.get("isMonitoringOnly") !== true &&
+          String(d.get("syncedByAdminUid") || "") === userId &&
+          String(d.get("panelId") || "") === panelId
+      ).length;
+      mirrorCountsMatch =
+        panelBatchCount === globalBatchCount &&
+        panelBatchCount === dedupedSubscribers.length;
+    }
+
+    const finalSnapshotComplete = effectiveMonitoringComplete && mirrorCountsMatch;
+    const rawDiag = snapshot.clientDiagnostics;
+    const clientExpectedPages = rawDiag?.expectedPages ?? (isSubscriberListEmpty ? 0 : 1);
+    const clientPagesFetched = rawDiag?.pagesFetched ?? (isSubscriberListEmpty ? 0 : 1);
+    const clientExpectedTotalEntries = rawDiag?.expectedTotalEntries ?? 0;
+    const clientRowsParsed = rawDiag?.rowsParsed ?? snapshot.subscribers.length;
+    const clientRejectedRows = rawDiag?.rejectedRows ?? 0;
+    const clientDuplicateRows =
+      rawDiag?.duplicateRows ?? Math.max(0, snapshot.subscribers.length - dedupedSubscribers.length);
+    const completenessReason = finalSnapshotComplete
+      ? "COMPLETE"
+      : !mirrorCountsMatch
+      ? "MIRROR_COUNT_MISMATCH"
+      : isTransientEmpty
+      ? "EMPTY_SNAPSHOT"
+      : isSubscriberListEmpty
+      ? rawDiag?.completenessReason || "EMPTY_CLIENT_LIST"
+      : !clientListComplete
+      ? rawDiag?.completenessReason || "INCOMPLETE_CLIENT_LIST"
+      : "INCOMPLETE_MONITORING";
+
+    const lastSuccessfulSnapshotAtMs = finalSnapshotComplete
+      ? snapshot.fetchedAtMs
+      : previousLastSuccessfulAtMs;
     const totalMonitored = onlineCount + offlineCount + unknownCount;
-    const freshness = effectiveMonitoringComplete ? "FRESH" : "STALE";
-    const statusNote = isTransientEmpty
+    const freshness = finalSnapshotComplete ? "FRESH" : "STALE";
+    const statusNote = !mirrorCountsMatch
+      ? `Mirror batch count mismatch (panel=${panelBatchCount}, global=${globalBatchCount}, expected=${dedupedSubscribers.length}); previous valid batch preserved.`
+      : isTransientEmpty
       ? snapshot.monitoringError || "ISP Panel returned an empty snapshot; previous valid counts preserved."
       : isSubscriberListEmpty
-      ? snapshot.monitoringError || "ISP Panel returned an empty client list snapshot; previous valid counts preserved."
+      ? snapshot.clientListError ||
+        snapshot.monitoringError ||
+        "ISP Panel returned an empty client list snapshot; previous valid counts preserved."
+      : !clientListComplete
+      ? snapshot.clientListError ||
+        `ISP Panel returned an incomplete client list (${completenessReason}); previous valid snapshot preserved.`
       : snapshot.monitoringError || "";
 
-    if (effectiveMonitoringComplete) {
+    const diagnosticFields: Record<string, unknown> = {
+      clientExpectedPages,
+      clientPagesFetched,
+      clientExpectedTotalEntries,
+      clientRowsParsed,
+      clientUniqueSubscribers: dedupedSubscribers.length,
+      clientRejectedRows,
+      clientDuplicateRows,
+      completenessReason,
+      panelBatchCount: syncBatchId ? panelBatchCount : Number(activePanelSnapshot.get("panelBatchCount") || 0),
+      globalBatchCount: syncBatchId ? globalBatchCount : Number(activePanelSnapshot.get("globalBatchCount") || 0),
+      monitoringPagesFetched: snapshot.monitoringPagesFetched || 0,
+      lastSuccessfulSnapshotAtMs,
+    };
+
+    if (finalSnapshotComplete) {
       await panelRef.update({
         status: "ACTIVE",
         credentialStatus: "VAULT_ENCRYPTED",
@@ -676,6 +757,7 @@ export class CloudSyncEngine {
         monitoringComplete: true,
         isStale: false,
         monitoringFreshness: freshness,
+        ...diagnosticFields,
         updatedAt: FieldValue.serverTimestamp(),
       });
       await accountRef.update({
@@ -689,10 +771,12 @@ export class CloudSyncEngine {
         updatedAt: FieldValue.serverTimestamp(),
       });
     } else {
-      // Preserve last valid subscriberCount, lastSyncBatchId, & lastSyncAtMs when client list is empty or monitoring is incomplete.
-      // When monitoring itself completed cleanly with non-empty rows (even though the client list was empty),
+      // Preserve last valid subscriberCount, lastSyncBatchId, lastSyncAtMs, & lastSuccessfulSnapshotAtMs
+      // when client list is empty/incomplete, monitoring is incomplete, or mirror counts mismatch.
+      // When monitoring itself completed cleanly with non-empty rows (even though the client list was empty/incomplete),
       // keep the refreshed monitoring counts while still reporting PARTIAL/STALE.
-      const shouldUpdateMonitoringCounts = monitoringComplete && isSubscriberListEmpty && !isTransientEmpty;
+      const shouldUpdateMonitoringCounts =
+        monitoringComplete && !clientListComplete && !isTransientEmpty && mirrorCountsMatch;
       await panelRef.update({
         status: "ACTIVE",
         credentialStatus: "VAULT_ENCRYPTED",
@@ -704,6 +788,7 @@ export class CloudSyncEngine {
         monitoringComplete: false,
         isStale: true,
         monitoringFreshness: "STALE",
+        ...diagnosticFields,
         updatedAt: FieldValue.serverTimestamp(),
       });
       await accountRef.update({
@@ -723,14 +808,17 @@ export class CloudSyncEngine {
       userId,
       panelId,
       eventType: "PANEL_SYNC",
-      status: effectiveMonitoringComplete ? "SUCCESS" : "PARTIAL",
+      status: finalSnapshotComplete ? "SUCCESS" : "PARTIAL",
+      batchId: finalSnapshotComplete ? syncBatchId : previousActiveBatchId,
+      candidateBatchId: syncBatchId,
       syncedCount: dedupedSubscribers.length,
       onlineCount,
       offlineCount,
       unknownCount,
       totalMonitored,
       unmonitoredCount,
-      monitoringComplete: effectiveMonitoringComplete,
+      monitoringComplete: finalSnapshotComplete,
+      ...diagnosticFields,
       message: statusNote
         ? `Partial sync (${statusNote.slice(0, 180)}).`
         : `Server worker synced ${dedupedSubscribers.length} subscribers (${onlineCount} online, ${offlineCount} offline, ${unknownCount} unknown, ${unmonitoredCount} unmonitored).`,
@@ -746,7 +834,7 @@ export class CloudSyncEngine {
       unknownCount,
       totalMonitored,
       unmonitoredCount,
-      monitoringComplete: effectiveMonitoringComplete,
+      monitoringComplete: finalSnapshotComplete,
     };
   }
 

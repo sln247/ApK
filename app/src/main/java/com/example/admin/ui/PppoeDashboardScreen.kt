@@ -1551,10 +1551,20 @@ private fun DashboardMetricsStrip(
                 !showConfirmedTotals ->
                     stringResource(R.string.dashboard_snapshot_awaiting_banner)
                 else -> {
-                    val lastSyncSuffix = if (uiState.panelLastSyncAtMs > 0L) {
-                        " (${formatMonitoringTimestamp(uiState.panelLastSyncAtMs)})"
-                    } else {
-                        ""
+                    val effectiveTs = uiState.lastSuccessfulSnapshotAtMs
+                        .takeIf { it > 0L } ?: uiState.panelLastSyncAtMs
+                    val lastSyncSuffix = buildString {
+                        if (uiState.snapshotAgeLabel.isNotBlank() || effectiveTs > 0L) {
+                            append(" (")
+                            if (uiState.snapshotAgeLabel.isNotBlank()) {
+                                append(uiState.snapshotAgeLabel)
+                            }
+                            if (effectiveTs > 0L) {
+                                if (uiState.snapshotAgeLabel.isNotBlank()) append(" • ")
+                                append(formatMonitoringTimestamp(effectiveTs))
+                            }
+                            append(")")
+                        }
                     }
                     stringResource(
                         R.string.dashboard_snapshot_partial_banner_fmt,
@@ -1585,6 +1595,15 @@ private fun DashboardMetricsStrip(
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                if (uiState.diagnosticsSummary.isNotBlank()) {
+                    Text(
+                        text = uiState.diagnosticsSummary,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                 }

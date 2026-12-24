@@ -174,6 +174,21 @@ export function createCloudConnectApp(deps: {
         monitoringComplete,
         isStale: panelIsStale,
         monitoringFreshness,
+        lastSyncBatchId: String(data.lastSyncBatchId || ""),
+        lastSuccessfulSnapshotAtMs: Number(data.lastSuccessfulSnapshotAtMs || panelLastSyncAtMs || 0),
+        completenessReason: String(data.completenessReason || ""),
+        snapshotDiagnostics: {
+          expectedPages: Number(data.clientExpectedPages || 0),
+          pagesFetched: Number(data.clientPagesFetched || 0),
+          expectedTotalEntries: Number(data.clientExpectedTotalEntries || 0),
+          rowsParsed: Number(data.clientRowsParsed || 0),
+          uniqueSubscribers: Number(data.clientUniqueSubscribers || 0),
+          rejectedRows: Number(data.clientRejectedRows || 0),
+          duplicateRows: Number(data.clientDuplicateRows || 0),
+          panelBatchCount: Number(data.panelBatchCount || 0),
+          globalBatchCount: Number(data.globalBatchCount || 0),
+          monitoringPagesFetched: Number(data.monitoringPagesFetched || 0),
+        },
         archivedAtMs: Number(data.archivedAtMs || 0),
       };
     });
