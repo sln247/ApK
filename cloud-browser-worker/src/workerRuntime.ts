@@ -1,5 +1,4 @@
 import type { PageExtraction } from "./contracts.js";
-import type { CloudBackendClient } from "./cloudBackendClient.js";
 import { toBrowserTask, toWorkerResultEnvelope, type CloudWorkerLease } from "./workerAdapter.js";
 
 export interface WorkerBackend {
@@ -93,5 +92,3 @@ export async function runWorkerLoop(options: {
   }
 }
 
-// Keep the concrete API client type referenced in generated declaration diagnostics.
-export type CloudWorkerApi = Pick<CloudBackendClient, "claimNext" | "submitResult" | "acknowledgeFailure">;
