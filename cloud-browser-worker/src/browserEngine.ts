@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { assertPublicHostResolution } from "./networkGuard.js";
 import { chromium, type Browser, type BrowserContext, type Page } from "playwright";
 import type { BrowserTask, PageExtraction, RegisteredPanelPage, StructuredRecord } from "./contracts.js";
 
@@ -60,6 +61,7 @@ export async function launchPanelBrowser(authorizedOrigin: string): Promise<{ br
       const parsed = new URL(requestUrl);
       if (parsed.protocol === "data:" || parsed.protocol === "blob:") return route.continue();
       if (parsed.protocol !== "https:" || parsed.origin !== origin) return route.abort("blockedbyclient");
+      await assertPublicHostResolution(parsed.hostname);
       return route.continue();
     } catch {
       return route.abort("blockedbyclient");
