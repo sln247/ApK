@@ -1,54 +1,51 @@
 # Rocket Cloud Autopilot Browser Worker
 
-This package is isolated from the production Cloud Connect API process. It launches real headless Playwright Chromium and creates one Playwright Page per registered panel page. It extracts structured DOM table text only. It contains no screenshot, image capture or OCR code.
+Isolated Node 20+ Playwright worker package for the Rocket Cloud Connect Autopilot task protocol. It is separate from the production Cloud Connect API process. Browser work uses DOM text/structured extraction only; there is no screenshot, image or OCR extraction.
 
-## Current status
+## Implemented foundation
 
-Phase C foundation only. This is not yet a runnable production worker:
-- Browser launch and separate-page primitives are implemented.
-- HTTPS origin checks, task bounds, canonical JSON hashing and conservative generic table extraction are implemented.
-- Authenticated task lease retrieval, existing panel login/session bootstrap, menu discovery, page registry persistence, page-specific parsers, ingestion API and acknowledgement are not implemented yet.
-- Generic table extraction intentionally marks empty or duplicate-key results incomplete. It does not invent identifiers or treat arbitrary row positions/names as identity.
-- Do not connect this package to a live ISP panel until the remaining auth, SSRF/DNS/IP checks, task lease and synthetic test work is complete.
+- Playwright browser launch/context and per-page monitoring primitives.
+- HTTPS origin/navigation checks and DNS preflight address filtering.
+- Signed, short-lived HMAC worker lease verification.
+- Cloud Connect task queue, page registry, authenticated worker claim/result/ack API.
+- HTTPS-only `CloudBackendClient` for claim, result submission and failure acknowledgement.
+- Typed lease/result adapters and an explicit abortable worker runtime loop.
+- CI typecheck, build and unit tests.
 
-## Run locally
+## Important execution boundary
 
-`npm install`, `npx playwright install --with-deps chromium`, `npm run typecheck`, `npm run build`.
+This package is **not production-ready and does not currently provide a complete runnable ISP browser session**.
 
-The package must be built and tested independently. Do not add it to the Render Free service or enable a production workflow yet.
+- `runCloudWorker()` is opt-in. It never starts on import and requires a caller-supplied `BrowserTaskExecutor`.
+- No built-in executor currently creates an authenticated ISP session or performs login. Do not invent credentials, transfer cookies, or attempt live ISP login without explicit authorization.
+- Generic DOM table extraction always sets `diagnostics.complete=false`. It is diagnostic only and cannot update Cloud Connect subscriber snapshots.
+- No page-specific Client List pagination/completeness adapter or authoritative `CloudSyncEngine` handoff is implemented.
+- Worker service-token authentication is transitional. Production requires trusted workload identity and explicit account/panel authorization boundaries.
+- DNS preflight does not eliminate DNS rebinding/TOCTOU. Production requires network-level egress enforcement or DNS pinning/proxy controls.
+- Render Free does not guarantee a persistent browser process, persistent tabs or 24/7 worker execution. Do not add this worker to the existing Render Free web service as a background browser daemon.
 
-## Phase C progress update (2026-12-24)
+## CI and local checks
 
-- Added `PageMonitor`: keeps one Playwright Page open per registered page in a supplied authenticated BrowserContext, reloads each page on its own bounded timer, and emits DOM-only structured snapshots.
-- Added record-level change classification (added, modified, unchanged, missing). Missing is diagnostic only; it is not an instruction to delete or deactivate a subscriber.
-- Added same-origin navigation discovery for menu anchors, with conservative filtering of mutation, logout, payment and account-management paths.
-- Generic table extraction still marks every result incomplete. Page-specific adapters must prove pagination and completeness before any result can enter CloudSyncEngine.
-- BrowserContext authentication/bootstrap, worker lease protocol, persistent registry, Cloud Connect ingestion and actual page-specific adapters remain blocked/pending. No live ISP session is used.
-- CI workflow is active in GitHub, but no workflow run/status has been returned for the feature commits yet. Build/test status is therefore unverified.
+The GitHub Actions workflow `.github/workflows/cloud-autopilot-worker-ci.yml` runs worker and backend typecheck, build and tests. Run locally with:
 
-## Network boundary hardening (2026-12-24)
+```sh
+npm install --package-lock=false
+npm run typecheck
+npm run build
+npm test
+```
 
-- Added DNS resolution checks for every intercepted HTTPS request. The worker rejects localhost/local hostnames, private, link-local, loopback, CGNAT, documentation, multicast and other reserved IP ranges.
-- All A/AAAA answers are checked and the request is failed closed if DNS fails, returns no address, or includes any non-public answer.
-- These checks supplement, and do not replace, the existing exact-origin allowlist.
-- Residual limitation: Chromium's connection-time DNS lookup can theoretically differ from the preflight result (DNS rebinding/time-of-check-to-time-of-use). Production enablement still requires network-level egress enforcement or DNS pinning/proxy controls, plus review of redirects and browser subresources.
-- Added address-policy unit tests and expanded the worker test command to include all compiled test files.
+Install Chromium only when a reviewed executor is ready to be exercised:
 
-## Signed task lease verification (2026-12-24)
+```sh
+npx playwright install --with-deps chromium
+```
 
-- Added HMAC-SHA256 verification for short-lived Cloud Connect worker leases.
-- Claims bind task ID, panel ID, account ID, authorized origin, issue/expiry timestamps and nonce.
-- Rejects weak signing secrets, malformed claims, altered signatures, expired leases, future-issued leases and leases longer than five minutes.
-- Signature comparison uses constant-time comparison.
-- IMPORTANT: this is worker-side verification only. Cloud Connect lease issuance, durable single-use nonce/replay prevention, authenticated task polling and result acknowledgement are not implemented yet. Do not enable the worker in production until those server-side controls exist.
+## Safety rules
 
-## Worker runtime orchestration (2026-12-24)
-
-- Added `src/workerRuntime.ts` with an explicit, abortable polling loop and a single-task processor.
-- Runtime claims one task at a time, verifies the full signed lease, invokes an injected browser executor, validates registered-page membership and incomplete-only result shape, posts the result, and acknowledges sanitized failure codes.
-- Runtime does not start on module import and has no default browser executor. Session acquisition and browser execution must be explicitly supplied by a future, reviewed integration.
-- Added synthetic tests for successful claim/execute/submit, execution failure acknowledgement, rejected result acknowledgement, loop cancellation and poll interval bounds.
-- This closes the orchestration code gap only. It does not provide browser authentication/session bootstrap, a production identity provider, page-specific completeness or an authoritative CloudSyncEngine handoff.
-- Added `runCloudWorker()` to connect the explicit polling loop to the HTTPS `CloudBackendClient`.
-- The runtime remains opt-in: it is not started by package import, CI, or the production Cloud Backend. The caller must provide the worker signing secret, cancellation signal and an explicitly reviewed browser executor.
-- No built-in executor currently performs ISP login. An executor that cannot establish an authorized authenticated session must fail closed rather than attempt credential guessing or submit empty data as complete.
+- Only explicitly registered same-origin HTTPS pages are eligible.
+- Mutation, logout, payment and account-management routes are excluded conservatively.
+- Results must be bounded and explicitly incomplete. They are stored as `INCOMPLETE_DIAGNOSTICS_ONLY` and `authoritative:false`.
+- Missing rows are diagnostics only. They are never deletion/deactivation instructions.
+- Never replace a valid subscriber snapshot with empty or incomplete extraction.
+- No production deployment, live ISP login, credential/session transfer or subscriber snapshot write is authorized by this package or its CI workflow.
