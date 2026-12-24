@@ -190,6 +190,9 @@ export function createCloudConnectApp(deps: {
     }
   });
   app.post("/v1/cloud/autopilot/tasks", requireAuth, async (req: AuthenticatedRequest, res: Response) => {
+    if (process.env.CLOUD_AUTOPILOT_ENABLED !== "true") {
+      return res.status(503).json({ error: "Cloud Autopilot task execution is disabled by default." });
+    }
     const user = req.authUser!;
     if (!(await isVerifiedAdmin(user))) {
       res.status(403).json({ error: "Admin authorization required." });
@@ -243,6 +246,7 @@ export function createCloudConnectApp(deps: {
   });
 
   app.get("/internal/v1/autopilot/tasks/claim", async (req: Request, res: Response) => {
+    if (process.env.CLOUD_AUTOPILOT_ENABLED !== "true") return res.status(503).json({ error: "Cloud Autopilot worker is disabled." });
     if (!(await isAuthorizedWorker(req))) {
       res.status(401).json({ error: "Worker authentication required." });
       return;
@@ -268,6 +272,7 @@ export function createCloudConnectApp(deps: {
   });
 
   app.post("/internal/v1/autopilot/tasks/:taskId/result", async (req: Request, res: Response) => {
+    if (process.env.CLOUD_AUTOPILOT_ENABLED !== "true") return res.status(503).json({ error: "Cloud Autopilot worker is disabled." });
     if (!(await isAuthorizedWorker(req))) {
       res.status(401).json({ error: "Worker authentication required." });
       return;
@@ -305,6 +310,7 @@ export function createCloudConnectApp(deps: {
   });
 
   app.post("/internal/v1/autopilot/tasks/:taskId/ack", async (req: Request, res: Response) => {
+    if (process.env.CLOUD_AUTOPILOT_ENABLED !== "true") return res.status(503).json({ error: "Cloud Autopilot worker is disabled." });
     if (!(await isAuthorizedWorker(req))) {
       res.status(401).json({ error: "Worker authentication required." });
       return;
