@@ -150,6 +150,9 @@ class AdminSyncRepository(
         val clientRejectedRows: Int = 0,
         val panelBatchCount: Int = 0,
         val globalBatchCount: Int = 0,
+        val monitoringPagesFetched: Int = 0,
+        val headerFound: Boolean? = null,
+        val usedAjaxFallback: Boolean? = null,
         val completenessReason: String = ""
     )
 
@@ -247,6 +250,9 @@ class AdminSyncRepository(
                                             clientRejectedRows = (panelSnapshot.getLong("clientRejectedRows") ?: 0L).toInt().coerceAtLeast(0),
                                             panelBatchCount = (panelSnapshot.getLong("panelBatchCount") ?: 0L).toInt().coerceAtLeast(0),
                                             globalBatchCount = (panelSnapshot.getLong("globalBatchCount") ?: 0L).toInt().coerceAtLeast(0),
+                                            monitoringPagesFetched = (panelSnapshot.getLong("monitoringPagesFetched") ?: 0L).toInt().coerceAtLeast(0),
+                                            headerFound = panelSnapshot.getBoolean("headerFound"),
+                                            usedAjaxFallback = panelSnapshot.getBoolean("usedAjaxFallback"),
                                             completenessReason = panelSnapshot.getString("completenessReason").orEmpty()
                                         )
 

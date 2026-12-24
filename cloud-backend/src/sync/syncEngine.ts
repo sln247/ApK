@@ -694,16 +694,20 @@ export class CloudSyncEngine {
     const clientRejectedRows = rawDiag?.rejectedRows ?? 0;
     const clientDuplicateRows =
       rawDiag?.duplicateRows ?? Math.max(0, snapshot.subscribers.length - dedupedSubscribers.length);
+    const specificClientReason =
+      rawDiag?.completenessReason && rawDiag.completenessReason !== "COMPLETE"
+        ? rawDiag.completenessReason
+        : "";
     const completenessReason = finalSnapshotComplete
       ? "COMPLETE"
       : !mirrorCountsMatch
       ? "MIRROR_COUNT_MISMATCH"
       : isTransientEmpty
-      ? "EMPTY_SNAPSHOT"
+      ? specificClientReason || "EMPTY_SNAPSHOT"
       : isSubscriberListEmpty
-      ? rawDiag?.completenessReason || "EMPTY_CLIENT_LIST"
+      ? specificClientReason || "EMPTY_CLIENT_LIST"
       : !clientListComplete
-      ? rawDiag?.completenessReason || "INCOMPLETE_CLIENT_LIST"
+      ? specificClientReason || "INCOMPLETE_CLIENT_LIST"
       : "INCOMPLETE_MONITORING";
 
     const lastSuccessfulSnapshotAtMs = finalSnapshotComplete
@@ -714,7 +718,11 @@ export class CloudSyncEngine {
     const statusNote = !mirrorCountsMatch
       ? `Mirror batch count mismatch (panel=${panelBatchCount}, global=${globalBatchCount}, expected=${dedupedSubscribers.length}); previous valid batch preserved.`
       : isTransientEmpty
-      ? snapshot.monitoringError || "ISP Panel returned an empty snapshot; previous valid counts preserved."
+      ? snapshot.clientListError ||
+        snapshot.monitoringError ||
+        (specificClientReason
+          ? `ISP Panel returned an empty snapshot (${specificClientReason}); previous valid counts preserved.`
+          : "ISP Panel returned an empty snapshot; previous valid counts preserved.")
       : isSubscriberListEmpty
       ? snapshot.clientListError ||
         snapshot.monitoringError ||
@@ -732,6 +740,8 @@ export class CloudSyncEngine {
       clientUniqueSubscribers: dedupedSubscribers.length,
       clientRejectedRows,
       clientDuplicateRows,
+      headerFound: Boolean(rawDiag?.headerFound),
+      usedAjaxFallback: Boolean(rawDiag?.usedAjaxFallback),
       completenessReason,
       panelBatchCount: syncBatchId ? panelBatchCount : Number(activePanelSnapshot.get("panelBatchCount") || 0),
       globalBatchCount: syncBatchId ? globalBatchCount : Number(activePanelSnapshot.get("globalBatchCount") || 0),

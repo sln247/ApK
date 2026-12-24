@@ -178,6 +178,9 @@ export function createCloudConnectApp(deps: {
         lastSuccessfulSnapshotAtMs: Number(data.lastSuccessfulSnapshotAtMs || panelLastSyncAtMs || 0),
         completenessReason: String(data.completenessReason || ""),
         snapshotDiagnostics: {
+          headerFound: Boolean(data.headerFound),
+          usedAjaxFallback: Boolean(data.usedAjaxFallback),
+          completenessReason: String(data.completenessReason || ""),
           expectedPages: Number(data.clientExpectedPages || 0),
           pagesFetched: Number(data.clientPagesFetched || 0),
           expectedTotalEntries: Number(data.clientExpectedTotalEntries || 0),

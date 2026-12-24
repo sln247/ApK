@@ -695,12 +695,21 @@ class PppoeDashboardViewModel(
                     isStale = true,
                     monitoringComplete = false,
                     isUsingFallback = true,
-                    diagnostics = if (incoming.diagnostics.completenessReason.isNotBlank()) {
+                    diagnostics = if (incoming.diagnostics.completenessReason.isNotBlank() ||
+                        incoming.diagnostics.clientPagesFetched > 0 ||
+                        incoming.diagnostics.headerFound != null ||
+                        incoming.diagnostics.usedAjaxFallback != null ||
+                        incoming.diagnostics.monitoringPagesFetched > 0
+                    ) {
                         previous.diagnostics.copy(
                             completenessReason = incoming.diagnostics.completenessReason,
                             clientExpectedPages = incoming.diagnostics.clientExpectedPages,
                             clientPagesFetched = incoming.diagnostics.clientPagesFetched,
-                            clientRejectedRows = incoming.diagnostics.clientRejectedRows
+                            clientRowsParsed = incoming.diagnostics.clientRowsParsed,
+                            clientRejectedRows = incoming.diagnostics.clientRejectedRows,
+                            monitoringPagesFetched = incoming.diagnostics.monitoringPagesFetched,
+                            headerFound = incoming.diagnostics.headerFound,
+                            usedAjaxFallback = incoming.diagnostics.usedAjaxFallback
                         )
                     } else {
                         previous.diagnostics
@@ -732,13 +741,27 @@ class PppoeDashboardViewModel(
             diagnostics: AdminSyncRepository.SnapshotFilterDiagnostics
         ): String {
             val parts = mutableListOf<String>()
-            if (diagnostics.completenessReason.isNotBlank() && diagnostics.completenessReason != "COMPLETE") {
+            val hasNonCompleteReason = diagnostics.completenessReason.isNotBlank() &&
+                diagnostics.completenessReason != "COMPLETE"
+            if (hasNonCompleteReason) {
                 parts += diagnostics.completenessReason
             }
             if (diagnostics.clientPagesFetched > 0 || diagnostics.clientExpectedPages > 0) {
                 parts += "Pages ${diagnostics.clientPagesFetched}/${diagnostics.clientExpectedPages}"
             }
-            if (diagnostics.panelBatchCount > 0 || diagnostics.globalBatchCount > 0) {
+            if (diagnostics.clientRowsParsed > 0 || diagnostics.clientPagesFetched > 0) {
+                parts += "Rows ${diagnostics.clientRowsParsed}"
+            }
+            diagnostics.headerFound?.let { found ->
+                parts += "Header: ${if (found) "yes" else "no"}"
+            }
+            diagnostics.usedAjaxFallback?.let { used ->
+                parts += "AJAX: ${if (used) "yes" else "no"}"
+            }
+            if (diagnostics.monitoringPagesFetched > 0) {
+                parts += "MonPages ${diagnostics.monitoringPagesFetched}"
+            }
+            if (diagnostics.panelBatchCount > 0 || diagnostics.globalBatchCount > 0 || hasNonCompleteReason) {
                 parts += "Mirror ${diagnostics.panelBatchCount}/${diagnostics.globalBatchCount}"
             }
             if (diagnostics.batchQueryCount > 0 || diagnostics.fallbackQueryCount > 0) {

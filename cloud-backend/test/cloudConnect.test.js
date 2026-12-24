@@ -20,6 +20,9 @@ const {
   extractSubscribersFromHtmlWithDiagnostics,
   extractSubscribersFromJsonWithDiagnostics,
   extractMonitoringFromHtml,
+  extractMonitoringFromJson,
+  extractMonitoringDataTableAjaxUrls,
+  extractTableHeaderLabels,
   normalizeSubscriberKey,
 } = require("../dist/panel/ispPanelClient");
 
@@ -3152,4 +3155,503 @@ test("CloudSyncEngine guards partial multi-page client lists and verifies panel 
     else process.env.CLOUD_CONNECT_MASTER_KEY = prevKey;
   }
 });
+
+test("legacy DataTables aaData, iTotalRecords, array-of-arrays, expanded safe table IDs, and 5-row monitoring header scan", () => {
+  // 1. Legacy DataTables aaData with object rows + iTotalRecords / iTotalDisplayRecords
+  const legacyObjJson = JSON.stringify({
+    sEcho: 1,
+    iTotalRecords: 2,
+    iTotalDisplayRecords: 2,
+    aaData: [
+      {
+        username_ip: "pppoe_leg1",
+        full_name: "Legacy User One",
+        contact_no: "01710000001",
+        package_name: "20Mbps",
+        monthly_bill: 800,
+        due: 0,
+        status: "Active",
+      },
+      {
+        client_id: "pppoe_leg2",
+        client: "Legacy User Two",
+        mobile: "01710000002",
+        plan: "30Mbps",
+        fee: 1000,
+        balance: 200,
+        status: "Due",
+      },
+    ],
+  });
+  const legacyObjRes = extractSubscribersFromJsonWithDiagnostics(legacyObjJson);
+  assert.equal(legacyObjRes.diagnostics.headerFound, true);
+  assert.equal(legacyObjRes.diagnostics.expectedTotalEntries, 2);
+  assert.equal(legacyObjRes.diagnostics.rowsParsed, 2);
+  assert.equal(legacyObjRes.subscribers.length, 2);
+  assert.equal(legacyObjRes.subscribers[0].subscriberKey, "pppoe_leg1");
+  assert.equal(legacyObjRes.subscribers[0].customerName, "Legacy User One");
+  assert.equal(legacyObjRes.subscribers[1].subscriberKey, "pppoe_leg2");
+
+  // 2. Legacy DataTables array-of-arrays using aoColumns metadata (with HTML stripped)
+  const aoColumnsJson = JSON.stringify({
+    iTotalRecords: 1,
+    aoColumns: [
+      { sTitle: "SL" },
+      { sTitle: "User Name / IP" },
+      { sTitle: "Client Name" },
+      { sTitle: "Contact No" },
+      { sTitle: "Package" },
+      { sTitle: "Monthly Bill" },
+      { sTitle: "Status" },
+    ],
+    aaData: [
+      ["1", "<a href='/detail/1'>pppoe_arr1</a>", "<b>Array One</b>", "01710000003", "25Mbps", "900", "Active"],
+    ],
+  });
+  const aoColumnsRes = extractSubscribersFromJsonWithDiagnostics(aoColumnsJson);
+  assert.equal(aoColumnsRes.diagnostics.headerFound, true);
+  assert.equal(aoColumnsRes.diagnostics.expectedTotalEntries, 1);
+  assert.equal(aoColumnsRes.subscribers.length, 1);
+  assert.equal(aoColumnsRes.subscribers[0].subscriberKey, "pppoe_arr1");
+  assert.equal(aoColumnsRes.subscribers[0].customerName, "Array One");
+  assert.equal(aoColumnsRes.subscribers[0].phoneNumber, "01710000003");
+  assert.equal(aoColumnsRes.subscribers[0].monthlyFeeBdt, 900);
+
+  // 3. Legacy DataTables array-of-arrays using paired HTML fallbackHeaders
+  const clientHeaderHtml = `
+    <table id="tblClients">
+      <thead>
+        <tr><th>#</th><th>PPPoE User</th><th>Customer</th><th>Phone</th><th>Package</th></tr>
+      </thead>
+      <tbody></tbody>
+    </table>
+    <table id="navigation"><tr><td>Home</td><td>Billing</td></tr></table>
+  `;
+  const headers = extractTableHeaderLabels(clientHeaderHtml, "tblClients");
+  assert.deepEqual(headers, ["", "pppoeuser", "customer", "phone", "package"]);
+  const pairedArrJson = JSON.stringify({
+    iTotalDisplayRecords: 1,
+    aaData: [["1", "pppoe_pair1", "Paired User", "01710000004", "15Mbps"]],
+  });
+  const pairedRes = extractSubscribersFromJsonWithDiagnostics(pairedArrJson, headers);
+  assert.equal(pairedRes.diagnostics.headerFound, true);
+  assert.equal(pairedRes.subscribers.length, 1);
+  assert.equal(pairedRes.subscribers[0].subscriberKey, "pppoe_pair1");
+
+  // 4. Unknown array-of-arrays schema WITHOUT metadata or HTML headers MUST fail closed
+  const unknownArrJson = JSON.stringify({
+    iTotalRecords: 2,
+    aaData: [
+      ["1", "mystery_a", "mystery_b"],
+      ["2", "mystery_c", "mystery_d"],
+    ],
+  });
+  const unknownRes = extractSubscribersFromJsonWithDiagnostics(unknownArrJson, []);
+  assert.equal(unknownRes.diagnostics.headerFound, false);
+  assert.equal(unknownRes.subscribers.length, 0);
+
+  // 5. Expanded safe table IDs work while unrelated navigation tables remain ignored
+  const expandedHtml = `
+    <table id="navigation">
+      <tr><th>ID</th><th>Name</th></tr>
+      <tr><td>nav_fake</td><td>Not A Client</td></tr>
+    </table>
+    <table id="tblClients">
+      <thead><tr><th>User Name / IP</th><th>Client</th><th>Contact No</th></tr></thead>
+      <tbody><tr><td>pppoe_tbl1</td><td>Expanded Client</td><td>01710000005</td></tr></tbody>
+    </table>
+  `;
+  const expandedRes = extractSubscribersFromHtmlWithDiagnostics(expandedHtml);
+  assert.equal(expandedRes.diagnostics.headerFound, true);
+  assert.deepEqual(expandedRes.subscribers.map((s) => s.subscriberKey), ["pppoe_tbl1"]);
+
+  // 6. Monitoring table header located on row 4 (within first 5 rows) + expanded safe table ID
+  const monHtml = `
+    <table id="onlineClientMonitoringList">
+      <tbody>
+        <tr><td colspan="4">Live ISP Summary Banner</td></tr>
+        <tr><td colspan="4">Updated 1m ago</td></tr>
+        <tr><td colspan="4">Zone: Central</td></tr>
+        <tr><th>User ID &amp; IP</th><th>Conn Status</th><th>Live IP</th><th>NAS</th></tr>
+        <tr><td>pppoe_mon1</td><td>Online</td><td>10.10.10.1</td><td>nas-1</td></tr>
+        <tr><td>pppoe_mon2</td><td>Disconnected</td><td></td><td>nas-1</td></tr>
+        <tr><td>pppoe_mon3</td><td>Active</td><td>10.10.10.3</td><td>nas-1</td></tr>
+      </tbody>
+    </table>
+  `;
+  const monRows = extractMonitoringFromHtml(monHtml, 1_700_000_000_000);
+  assert.equal(Object.keys(monRows).length, 3);
+  assert.equal(monRows.pppoe_mon1.activeOnline, true);
+  assert.equal(monRows.pppoe_mon2.activeOnline, false);
+  assert.equal(monRows.pppoe_mon2.monitoringStatus, "Disconnected");
+  // Non-standard "Active" must remain activeOnline=false (UNKNOWN under strict classifier)
+  assert.equal(monRows.pppoe_mon3.activeOnline, false);
+  assert.equal(monRows.pppoe_mon3.monitoringStatus, "Active");
+
+  // 7. Monitoring JSON aaData array-of-arrays + strict status classification
+  const monJson = JSON.stringify({
+    aoColumns: [
+      { sTitle: "PPPoE Username" },
+      { sTitle: "Online Status" },
+      { sTitle: "Live IP" },
+    ],
+    aaData: [
+      ["pppoe_j1", "Connected", "10.0.1.1"],
+      ["pppoe_j2", "Offline", ""],
+      ["pppoe_j3", "Active", "10.0.1.3"],
+    ],
+  });
+  const monJsonRows = extractMonitoringFromJson(monJson, 1_700_000_000_000);
+  assert.equal(monJsonRows.pppoe_j1.activeOnline, true);
+  assert.equal(monJsonRows.pppoe_j2.activeOnline, false);
+  assert.equal(monJsonRows.pppoe_j3.activeOnline, false);
+  assert.equal(monJsonRows.pppoe_j3.monitoringStatus, "Active");
+
+  // 8. Monitoring AJAX URL extractor allows same-origin HTTPS only and rejects off-origin
+  const monAjaxHtml = `
+    <script>
+      $("#onlineClientMonitoringList").dataTable({
+        "sAjaxSource": "/MACResellerMonitoring/GetOnlineClientsJson"
+      });
+      $("#evil").dataTable({
+        "sAjaxSource": "https://evil.example/steal"
+      });
+    </script>
+  `;
+  const monAjaxUrls = extractMonitoringDataTableAjaxUrls(
+    monAjaxHtml,
+    "https://rocketinternet.ispdigital.cloud/MACResellerMonitoring/Index"
+  );
+  assert.deepEqual(monAjaxUrls, [
+    "https://rocketinternet.ispdigital.cloud/MACResellerMonitoring/GetOnlineClientsJson",
+  ]);
+});
+
+test("IspPanelClient sends X-Requested-With and same-origin Referer on client & monitoring AJAX fallbacks", async () => {
+  const originalFetch = global.fetch;
+  const recordedAjaxHeaders = [];
+  const base = "https://rocketinternet.ispdigital.cloud";
+  const resp = (body, status = 200, headers = {}) =>
+    new Response(body, { status, headers: { "content-type": "text/html", ...headers } });
+
+  global.fetch = async (url, init = {}) => {
+    const u = String(url);
+    const hdrs = init.headers || {};
+    const headerGet = (name) => {
+      if (hdrs instanceof Headers) return hdrs.get(name) || "";
+      const key = Object.keys(hdrs).find((k) => k.toLowerCase() === name.toLowerCase());
+      return key ? String(hdrs[key]) : "";
+    };
+
+    if (u.includes("/Account/Login") && (init.method || "GET") === "GET") {
+      return resp(
+        `<form action="/Account/Login" method="post">
+          <input name="__RequestVerificationToken" value="tok_ajax" />
+          <input name="UserName" type="text" />
+          <input name="Password" type="password" />
+        </form>`,
+        200,
+        { "set-cookie": "ASP.NET_SessionId=sess_ajax; Path=/; HttpOnly" }
+      );
+    }
+    if (u.includes("/Account/Login") && init.method === "POST") {
+      return resp("", 302, { Location: "/MacResellerDashboard/Index" });
+    }
+    if (u.includes("/MacResellerDashboard/Index")) {
+      return resp("<html><body>Dashboard</body></html>");
+    }
+    if (u.includes("/MACResellerClient/Index")) {
+      return resp(`
+        <html><body>
+          <table id="tblClients">
+            <thead><tr><th>User Name / IP</th><th>Client Name</th><th>Contact No</th><th>Status</th></tr></thead>
+            <tbody></tbody>
+          </table>
+          <script>
+            $('#tblClients').dataTable({
+              sAjaxSource: '/MACResellerClient/GetLegacyClients'
+            });
+          </script>
+        </body></html>
+      `);
+    }
+    if (u.includes("/MACResellerClient/GetLegacyClients")) {
+      recordedAjaxHeaders.push({
+        url: u,
+        xRequestedWith: headerGet("X-Requested-With"),
+        referer: headerGet("Referer"),
+      });
+      return new Response(
+        JSON.stringify({
+          iTotalRecords: 2,
+          iTotalDisplayRecords: 2,
+          aaData: [
+            ["pppoe_a1", "Ajax User One", "01720000001", "Active"],
+            ["pppoe_a2", "Ajax User Two", "01720000002", "Active"],
+          ],
+        }),
+        { status: 200, headers: { "content-type": "application/json" } }
+      );
+    }
+    if (u.includes("/MACResellerMonitoring/Index")) {
+      return resp(`
+        <html><body>
+          <table id="onlineClientMonitoringList">
+            <thead><tr><th>PPPoE Username</th><th>Online Status</th><th>Live IP</th></tr></thead>
+            <tbody></tbody>
+          </table>
+          <script>
+            $('#onlineClientMonitoringList').dataTable({
+              sAjaxSource: '/MACResellerMonitoring/GetOnlineJson'
+            });
+          </script>
+        </body></html>
+      `);
+    }
+    if (u.includes("/MACResellerMonitoring/GetOnlineJson")) {
+      recordedAjaxHeaders.push({
+        url: u,
+        xRequestedWith: headerGet("X-Requested-With"),
+        referer: headerGet("Referer"),
+      });
+      return new Response(
+        JSON.stringify({
+          aaData: [
+            ["pppoe_a1", "Online", "10.20.0.1"],
+            ["pppoe_a2", "Offline", ""],
+          ],
+        }),
+        { status: 200, headers: { "content-type": "application/json" } }
+      );
+    }
+    return resp("", 404);
+  };
+
+  try {
+    const client = new IspPanelClient();
+    const snap = await client.fetchFullSnapshot({
+      panelUrl: base,
+      username: "synthetic_user",
+      password: "synthetic_password",
+    });
+
+    assert.equal(snap.clientListComplete, true);
+    assert.equal(snap.clientDiagnostics.usedAjaxFallback, true);
+    assert.equal(snap.clientDiagnostics.headerFound, true);
+    assert.equal(snap.subscribers.length, 2);
+    assert.equal(snap.monitoringComplete, true);
+    assert.equal(snap.monitoringPagesFetched >= 2, true);
+    assert.equal(snap.monitoringByKey.pppoe_a1.activeOnline, true);
+    assert.equal(snap.monitoringByKey.pppoe_a2.activeOnline, false);
+
+    assert.equal(recordedAjaxHeaders.length, 2);
+    for (const req of recordedAjaxHeaders) {
+      assert.equal(req.xRequestedWith, "XMLHttpRequest");
+      assert.equal(req.referer.startsWith(base), true);
+    }
+  } finally {
+    global.fetch = originalFetch;
+  }
+});
+
+test("CloudSyncEngine preserves SCHEMA_HEADER_MISMATCH over EMPTY_SNAPSHOT and /v1/cloud/status exposes parser diagnostics without PII", async () => {
+  const prevKey = process.env.CLOUD_CONNECT_MASTER_KEY;
+  process.env.CLOUD_CONNECT_MASTER_KEY = TEST_MASTER_KEY;
+  try {
+    const db = createMemoryFirestore({
+      "admins/admin_diag": { role: "admin" },
+    });
+    const t1 = 1_700_300_000_000;
+    const t2 = 1_700_300_120_000;
+    let mode = "valid";
+
+    const mockClient = {
+      async verifyAndProbe(creds) {
+        return {
+          authenticated: true,
+          code: "AUTH_SUCCESS",
+          statusLabel: "Authentication Successful",
+          normalizedBaseUrl: creds.panelUrl,
+          clientCount: 1,
+          onlineCount: 1,
+          offlineCount: 0,
+          unknownCount: 0,
+          totalMonitored: 1,
+          monitoringComplete: true,
+          message: "ok",
+        };
+      },
+      async fetchFullSnapshot(creds) {
+        if (mode === "valid") {
+          return {
+            normalizedBaseUrl: creds.panelUrl,
+            fetchedAtMs: t1,
+            monitoringComplete: true,
+            monitoringPagesFetched: 1,
+            clientListComplete: true,
+            subscribers: [
+              {
+                subscriberKey: "diag_u1",
+                subscriberId: "diag_u1",
+                customerName: "Synthetic Private Name",
+                phoneNumber: "01799998888",
+                packageName: "20Mbps",
+                monthlyFeeBdt: 800,
+                dueAmountBdt: 0,
+                billingCycle: "",
+                connectionStatus: "ACTIVE",
+                rawPanelStatus: "Active",
+                zoneArea: "",
+                subZoneBox: "",
+                connectionType: "PPPoE",
+                ipAddress: "",
+                macAddress: "",
+                connectionDate: "",
+                address: "",
+              },
+            ],
+            monitoringByKey: {
+              diag_u1: {
+                subscriberKey: "diag_u1",
+                subscriberId: "diag_u1",
+                activeOnline: true,
+                monitoringStatus: "Online",
+                liveIp: "10.9.9.1",
+                uptime: "2h",
+                callerIdMac: "",
+                rxRate: "",
+                txRate: "",
+                rxTotal: "",
+                txTotal: "",
+                nasInterface: "",
+                pingDetails: "",
+                observedAtMs: t1,
+              },
+            },
+            clientDiagnostics: {
+              expectedPages: 1,
+              pagesFetched: 1,
+              expectedTotalEntries: 1,
+              rowsParsed: 1,
+              uniqueSubscribers: 1,
+              rejectedRows: 0,
+              duplicateRows: 0,
+              rejectedBlankId: 0,
+              rejectedShortId: 0,
+              headerFound: true,
+              clientListComplete: true,
+              completenessReason: "COMPLETE",
+              usedAjaxFallback: false,
+              sessionExpiredOnPage: false,
+              truncatedAtPageLimit: false,
+              lastPageError: "",
+            },
+          };
+        }
+        return {
+          normalizedBaseUrl: creds.panelUrl,
+          fetchedAtMs: t2,
+          monitoringComplete: true,
+          monitoringPagesFetched: 2,
+          clientListComplete: false,
+          subscribers: [],
+          monitoringByKey: {},
+          clientDiagnostics: {
+            expectedPages: 4,
+            pagesFetched: 4,
+            expectedTotalEntries: 0,
+            rowsParsed: 0,
+            uniqueSubscribers: 0,
+            rejectedRows: 0,
+            duplicateRows: 0,
+            rejectedBlankId: 0,
+            rejectedShortId: 0,
+            headerFound: false,
+            clientListComplete: false,
+            completenessReason: "SCHEMA_HEADER_MISMATCH",
+            usedAjaxFallback: true,
+            sessionExpiredOnPage: false,
+            truncatedAtPageLimit: false,
+            lastPageError: "",
+          },
+        };
+      },
+    };
+
+    const engine = new CloudSyncEngine(db, null, mockClient);
+    const conn = await engine.connectOrReplacePanel({
+      userId: "admin_diag",
+      email: "admin@example.test",
+      displayName: "Admin Diag",
+      panelName: "Diag Panel",
+      panelUrl: "https://rocketinternet.ispdigital.cloud",
+      username: "synthetic_panel_user",
+      password: "synthetic_panel_password",
+    });
+
+    mode = "schema_mismatch_empty";
+    const res = await engine.syncPanelWithRetry("admin_diag", conn.panelId, "DIAG_TEST", 1);
+    assert.equal(res.monitoringComplete, false);
+
+    const panelDoc = await db
+      .collection("cloud_accounts")
+      .doc("admin_diag")
+      .collection("panels")
+      .doc(conn.panelId)
+      .get();
+
+    // Must preserve SCHEMA_HEADER_MISMATCH instead of overwriting with EMPTY_SNAPSHOT
+    assert.equal(panelDoc.get("completenessReason"), "SCHEMA_HEADER_MISMATCH");
+    assert.equal(panelDoc.get("headerFound"), false);
+    assert.equal(panelDoc.get("usedAjaxFallback"), true);
+    assert.equal(panelDoc.get("clientPagesFetched"), 4);
+    assert.equal(panelDoc.get("clientExpectedPages"), 4);
+    assert.equal(panelDoc.get("clientRowsParsed"), 0);
+    assert.equal(panelDoc.get("monitoringPagesFetched"), 2);
+    // Prior valid snapshot MUST remain untouched
+    assert.equal(panelDoc.get("lastSyncBatchId"), `sync_${t1}`);
+    assert.equal(panelDoc.get("subscriberCount"), 1);
+    assert.equal(panelDoc.get("lastSyncAtMs"), t1);
+    assert.equal(panelDoc.get("lastSuccessfulSnapshotAtMs"), t1);
+    assert.equal(String(panelDoc.get("lastSyncError") || "").includes("SCHEMA_HEADER_MISMATCH"), true);
+
+    const fakeAuth = {
+      async verifyIdToken() {
+        return { uid: "admin_diag", email: "admin@example.test", email_verified: true, name: "Admin Diag" };
+      },
+    };
+    const app = createCloudConnectApp({ db, auth: fakeAuth, panelClient: mockClient });
+    const server = await new Promise((resolve) => {
+      const s = app.listen(0, "127.0.0.1", () => resolve(s));
+    });
+    try {
+      const httpRes = await fetch(`http://127.0.0.1:${server.address().port}/v1/cloud/status`, {
+        headers: { Authorization: "Bearer ok" },
+      });
+      const json = await httpRes.json();
+      assert.equal(httpRes.status, 200);
+      const activeDiag = json.panels[0].snapshotDiagnostics;
+      assert.equal(activeDiag.headerFound, false);
+      assert.equal(activeDiag.usedAjaxFallback, true);
+      assert.equal(activeDiag.completenessReason, "SCHEMA_HEADER_MISMATCH");
+      assert.equal(activeDiag.pagesFetched, 4);
+      assert.equal(activeDiag.expectedPages, 4);
+      assert.equal(activeDiag.rowsParsed, 0);
+      assert.equal(activeDiag.monitoringPagesFetched, 2);
+      assert.equal(activeDiag.panelBatchCount, 1);
+      assert.equal(activeDiag.globalBatchCount, 1);
+
+      const rawText = JSON.stringify(json);
+      assert.equal(rawText.includes("synthetic_panel_password"), false);
+      assert.equal(rawText.includes("Synthetic Private Name"), false);
+      assert.equal(rawText.includes("01799998888"), false);
+    } finally {
+      server.close();
+    }
+  } finally {
+    if (prevKey === undefined) delete process.env.CLOUD_CONNECT_MASTER_KEY;
+    else process.env.CLOUD_CONNECT_MASTER_KEY = prevKey;
+  }
+});
+
 

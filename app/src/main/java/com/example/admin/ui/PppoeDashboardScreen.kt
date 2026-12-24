@@ -1603,7 +1603,7 @@ private fun DashboardMetricsStrip(
                         text = uiState.diagnosticsSummary,
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
+                        maxLines = 3,
                         overflow = TextOverflow.Ellipsis
                     )
                 }

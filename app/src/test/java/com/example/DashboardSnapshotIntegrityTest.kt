@@ -241,7 +241,7 @@ class DashboardSnapshotIntegrityTest {
         assertEquals(1, diag.droppedCrossPanel)
         assertEquals(1, diag.droppedStaleBatch)
         assertEquals(1, diag.dedupedDuplicates)
-        assertEquals("Pages 3/3 • Mirror 1/1 • Filtered 1", PppoeDashboardViewModel.formatDiagnosticsSummary(diag))
+        assertEquals("Pages 3/3 • Rows 0 • Mirror 1/1 • Filtered 1", PppoeDashboardViewModel.formatDiagnosticsSummary(diag))
     }
 
     @Test
@@ -287,5 +287,62 @@ class DashboardSnapshotIntegrityTest {
         assertTrue(uiState.diagnosticsSummary.contains("CLIENT_PAGE_FETCH_ERROR"))
         assertTrue(uiState.diagnosticsSummary.contains("Pages 2/3"))
         assertTrue(uiState.diagnosticsSummary.contains("Rejected 1"))
+    }
+
+    @Test
+    fun formatDiagnosticsSummary_andPreserveLastValidSnapshot_exposeParserDiagnosticsWithoutPii() {
+        val now = 1_700_000_000_000L
+        val validPrevious = AdminSyncRepository.ActivePanelSnapshotState(
+            subscribers = listOf(sub("u1", name = "Secret Customer Name", phone = "01799999999")),
+            activePanelId = "panel_a",
+            lastSyncBatchId = "sync_prev",
+            lastSyncStatus = "SYNCED",
+            lastSyncAtMs = now - 3_600_000L,
+            lastSuccessfulSnapshotAtMs = now - 3_600_000L,
+            reportedSubscriberCount = 1,
+            monitoringComplete = true,
+            dataSource = AdminSyncRepository.SubscriberDataSource.AUTHORITATIVE_BATCH
+        )
+        val schemaMismatchIncoming = AdminSyncRepository.ActivePanelSnapshotState(
+            subscribers = emptyList(),
+            activePanelId = "panel_a",
+            lastSyncStatus = "PARTIAL",
+            lastSyncError = "ISP Panel returned an empty snapshot (SCHEMA_HEADER_MISMATCH); previous valid counts preserved.",
+            isStale = true,
+            monitoringComplete = false,
+            dataSource = AdminSyncRepository.SubscriberDataSource.UNAVAILABLE,
+            diagnostics = AdminSyncRepository.SnapshotFilterDiagnostics(
+                completenessReason = "SCHEMA_HEADER_MISMATCH",
+                clientExpectedPages = 4,
+                clientPagesFetched = 4,
+                clientRowsParsed = 0,
+                clientRejectedRows = 0,
+                panelBatchCount = 0,
+                globalBatchCount = 0,
+                monitoringPagesFetched = 1,
+                headerFound = false,
+                usedAjaxFallback = true,
+                batchQueryCount = 0
+            )
+        )
+
+        val preserved = PppoeDashboardViewModel.preserveLastValidSnapshot(validPrevious, schemaMismatchIncoming)
+        assertEquals(1, preserved.subscribers.size)
+        assertEquals("sync_prev", preserved.lastSyncBatchId)
+        assertEquals(false, preserved.diagnostics.headerFound)
+        assertEquals(true, preserved.diagnostics.usedAjaxFallback)
+        assertEquals(1, preserved.diagnostics.monitoringPagesFetched)
+        assertEquals("SCHEMA_HEADER_MISMATCH", preserved.diagnostics.completenessReason)
+
+        val summary = PppoeDashboardViewModel.formatDiagnosticsSummary(preserved.diagnostics)
+        assertTrue(summary.contains("SCHEMA_HEADER_MISMATCH"))
+        assertTrue(summary.contains("Pages 4/4"))
+        assertTrue(summary.contains("Rows 0"))
+        assertTrue(summary.contains("Header: no"))
+        assertTrue(summary.contains("AJAX: yes"))
+        assertTrue(summary.contains("MonPages 1"))
+        assertTrue(summary.contains("Mirror 0/0"))
+        assertFalse(summary.contains("Secret Customer Name"))
+        assertFalse(summary.contains("01799999999"))
     }
 }
