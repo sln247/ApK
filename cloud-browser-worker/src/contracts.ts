@@ -28,6 +28,13 @@ export interface StructuredRecord {
   fields: Record<string, string | number | boolean | null>;
 }
 
+export interface PageChangeSummary {
+  addedKeys: string[];
+  modifiedKeys: string[];
+  unchangedKeys: string[];
+  missingKeys: string[];
+}
+
 export interface PageExtraction {
   pageId: string;
   canonicalUrl: string;
@@ -37,6 +44,7 @@ export interface PageExtraction {
   canonicalHash: string;
   diagnostics: PageDiagnostics;
   records: StructuredRecord[];
+  changes?: PageChangeSummary;
 }
 
 export interface BrowserTask {
