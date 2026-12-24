@@ -150,15 +150,24 @@ export function createCloudConnectApp(deps: {
       const safePanelUrl = assertSafePanelUrl(panelUrl);
       const rawInterval = req.body?.pageIntervalMs === undefined ? 60_000 : Number(req.body.pageIntervalMs);
       const pageIntervalMs = Number.isInteger(rawInterval) ? rawInterval : 0;
-      const pageIds = Array.isArray(req.body?.pageIds)
-        ? req.body.pageIds.filter((value: unknown): value is string => typeof value === "string").slice(0, 40)
-        : [];
+      const registeredPagesSnap = await panelRef.collection("autopilot_pages").where("enabled", "==", true).limit(40).get();
+      const pages = registeredPagesSnap.docs.map((doc) => ({
+        pageId: doc.id,
+        title: String(doc.get("title") || ""),
+        url: String(doc.get("url") || ""),
+        refreshIntervalMs: Number(doc.get("refreshIntervalMs") || pageIntervalMs),
+        enabled: true
+      }));
+      if (pages.length === 0) {
+        res.status(409).json({ error: "No enabled registered pages. Register read-only pages before queueing a task." });
+        return;
+      }
       const taskId = await queue.enqueue({
         accountId: user.uid,
         panelId,
         authorizedOrigin: safePanelUrl.origin,
         pageIntervalMs,
-        pageIds
+        pages
       });
       res.status(202).json({ ok: true, taskId, state: "QUEUED" });
     } catch (err) {
