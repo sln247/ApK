@@ -15,10 +15,12 @@ export class CloudBackendClient {
 
   private async request<T>(path: string, init: RequestInit = {}): Promise<T> {
     const url = new URL(path, this.baseUrl);
+    const headers = new Headers(init.headers);
+    headers.set("x-worker-service-token", this.serviceToken);
+    headers.set("content-type", "application/json");
+    headers.set("cache-control", "no-store");
     const response = await this.fetcher(url, {
-      ...init,
-      headers: { "x-worker-service-token": this.serviceToken, "content-type": "application/json",
-        "cache-control": "no-store", ...(init.headers || {}) },
+      ...init, headers,
       signal: init.signal || AbortSignal.timeout(20000)
     });
     const body = await response.json().catch(() => ({})) as Record<string, unknown>;
