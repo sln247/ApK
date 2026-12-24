@@ -9,7 +9,7 @@
   "scripts": {
     "typecheck": "tsc --noEmit",
     "build": "tsc",
-    "test": "node --test dist/pageMonitor.test.js"
+    "test": "node --test dist/src/pageMonitor.test.js"
   },
   "dependencies": {
     "playwright": "1.57.0"
