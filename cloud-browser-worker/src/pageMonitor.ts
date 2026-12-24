@@ -278,7 +278,9 @@ export class PageMonitor {
     const url = assertAllowedNavigation(page.url(), this.options.authorizedOrigin).toString();
     const title = await page.title();
     const authRequired = await page.locator('input[type="password"]').count() > 0;
-    const clientList = authRequired ? null : await readRocketClientListAcrossPages(\n      page, this.options.authorizedOrigin, this.options.leaseExpiresAtMs, this.options.maxPages ?? 40\n    );
+    const clientList = authRequired ? null : await readRocketClientListAcrossPages(
+      page, this.options.authorizedOrigin, this.options.leaseExpiresAtMs, this.options.maxPages ?? 40
+    );
     const records = authRequired ? [] : clientList?.recognized ? clientList.records : await readTableRecords(page);
     const unique = new Set(records.map((record) => record.recordKey));
     const structurallyValid = records.length > 0 && unique.size === records.length;
