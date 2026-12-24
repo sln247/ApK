@@ -1672,8 +1672,8 @@ private fun CustomerDetailsDialog(
                 }
 
                 Text("Customer Information", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                CustomerDetailRow("Mobile", subscriber.phoneNumber)
-                CustomerDetailRow("Address", subscriber.address)
+                CustomerDetailRow("Mobile", subscriber.phoneNumber.ifBlank { "Not available in panel" })
+                CustomerDetailRow("Address", subscriber.address.ifBlank { "Not available in panel" })
                 CustomerDetailRow("Zone", subscriber.zoneArea)
                 CustomerDetailRow("Sub Zone / Box", subscriber.subZoneBox)
 
