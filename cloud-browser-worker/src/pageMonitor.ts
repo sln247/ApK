@@ -1,0 +1,151 @@
+import type { BrowserContext, Page } from "playwright";
+import { assertAllowedNavigation, hashRecords } from "./browserEngine.js";
+import type { PageExtraction, RegisteredPanelPage, StructuredRecord } from "./contracts.js";
+
+export interface PageMonitorCallbacks {
+  onSnapshot(result: PageExtraction): Promise<void>;
+  onPageError(pageId: string, errorCode: string): Promise<void>;
+}
+
+export interface PageMonitorOptions {
+  authorizedOrigin: string;
+  defaultIntervalMs: number;
+  callbacks: PageMonitorCallbacks;
+  maxPages?: number;
+}
+
+const MIN_INTERVAL_MS = 15_000;
+const MAX_INTERVAL_MS = 60 * 60 * 1000;
+
+async function waitUntilUseful(page: Page): Promise<void> {
+  await page.waitForLoadState("domcontentloaded", { timeout: 20_000 });
+  await page.locator("body").waitFor({ state: "visible", timeout: 10_000 });
+  await page.waitForFunction(() => {
+    const body = document.body;
+    return Boolean(body && (body.innerText.trim().length > 0 ||
+      document.querySelector("table,[role='grid'],form")));
+  }, { timeout: 15_000 }).catch(() => undefined);
+}
+
+async function readTableRecords(page: Page): Promise<StructuredRecord[]> {
+  return page.evaluate(() => {
+    const result: StructuredRecord[] = [];
+    for (const table of Array.from(document.querySelectorAll("table"))) {
+      const headers = Array.from(table.querySelectorAll("thead th"))
+        .map((node) => (node.textContent || "").trim());
+      for (const tr of Array.from(table.querySelectorAll("tbody tr"))) {
+        const cells = Array.from(tr.querySelectorAll("th,td"))
+          .map((node) => (node.textContent || "").trim());
+        if (!cells.some(Boolean)) continue;
+        const fields: Record<string, string | number | boolean | null> = {};
+        cells.forEach((value, index) => { fields[headers[index] || `column_${index + 1}`] = value; });
+        const child = tr.querySelector("[data-id],[data-key]");
+        const stable = tr.getAttribute("data-id") || tr.getAttribute("data-key") ||
+          child?.getAttribute("data-id") || child?.getAttribute("data-key");
+        const idIndex = headers.findIndex((header) =>
+          /^(id|client\s*(id|code)|subscriber\s*(id|code)|customer\s*id|account\s*id)$/i.test(header));
+        const key = String(stable || (idIndex >= 0 ? cells[idIndex] : "") || "");
+        if (key) result.push({ recordKey: key, fields });
+      }
+    }
+    return result;
+  });
+}
+
+export function classifyRecords(previous: StructuredRecord[], next: StructuredRecord[]) {
+  const before = new Map(previous.map((record) => [record.recordKey, record]));
+  const after = new Map(next.map((record) => [record.recordKey, record]));
+  const added: StructuredRecord[] = [];
+  const modified: StructuredRecord[] = [];
+  const unchanged: StructuredRecord[] = [];
+  for (const record of next) {
+    const old = before.get(record.recordKey);
+    if (!old) added.push(record);
+    else if (JSON.stringify(old.fields) !== JSON.stringify(record.fields)) modified.push(record);
+    else unchanged.push(record);
+  }
+  const missing = [...before.keys()].filter((key) => !after.has(key));
+  return { added, modified, unchanged, missing };
+}
+
+export class PageMonitor {
+  private readonly pages = new Map<string, Page>();
+  private readonly timers = new Map<string, ReturnType<typeof setTimeout>>();
+  private readonly previous = new Map<string, StructuredRecord[]>();
+  private stopped = false;
+
+  constructor(private readonly context: BrowserContext, private readonly options: PageMonitorOptions) {}
+
+  async start(registry: RegisteredPanelPage[]): Promise<void> {
+    const maxPages = this.options.maxPages ?? 40;
+    const enabled = registry.filter((entry) => entry.enabled);
+    if (enabled.length > maxPages) throw new Error("Registered page limit exceeded.");
+    for (const item of enabled) {
+      const target = assertAllowedNavigation(item.url, this.options.authorizedOrigin);
+      const interval = item.refreshIntervalMs || this.options.defaultIntervalMs;
+      if (!Number.isFinite(interval) || interval < MIN_INTERVAL_MS || interval > MAX_INTERVAL_MS) {
+        throw new Error("Page refresh interval is outside allowed bounds.");
+      }
+      const page = await this.context.newPage();
+      this.pages.set(item.pageId, page);
+      await page.goto(target.toString(), { waitUntil: "domcontentloaded", timeout: 30_000 });
+      await this.collect(item, page);
+      this.schedule(item, interval);
+    }
+  }
+
+  getOpenPageIds(): string[] { return [...this.pages.keys()]; }
+
+  private schedule(item: RegisteredPanelPage, interval: number): void {
+    if (this.stopped) return;
+    const timer = setTimeout(async () => {
+      const page = this.pages.get(item.pageId);
+      if (!page || this.stopped) return;
+      try {
+        await page.reload({ waitUntil: "domcontentloaded", timeout: 30_000 });
+        await this.collect(item, page);
+      } catch (error) {
+        await this.options.callbacks.onPageError(item.pageId,
+          error instanceof Error ? error.name : "PAGE_REFRESH_FAILED");
+      } finally {
+        this.schedule(item, interval);
+      }
+    }, interval);
+    this.timers.set(item.pageId, timer);
+  }
+
+  private async collect(item: RegisteredPanelPage, page: Page): Promise<void> {
+    await waitUntilUseful(page);
+    const url = assertAllowedNavigation(page.url(), this.options.authorizedOrigin).toString();
+    const title = await page.title();
+    const authRequired = await page.locator('input[type="password"]').count() > 0;
+    const records = authRequired ? [] : await readTableRecords(page);
+    const unique = new Set(records.map((record) => record.recordKey));
+    const structurallyValid = records.length > 0 && unique.size === records.length;
+    const complete = false; // A page-specific adapter must prove pagination/completeness.
+    const collectedAtMs = Date.now();
+    const result: PageExtraction = {
+      pageId: item.pageId, canonicalUrl: url, pageTitle: title, collectedAtMs,
+      schemaVersion: 1, canonicalHash: hashRecords(records), records,
+      diagnostics: {
+        pageId: item.pageId,
+        state: authRequired ? "AUTH_REQUIRED" : structurallyValid ? "INCOMPLETE" : "INCOMPLETE",
+        url, title, collectedAtMs, complete,
+        expectedCount: records.length, extractedCount: records.length,
+        reason: authRequired ? "Session expired; authentication required." :
+          structurallyValid ? "Generic DOM extraction cannot establish full page completeness." :
+          "No stable-ID table records or duplicate record keys; page-specific adapter required."
+      }
+    };
+    if (!authRequired && structurallyValid) this.previous.set(item.pageId, records);
+    await this.options.callbacks.onSnapshot(result);
+  }
+
+  async stop(): Promise<void> {
+    this.stopped = true;
+    for (const timer of this.timers.values()) clearTimeout(timer);
+    this.timers.clear();
+    for (const page of this.pages.values()) await page.close().catch(() => undefined);
+    this.pages.clear();
+  }
+}
