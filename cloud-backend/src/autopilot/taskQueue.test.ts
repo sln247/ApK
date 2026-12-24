@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { normalizeAutopilotOrigin, verifyWorkerServiceSecret } from "./taskQueue.js";
+import { isValidAutopilotWorkerScope, normalizeAutopilotOrigin, verifyWorkerServiceSecret } from "./taskQueue.js";
 
 test("worker service secret comparison rejects weak configuration and mismatches", () => {
   const secret = "a sufficiently long secret value with over thirty two bytes";
@@ -17,10 +17,9 @@ test("Autopilot origin accepts canonical HTTPS origins only", () => {
 });
 
 test("worker scope identifiers reject blank, malformed, and oversized values", () => {
-  const valid = /^[A-Za-z0-9_-]{1,128}$/;
-  assert.equal(valid.test("firebase_uid_123"), true);
-  assert.equal(valid.test("panel-01"), true);
-  assert.equal(valid.test(""), false);
-  assert.equal(valid.test("panel/other"), false);
-  assert.equal(valid.test("x".repeat(129)), false);
+  assert.equal(isValidAutopilotWorkerScope("firebase_uid_123", "panel-01"), true);
+  assert.equal(isValidAutopilotWorkerScope("", "panel-01"), false);
+  assert.equal(isValidAutopilotWorkerScope("uid", "panel/other"), false);
+  assert.equal(isValidAutopilotWorkerScope("x".repeat(129), "panel-01"), false);
+  assert.equal(isValidAutopilotWorkerScope("uid", "p".repeat(129)), false);
 });
