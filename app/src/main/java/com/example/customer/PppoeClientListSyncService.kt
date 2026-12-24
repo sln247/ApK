@@ -110,6 +110,16 @@ class PppoeClientListSyncService(
         }
 
         if (fetchOutcome.subscribers.isNotEmpty()) {
+            val rejectionReason = resolveIncompleteEndpointSnapshotReason(
+                isComplete = fetchOutcome.isComplete,
+                completenessReason = fetchOutcome.completenessReason,
+                subscriberCount = fetchOutcome.subscribers.size
+            )
+            if (rejectionReason != null) {
+                // Never pass a partial page set to the cache-replacement path below.
+                // The caller treats an empty result as failure and preserves the prior snapshot.
+                return EndpointFetchResult(errorMessage = rejectionReason)
+            }
             return EndpointFetchResult(
                 subscribers = fetchOutcome.subscribers,
                 usedWebViewFallback = false
@@ -724,6 +734,16 @@ class PppoeClientListSyncService(
         private val BLOCKED_PANEL_ACTION_REGEX = Regex(
             "(?i)(?:^|/)(?:individualmacaddresscheck|macaddresscheck|maccheck|details|edit|update|delete|remove|create|add|reset|disable|enable|suspend|activate|changepackage|packagechange|sendsms|scheduler|monthlybill(?:generation(?:async)?)?|fixer|export|print|invoice|checkduplicate|validation|verify|kick|disconnect|login|logout|logoff|logon)(?:/|$)"
         )
+
+        internal fun resolveIncompleteEndpointSnapshotReason(
+            isComplete: Boolean,
+            completenessReason: String,
+            subscriberCount: Int
+        ): String? {
+            if (subscriberCount <= 0 || isComplete) return null
+            val reason = completenessReason.ifBlank { "UNKNOWN_INCOMPLETE_STATE" }
+            return "Client list snapshot incomplete ($reason); existing subscriber cache preserved."
+        }
 
         internal fun resolveCustomerCloudSyncError(
             adminSyncRepositoryPresent: Boolean,
