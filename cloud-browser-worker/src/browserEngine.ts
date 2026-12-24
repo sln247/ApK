@@ -74,7 +74,7 @@ async function waitForRenderedContent(page: Page): Promise<void> {
   await page.waitForFunction(() => {
     const body = document.body;
     return Boolean(body && (body.innerText.trim().length > 0 || document.querySelector("table,[role='grid'],form")));
-  }, { timeout: 15_000 }).catch(() => undefined);
+  }, undefined, { timeout: 15_000 }).catch(() => undefined);
 }
 
 async function extractDomRecords(page: Page): Promise<StructuredRecord[]> {
