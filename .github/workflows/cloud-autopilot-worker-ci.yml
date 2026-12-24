@@ -1,6 +1,12 @@
 name: Cloud Autopilot Worker CI
 
 on:
+  push:
+    branches:
+      - "feature/cloud-autopilot-browser"
+    paths:
+      - "cloud-browser-worker/**"
+      - ".github/workflows/cloud-autopilot-worker-ci.yml"
   pull_request:
     paths:
       - "cloud-browser-worker/**"
@@ -25,3 +31,4 @@ jobs:
       - run: npm install --package-lock=false
       - run: npm run typecheck
       - run: npm run build
+      - run: npm test
