@@ -185,6 +185,43 @@ export function createCloudConnectApp(deps: {
     }
   });
 
+  app.post("/internal/v1/autopilot/tasks/:taskId/result", async (req: Request, res: Response) => {
+    if (!isAuthorizedWorker(req)) {
+      res.status(401).json({ error: "Worker authentication required." });
+      return;
+    }
+    const queue = getAutopilotQueue();
+    if (!queue) {
+      res.status(503).json({ error: "Cloud Autopilot worker secret is not configured." });
+      return;
+    }
+    const body = req.body || {};
+    const accountId = String(body.accountId || "").trim();
+    const panelId = String(body.panelId || "").trim();
+    const nonce = String(body.nonce || "").trim();
+    const signature = String(body.signature || "").trim();
+    if (!accountId || !panelId || !nonce || !signature || body.result === undefined) {
+      res.status(400).json({ error: "accountId, panelId, nonce, signature and result are required." });
+      return;
+    }
+    try {
+      const accepted = await queue.submitResult({
+        accountId, panelId, taskId: String(req.params.taskId),
+        nonce, signature, result: body.result
+      });
+      res.status(accepted ? 202 : 409).json({
+        ok: accepted, accepted,
+        authoritative: false,
+        completeness: "INCOMPLETE_DIAGNOSTICS_ONLY"
+      });
+    } catch (err) {
+      res.status(400).json({
+        ok: false,
+        error: err instanceof Error ? err.message : "Invalid Autopilot result."
+      });
+    }
+  });
+
   app.post("/internal/v1/autopilot/tasks/:taskId/ack", async (req: Request, res: Response) => {
     if (!isAuthorizedWorker(req)) {
       res.status(401).json({ error: "Worker authentication required." });
