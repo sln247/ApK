@@ -24,10 +24,28 @@ export interface AutopilotTaskLease {
 }
 
 const LEASE_MS = 5 * 60 * 1000;
-const TASK_COLLECTION = "cloud_autopilot_tasks";
+const MAX_ATTEMPTS = 5;
+const TASK_COLLECTION = "autopilot_tasks";
+
+function taskCollection(db: Firestore, accountId: string, panelId: string) {
+  return db.collection("cloud_accounts").doc(accountId)
+    .collection("panels").doc(panelId).collection(TASK_COLLECTION);
+}
+
+export function normalizeAutopilotOrigin(rawOrigin: string): string {
+  const parsed = new URL(rawOrigin);
+  if (parsed.protocol !== "https:" || parsed.origin !== rawOrigin ||
+      parsed.username || parsed.password || parsed.pathname !== "/" ||
+      parsed.search || parsed.hash) {
+    throw new Error("Autopilot tasks require a canonical HTTPS origin.");
+  }
+  return parsed.origin;
+}
 
 function signClaims(claims: Omit<AutopilotTaskLease, "signature">, secret: string): string {
-  if (Buffer.byteLength(secret, "utf8") < 32) throw new Error("CLOUD_AUTOPILOT_WORKER_SECRET must be at least 32 bytes.");
+  if (Buffer.byteLength(secret, "utf8") < 32) {
+    throw new Error("CLOUD_AUTOPILOT_WORKER_SECRET must be at least 32 bytes.");
+  }
   const payload = [
     claims.protocolVersion, claims.taskId, claims.panelId, claims.accountId,
     claims.authorizedOrigin, claims.issuedAtMs, claims.expiresAtMs, claims.nonce
@@ -50,44 +68,74 @@ export class AutopilotTaskQueue {
   }
 
   async enqueue(input: AutopilotTaskInput): Promise<string> {
-    const origin = new URL(input.authorizedOrigin);
-    if (origin.protocol !== "https:" || origin.origin !== input.authorizedOrigin) {
-      throw new Error("Autopilot tasks require a canonical HTTPS origin.");
-    }
+    const origin = normalizeAutopilotOrigin(input.authorizedOrigin);
     if (!input.accountId || !input.panelId || !Number.isInteger(input.pageIntervalMs) ||
         input.pageIntervalMs < 15_000 || input.pageIntervalMs > 3_600_000) {
       throw new Error("Invalid Autopilot task parameters.");
     }
-    const taskRef = this.db.collection(TASK_COLLECTION).doc();
+    const collection = taskCollection(this.db, input.accountId, input.panelId);
+    const taskRef = collection.doc();
     await taskRef.create({
-      taskId: taskRef.id, accountId: input.accountId, panelId: input.panelId,
-      authorizedOrigin: origin.origin, pageIntervalMs: input.pageIntervalMs,
-      pageIds: (input.pageIds || []).filter((id) => /^[a-z0-9][a-z0-9-]{0,79}$/i.test(id)).slice(0, 40),
-      state: "QUEUED" satisfies AutopilotTaskState, attempts: 0,
-      createdAtMs: Date.now(), createdAt: FieldValue.serverTimestamp()
+      taskId: taskRef.id,
+      accountId: input.accountId,
+      panelId: input.panelId,
+      authorizedOrigin: origin,
+      pageIntervalMs: input.pageIntervalMs,
+      pageIds: (input.pageIds || [])
+        .filter((id) => /^[a-z0-9][a-z0-9-]{0,79}$/i.test(id))
+        .slice(0, 40),
+      state: "QUEUED" satisfies AutopilotTaskState,
+      attempts: 0,
+      createdAtMs: Date.now(),
+      createdAt: FieldValue.serverTimestamp()
     });
     return taskRef.id;
   }
 
   async claimNext(nowMs = Date.now()): Promise<AutopilotTaskLease | null> {
-    const candidates = await this.db.collection(TASK_COLLECTION)
-      .where("state", "==", "QUEUED").orderBy("createdAtMs", "asc").limit(5).get();
-    for (const candidate of candidates.docs) {
+    const queued = await this.db.collectionGroup(TASK_COLLECTION)
+      .where("state", "==", "QUEUED").limit(20).get();
+    const expired = await this.db.collectionGroup(TASK_COLLECTION)
+      .where("state", "==", "LEASED").where("leaseExpiresAtMs", "<=", nowMs)
+      .limit(20).get();
+    const candidates = [...queued.docs, ...expired.docs]
+      .sort((a, b) => Number(a.get("createdAtMs") || 0) - Number(b.get("createdAtMs") || 0));
+
+    for (const candidate of candidates) {
       const lease = await this.db.runTransaction(async (tx) => {
         const fresh = await tx.get(candidate.ref);
-        if (!fresh.exists || fresh.get("state") !== "QUEUED") return null;
+        if (!fresh.exists) return null;
         const data = fresh.data()!;
-        const issuedAtMs = nowMs;
-        const expiresAtMs = nowMs + LEASE_MS;
+        const state = String(data.state || "");
+        const isExpiredLease = state === "LEASED" &&
+          Number(data.leaseExpiresAtMs || 0) <= nowMs;
+        if (state !== "QUEUED" && !isExpiredLease) return null;
+
+        const attempts = Number(data.attempts || 0);
+        if (attempts >= MAX_ATTEMPTS) {
+          tx.update(candidate.ref, {
+            state: "FAILED", errorCode: "LEASE_RETRY_LIMIT",
+            updatedAt: FieldValue.serverTimestamp()
+          });
+          return null;
+        }
+
         const claims = {
-          protocolVersion: 1 as const, taskId: candidate.id,
-          accountId: String(data.accountId), panelId: String(data.panelId),
+          protocolVersion: 1 as const,
+          taskId: candidate.id,
+          accountId: String(data.accountId),
+          panelId: String(data.panelId),
           authorizedOrigin: String(data.authorizedOrigin),
-          issuedAtMs, expiresAtMs, nonce: randomBytes(24).toString("hex")
+          issuedAtMs: nowMs,
+          expiresAtMs: nowMs + LEASE_MS,
+          nonce: randomBytes(24).toString("hex")
         };
         tx.update(candidate.ref, {
-          state: "LEASED", leaseNonce: claims.nonce, leaseExpiresAtMs: expiresAtMs,
-          attempts: Number(data.attempts || 0) + 1, leasedAtMs: nowMs,
+          state: "LEASED",
+          leaseNonce: claims.nonce,
+          leaseIssuedAtMs: claims.issuedAtMs,
+          leaseExpiresAtMs: claims.expiresAtMs,
+          attempts: attempts + 1,
           updatedAt: FieldValue.serverTimestamp()
         });
         return { ...claims, signature: signClaims(claims, this.signingSecret) };
@@ -98,30 +146,39 @@ export class AutopilotTaskQueue {
   }
 
   async acknowledge(params: {
-    taskId: string; nonce: string; signature: string;
-    state: "COMPLETED" | "FAILED"; errorCode?: string;
+    accountId: string;
+    panelId: string;
+    taskId: string;
+    nonce: string;
+    signature: string;
+    state: "COMPLETED" | "FAILED";
+    errorCode?: string;
   }): Promise<boolean> {
-    const ref = this.db.collection(TASK_COLLECTION).doc(params.taskId);
+    const ref = taskCollection(this.db, params.accountId, params.panelId).doc(params.taskId);
     return this.db.runTransaction(async (tx) => {
       const snap = await tx.get(ref);
       if (!snap.exists || snap.get("state") !== "LEASED" ||
           snap.get("leaseNonce") !== params.nonce ||
           Number(snap.get("leaseExpiresAtMs") || 0) < Date.now()) return false;
-      const data = snap.data()!;
       const claims = {
-        protocolVersion: 1 as const, taskId: params.taskId,
-        accountId: String(data.accountId), panelId: String(data.panelId),
-        authorizedOrigin: String(data.authorizedOrigin),
-        issuedAtMs: Number(data.leasedAtMs), expiresAtMs: Number(data.leaseExpiresAtMs),
+        protocolVersion: 1 as const,
+        taskId: params.taskId,
+        accountId: params.accountId,
+        panelId: params.panelId,
+        authorizedOrigin: String(snap.get("authorizedOrigin")),
+        issuedAtMs: Number(snap.get("leaseIssuedAtMs")),
+        expiresAtMs: Number(snap.get("leaseExpiresAtMs")),
         nonce: params.nonce
       };
-      const expected = signClaims(claims, this.signingSecret);
-      const a = Buffer.from(expected, "hex");
-      const b = Buffer.from(params.signature, "hex");
-      if (a.length !== b.length || !timingSafeEqual(a, b)) return false;
+      const expected = Buffer.from(signClaims(claims, this.signingSecret), "hex");
+      const provided = Buffer.from(params.signature, "hex");
+      if (expected.length !== provided.length || !timingSafeEqual(expected, provided)) return false;
       tx.update(ref, {
-        state: params.state, completedAtMs: Date.now(),
-        errorCode: params.state === "FAILED" ? String(params.errorCode || "WORKER_FAILED").slice(0, 80) : "",
+        state: params.state,
+        completedAtMs: Date.now(),
+        errorCode: params.state === "FAILED"
+          ? String(params.errorCode || "WORKER_FAILED").replace(/[^A-Z0-9_]/gi, "").slice(0, 80)
+          : "",
         updatedAt: FieldValue.serverTimestamp()
       });
       return true;
