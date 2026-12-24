@@ -3,20 +3,54 @@ import type { CloudWorkerLease } from "./workerAdapter.js";
 
 export type WorkerFetch = (input: string | URL, init?: RequestInit) => Promise<Response>;
 
+export async function requestGitHubActionsOidcToken(
+  audience: string,
+  fetcher: WorkerFetch = fetch
+): Promise<string> {
+  const endpoint = process.env.ACTIONS_ID_TOKEN_REQUEST_URL || "";
+  const requestToken = process.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN || "";
+  if (!audience || !endpoint || !requestToken) {
+    throw new Error("GitHub Actions OIDC token endpoint is unavailable in this runtime.");
+  }
+  const url = new URL(endpoint);
+  if (url.protocol !== "https:" || url.hostname !== "pipelines.actions.githubusercontent.com" ||
+      url.username || url.password || url.hash) {
+    throw new Error("GitHub Actions OIDC endpoint is not trusted.");
+  }
+  url.searchParams.set("audience", audience);
+  const response = await fetcher(url, {
+    method: "GET",
+    headers: { authorization: `Bearer ${requestToken}`, accept: "application/json" },
+    signal: AbortSignal.timeout(15000)
+  });
+  if (!response.ok) throw new Error("GitHub Actions OIDC token request failed.");
+  const body = await response.json() as { value?: unknown };
+  if (typeof body.value !== "string" || body.value.length < 100 || body.value.length > 16_384) {
+    throw new Error("GitHub Actions returned an invalid OIDC token.");
+  }
+  return body.value;
+}
+
 export class CloudBackendClient {
   private readonly baseUrl: URL;
-  constructor(private readonly serviceToken: string, baseUrl: string, private readonly fetcher: WorkerFetch = fetch) {
+  constructor(
+    private readonly oidcAudience: string,
+    baseUrl: string,
+    private readonly fetcher: WorkerFetch = fetch,
+    private readonly tokenProvider: (audience: string) => Promise<string> = requestGitHubActionsOidcToken
+  ) {
     this.baseUrl = new URL(baseUrl);
     if (this.baseUrl.protocol !== "https:" || this.baseUrl.username || this.baseUrl.password || this.baseUrl.search || this.baseUrl.hash) {
       throw new Error("Cloud Connect worker API must use a canonical HTTPS base URL.");
     }
-    if (Buffer.byteLength(serviceToken, "utf8") < 32) throw new Error("Worker service token is not configured securely.");
+    if (!oidcAudience) throw new Error("Worker OIDC audience is required.");
   }
 
   private async request<T>(path: string, init: RequestInit = {}): Promise<T> {
     const url = new URL(path, this.baseUrl);
     const headers = new Headers(init.headers);
-    headers.set("x-worker-service-token", this.serviceToken);
+    const token = await this.tokenProvider(this.oidcAudience);
+    headers.set("authorization", `Bearer ${token}`);
     headers.set("content-type", "application/json");
     headers.set("cache-control", "no-store");
     const response = await this.fetcher(url, {
