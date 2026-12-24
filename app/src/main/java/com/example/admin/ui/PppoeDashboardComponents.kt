@@ -226,6 +226,24 @@ internal fun PppoeUserAccountCard(
                                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
                             )
                         }
+                        if (subscriber.linkedUserId.isNotBlank()) {
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Surface(
+                                color = StatusSuccess.copy(alpha = 0.14f),
+                                shape = CircleShape,
+                                modifier = Modifier
+                                    .border(1.dp, StatusSuccess.copy(alpha = 0.55f), CircleShape)
+                                    .testTag("dashboard_card_subscribed_badge_${subscriber.subscriberKey}")
+                            ) {
+                                Text(
+                                    text = "Subscribed",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = StatusSuccess,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                )
+                            }
+                        }
                     }
                 }
 
