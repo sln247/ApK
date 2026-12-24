@@ -37,7 +37,7 @@ const LEASE_MS = 5 * 60 * 1000;
 const MAX_ATTEMPTS = 5;
 const TASK_COLLECTION = "autopilot_tasks";
 
-const SENSITIVE_RESULT_KEY = /(?:^|_)(?:password|passwd|secret|token|credential|api_?key|authorization|cookie|session)(?:$|_)/i;
+const SENSITIVE_RESULT_KEY = /password|passwd|secret|token|credential|api_?key|authorization|cookie|session/i;
 
 /** Reject sensitive values at the API boundary, even if a worker adapter regresses. */
 export function containsSensitiveAutopilotResultKey(value: unknown, depth = 0): boolean {
