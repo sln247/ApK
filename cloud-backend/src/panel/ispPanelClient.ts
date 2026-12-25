@@ -196,7 +196,7 @@ function parsePanelDateMs(value: unknown): number | undefined {
   }
   if (typeof value !== "string" || !value.trim()) return undefined;
   const raw = value.trim();
-  const aspNet = raw.match(/^\\/Date\\((-?\\d+)(?:[+-]\\d{4})?\\)\\/$/);
+  const aspNet = raw.match(/^\/Date\((-?\d+)(?:[+-]\d{4})?\)\/$/);
   const candidate = aspNet ? Number(aspNet[1]) : Date.parse(raw);
   return Number.isFinite(candidate) && candidate >= 0 && candidate <= 8.64e15
     ? Math.trunc(candidate)
