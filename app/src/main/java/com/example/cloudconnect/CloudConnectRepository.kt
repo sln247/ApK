@@ -637,7 +637,7 @@ class CloudConnectRepository(
             payload = JSONObject().apply {
                 if (!panelId.isNullOrBlank()) put("panelId", panelId)
             }
-        ).map { json ->
+        ).mapCatching { json ->
             val synced = json.optInt("syncedCount", 0)
             val online = json.optInt("onlineCount", 0)
             val syncStatus = json.optString("syncStatus", "UNKNOWN").uppercase()
