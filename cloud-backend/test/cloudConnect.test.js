@@ -4271,3 +4271,162 @@ test("IspPanelClient extracts AjaxCustomerList POST config, recovers from bare G
   }
 });
 
+
+
+test("complete Client List profiles merge during incomplete Monitoring without advancing the active snapshot batch", async () => {
+  const prevKey = process.env.CLOUD_CONNECT_MASTER_KEY;
+  process.env.CLOUD_CONNECT_MASTER_KEY = TEST_MASTER_KEY;
+  try {
+    const db = createMemoryFirestore();
+    const t1 = 1_700_400_000_000;
+    const t2 = t1 + 60_000;
+    let mode = "complete";
+
+    const subscriber = (key, name, fee) => ({
+      subscriberKey: key,
+      subscriberId: key,
+      customerName: name,
+      phoneNumber: "",
+      packageName: "20Mbps",
+      monthlyFeeBdt: fee,
+      dueAmountBdt: 0,
+      billingCycle: "Monthly",
+      connectionStatus: "ACTIVE",
+      rawPanelStatus: "Active",
+      zoneArea: "Test Zone",
+      subZoneBox: "",
+      connectionType: "PPPoE",
+      ipAddress: "",
+      macAddress: "",
+      connectionDate: "",
+      address: "",
+    });
+    const monitoring = (key, observedAtMs) => ({
+      subscriberKey: key,
+      subscriberId: key,
+      activeOnline: true,
+      monitoringStatus: "Online",
+      liveIp: "",
+      uptime: "",
+      callerIdMac: "",
+      rxRate: "",
+      txRate: "",
+      rxTotal: "",
+      txTotal: "",
+      nasInterface: "",
+      pingDetails: "",
+      observedAtMs,
+    });
+
+    const mockClient = {
+      async verifyAndProbe(creds) {
+        return {
+          authenticated: true,
+          code: "AUTH_SUCCESS",
+          statusLabel: "Authentication Successful",
+          normalizedBaseUrl: creds.panelUrl,
+          clientCount: 2,
+          onlineCount: 2,
+          offlineCount: 0,
+          unknownCount: 0,
+          totalMonitored: 2,
+          monitoringComplete: true,
+          message: "ok",
+        };
+      },
+      async fetchFullSnapshot(creds) {
+        if (mode === "complete") {
+          return {
+            normalizedBaseUrl: creds.panelUrl,
+            fetchedAtMs: t1,
+            clientListComplete: true,
+            monitoringComplete: true,
+            monitoringPagesFetched: 1,
+            subscribers: [subscriber("batch_u1", "Original One", 800), subscriber("batch_u2", "Original Two", 600)],
+            monitoringByKey: { batch_u1: monitoring("batch_u1", t1), batch_u2: monitoring("batch_u2", t1) },
+          };
+        }
+        return {
+          normalizedBaseUrl: creds.panelUrl,
+          fetchedAtMs: t2,
+          clientListComplete: true,
+          monitoringComplete: false,
+          monitoringPagesFetched: 0,
+          monitoringError: "Synthetic monitoring page failure",
+          subscribers: [
+            subscriber("batch_u1", "Updated One", 900),
+            subscriber("batch_u2", "Updated Two", 700),
+            subscriber("batch_u3", "New Three", 500),
+          ],
+          monitoringByKey: {},
+          clientDiagnostics: {
+            expectedPages: 1,
+            pagesFetched: 1,
+            expectedTotalEntries: 3,
+            rowsParsed: 3,
+            uniqueSubscribers: 3,
+            rejectedRows: 0,
+            duplicateRows: 0,
+            headerFound: true,
+            clientListComplete: true,
+            completenessReason: "COMPLETE",
+          },
+        };
+      },
+    };
+
+    const engine = new CloudSyncEngine(db, null, mockClient);
+    const connected = await engine.connectOrReplacePanel({
+      userId: "admin_profile_merge",
+      email: "admin@example.test",
+      displayName: "Synthetic Admin",
+      panelName: "Synthetic Panel",
+      panelUrl: "https://panel.example.test",
+      username: "synthetic-user",
+      password: "synthetic-password",
+    });
+
+    const panelRef = db.collection("cloud_accounts").doc("admin_profile_merge")
+      .collection("panels").doc(connected.panelId);
+    const panelSubs = panelRef.collection("subscribers");
+    const initialPanel = await panelRef.get();
+    const initialBatchId = initialPanel.get("lastSyncBatchId");
+    assert.equal(initialBatchId, `sync_${t1}`);
+    assert.equal(initialPanel.get("subscriberCount"), 2);
+
+    mode = "incomplete_monitoring";
+    const outcome = await engine.syncPanelWithRetry("admin_profile_merge", connected.panelId, "SYNTHETIC_PARTIAL", 1);
+    assert.equal(outcome.monitoringComplete, false);
+
+    const [panelAfter, oldOne, oldTwo, newThree] = await Promise.all([
+      panelRef.get(),
+      panelSubs.doc("batch_u1").get(),
+      panelSubs.doc("batch_u2").get(),
+      panelSubs.doc("batch_u3").get(),
+    ]);
+    assert.equal(oldOne.get("customerName"), "Updated One");
+    assert.equal(oldOne.get("monthlyFeeBdt"), 900);
+    assert.equal(oldTwo.get("customerName"), "Updated Two");
+    assert.equal(oldTwo.get("monthlyFeeBdt"), 700);
+    assert.equal(newThree.get("customerName"), "New Three");
+    assert.equal(newThree.get("monthlyFeeBdt"), 500);
+
+    // Partial profile merges do not advance the authoritative active batch.
+    assert.equal(panelAfter.get("lastSyncBatchId"), initialBatchId);
+    assert.equal(panelAfter.get("subscriberCount"), 2);
+    assert.equal(panelAfter.get("lastSyncStatus"), "PARTIAL");
+    assert.equal(panelAfter.get("isStale"), true);
+
+    // Existing docs retain their prior batch membership; newly observed profile is not in that batch.
+    assert.equal(oldOne.get("syncBatchId"), initialBatchId);
+    assert.equal(oldTwo.get("syncBatchId"), initialBatchId);
+    assert.equal(newThree.get("syncBatchId"), undefined);
+
+    const activeBatch = await panelSubs.where("syncBatchId", "==", initialBatchId).get();
+    assert.equal(activeBatch.docs.length, 2);
+    assert.equal(activeBatch.docs.some((d) => d.id === "batch_u3"), false);
+  } finally {
+    if (prevKey === undefined) delete process.env.CLOUD_CONNECT_MASTER_KEY;
+    else process.env.CLOUD_CONNECT_MASTER_KEY = prevKey;
+  }
+});
