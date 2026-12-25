@@ -3335,6 +3335,52 @@ test("legacy DataTables aaData, iTotalRecords, array-of-arrays, expanded safe ta
   assert.equal(monJsonRows.pppoe_j3.activeOnline, false);
   assert.equal(monJsonRows.pppoe_j3.monitoringStatus, "Active");
 
+  // 7b. Production-shaped ISP XAPI object rows: boolean status, HTML badge fallback,
+  // CalledId mapping, and boolean precedence. All fixture identities/data are synthetic.
+  const ispXapiJson = JSON.stringify({
+    sEcho: 0,
+    iTotalRecords: 3,
+    iTotalDisplayRecords: 3,
+    data: [
+      {
+        UserName: "synthetic_online_01",
+        ClientCode: "SYN-001",
+        ConnectivityStatus: true,
+        IsActive: '<span class="label label-success">Connected</span>',
+        CalledId: "AA:BB:CC:DD:EE:01",
+        IpAddress: "192.0.2.10",
+        ServerName: "Synthetic Server",
+        UpTime: "2h 10m",
+      },
+      {
+        UserName: "synthetic_offline_02",
+        ClientCode: "SYN-002",
+        ConnectivityStatus: false,
+        IsActive: '<span class="label label-danger">Connected</span>',
+        CalledId: "AA:BB:CC:DD:EE:02",
+        IpAddress: "",
+      },
+      {
+        UserName: "synthetic_badge_fallback_03",
+        ClientCode: "SYN-003",
+        ConnectivityStatus: null,
+        IsActive: '<span class="label label-success">Connected</span>',
+        CalledId: "AA:BB:CC:DD:EE:03",
+      },
+    ],
+  });
+  const ispXapiRows = extractMonitoringFromJson(ispXapiJson, 1_700_000_000_000);
+  assert.equal(Object.keys(ispXapiRows).length, 3);
+  assert.equal(ispXapiRows.synthetic_online_01.activeOnline, true);
+  assert.equal(ispXapiRows.synthetic_online_01.monitoringStatus, "Connected");
+  assert.equal(ispXapiRows.synthetic_online_01.callerIdMac, "AA:BB:CC:DD:EE:01");
+  assert.equal(ispXapiRows.synthetic_online_01.liveIp, "192.0.2.10");
+  assert.equal(ispXapiRows.synthetic_offline_02.activeOnline, false);
+  assert.equal(ispXapiRows.synthetic_offline_02.monitoringStatus, "Disconnected");
+  assert.equal(ispXapiRows.synthetic_offline_02.callerIdMac, "AA:BB:CC:DD:EE:02");
+  assert.equal(ispXapiRows.synthetic_badge_fallback_03.activeOnline, true);
+  assert.equal(ispXapiRows.synthetic_badge_fallback_03.monitoringStatus, "Connected");
+
   // 8. Monitoring AJAX URL extractor allows same-origin HTTPS only and rejects off-origin
   const monAjaxHtml = `
     <script>
