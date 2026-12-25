@@ -2477,6 +2477,12 @@ test("phase 3: header precedence, concurrent sync coalescing, monitoring-only pr
       assert.equal(triggerRes.status, 200);
       assert.equal(triggerJson.syncStatus, "PARTIAL");
       assert.equal(triggerJson.monitoringComplete, false);
+      assert.equal(typeof triggerJson.completenessReason, "string");
+      assert.equal(typeof triggerJson.snapshotDiagnostics, "object");
+      assert.equal(typeof triggerJson.snapshotDiagnostics.pagesFetched, "number");
+      assert.equal(typeof triggerJson.snapshotDiagnostics.uniqueSubscribers, "number");
+      assert.equal(typeof triggerJson.snapshotDiagnostics.lastSuccessfulSnapshotAtMs, "number");
+      assert.equal(JSON.stringify(triggerJson).includes("synthetic_panel_password"), false);
     } finally {
       server.close();
     }
