@@ -616,6 +616,13 @@ export class CloudSyncEngine {
         payload.txTotal = clampStr(mon.txTotal, 32);
         payload.nasInterface = clampStr(mon.nasInterface, 60);
         payload.pingDetails = clampStr(mon.pingDetails, 120);
+        if (mon.lastLinkUpOrDownTime) payload.lastLinkUpOrDownTime = clampStr(mon.lastLinkUpOrDownTime, 80);
+        if (typeof mon.lastLinkUpOrDownTimeMs === "number") payload.lastLinkUpOrDownTimeMs = mon.lastLinkUpOrDownTimeMs;
+        if (mon.lastLogOutTime) payload.lastLogOutTime = clampStr(mon.lastLogOutTime, 80);
+        if (typeof mon.lastLogOutTimeMs === "number") payload.lastLogOutTimeMs = mon.lastLogOutTimeMs;
+        if (mon.serverId) payload.monitoringServerId = clampStr(mon.serverId, 40);
+        if (mon.service) payload.monitoringService = clampStr(mon.service, 60);
+        if (mon.profile) payload.monitoringProfile = clampStr(mon.profile, 60);
         payload.monitoringUpdatedAtMs = incomingMonTs;
       } else if (!mon && !existingSubSnap.exists && !globalSubSnap.exists) {
         // Brand-new subscriber absent from monitoring: initialize explicit unmonitored defaults
