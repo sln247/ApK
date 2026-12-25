@@ -43,6 +43,14 @@ export interface PanelMonitoringRow {
   txTotal: string;
   nasInterface: string;
   pingDetails: string;
+  /** ISP Panel XAPI supplementary monitoring metadata. */
+  lastLinkUpOrDownTime?: string;
+  lastLinkUpOrDownTimeMs?: number;
+  lastLogOutTime?: string;
+  lastLogOutTimeMs?: number;
+  serverId?: string;
+  service?: string;
+  profile?: string;
   observedAtMs: number;
 }
 
@@ -179,6 +187,20 @@ export function normalizeSubscriberKey(raw: string): string {
     .replace(/[^a-z0-9_]+/g, "_")
     .replace(/^_+|_+$/g, "")
     .slice(0, 40);
+}
+
+function parsePanelDateMs(value: unknown): number | undefined {
+  if (typeof value === "number" && Number.isFinite(value)) {
+    // Panel epoch values are milliseconds; reject implausible dates.
+    return value >= 0 && value <= 8.64e15 ? Math.trunc(value) : undefined;
+  }
+  if (typeof value !== "string" || !value.trim()) return undefined;
+  const raw = value.trim();
+  const aspNet = raw.match(/^\/Date\((-?\d+)(?:[+-]\d{4})?\)\/$/);
+  const candidate = aspNet ? Number(aspNet[1]) : Date.parse(raw);
+  return Number.isFinite(candidate) && candidate >= 0 && candidate <= 8.64e15
+    ? Math.trunc(candidate)
+    : undefined;
 }
 
 function stripTags(html: string): string {
@@ -1448,24 +1470,35 @@ export function extractMonitoringFromJson(
     ]);
     const key = normalizeSubscriberKey(rawId);
     if (!key || key.length < 2) continue;
-    const statusRaw = pickStr(obj, [
-      "monitoringStatus",
-      "monitoring_status",
-      "MonitoringStatus",
-      "connectionStatus",
-      "connection_status",
-      "ConnectionStatus",
-      "onlineStatus",
-      "online_status",
-      "OnlineStatus",
-      "connStatus",
-      "conn_status",
-      "liveStatus",
-      "live_status",
-      "status",
-      "Status",
-      "state",
-    ]);
+    // The live ISP Panel XAPI exposes ConnectivityStatus as a boolean and
+    // IsActive as an HTML badge. Prefer the explicit boolean when present;
+    // otherwise fall back to the textual/HTML status fields.
+    const connectivityStatus =
+      typeof obj.ConnectivityStatus === "boolean"
+        ? (obj.ConnectivityStatus ? "Connected" : "Disconnected")
+        : "";
+    const statusRaw =
+      connectivityStatus ||
+      pickStr(obj, [
+        "monitoringStatus",
+        "monitoring_status",
+        "MonitoringStatus",
+        "connectionStatus",
+        "connection_status",
+        "ConnectionStatus",
+        "onlineStatus",
+        "online_status",
+        "OnlineStatus",
+        "connStatus",
+        "conn_status",
+        "liveStatus",
+        "live_status",
+        "IsActive",
+        "isActive",
+        "status",
+        "Status",
+        "state",
+      ]);
     const classification = classifyMonitoringStatus(statusRaw);
     out[key] = {
       subscriberKey: key,
@@ -1474,13 +1507,20 @@ export function extractMonitoringFromJson(
       monitoringStatus: statusRaw,
       liveIp: pickStr(obj, ["liveIp", "live_ip", "ipAddress", "ip_address", "IpAddress", "ip"]).slice(0, 64),
       uptime: pickStr(obj, ["uptime", "Uptime", "duration"]).slice(0, 40),
-      callerIdMac: pickStr(obj, ["callerIdMac", "callerId", "CallerId", "mac", "macAddress"]).slice(0, 40),
+      callerIdMac: pickStr(obj, ["callerIdMac", "callerId", "CallerId", "CalledId", "calledId", "mac", "macAddress"]).slice(0, 40),
       rxRate: pickStr(obj, ["rxRate", "RxRate", "download", "downloadRate"]).slice(0, 32),
       txRate: pickStr(obj, ["txRate", "TxRate", "upload", "uploadRate"]).slice(0, 32),
       rxTotal: pickStr(obj, ["rxTotal", "RxTotal", "downTotal"]).slice(0, 32),
       txTotal: pickStr(obj, ["txTotal", "TxTotal", "upTotal"]).slice(0, 32),
       nasInterface: pickStr(obj, ["nasInterface", "serverName", "ServerName", "server", "nas"]).slice(0, 60),
       pingDetails: pickStr(obj, ["pingDetails", "ping", "latency"]).slice(0, 120),
+      lastLinkUpOrDownTime: pickStr(obj, ["LastLinkUpOrDownTime", "lastLinkUpOrDownTime"]).slice(0, 80) || undefined,
+      lastLinkUpOrDownTimeMs: parsePanelDateMs(obj.LastLinkUpOrDownTimeDate ?? obj.lastLinkUpOrDownTimeDate),
+      lastLogOutTime: pickStr(obj, ["LastLogOutTime", "lastLogOutTime"]).slice(0, 80) || undefined,
+      lastLogOutTimeMs: parsePanelDateMs(obj.LastLogOutTimeDate ?? obj.lastLogOutTimeDate ?? obj.LastLogOutTime ?? obj.lastLogOutTime),
+      serverId: pickStr(obj, ["ServerId", "serverId"]).slice(0, 40) || undefined,
+      service: pickStr(obj, ["Service", "service"]).slice(0, 60) || undefined,
+      profile: pickStr(obj, ["Profile", "profile"]).slice(0, 60) || undefined,
       observedAtMs,
     };
   }
