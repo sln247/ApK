@@ -2563,6 +2563,8 @@ export function isSafeReadOnlyMonitoringPath(pathname: string): boolean {
   return (
     lower === "/macresellermonitoring" ||
     lower === "/macresellermonitoring/" ||
+    lower === "/macresellermonitoring/macresellermonitorajax" ||
+    lower === "/macresellermonitoring/macresellermonitorajax/" ||
     /^\/macresellermonitoring\/(?:index|list|monitoring|active|online|getonline[a-z0-9_-]*|getactive[a-z0-9_-]*|loadmonitoring[a-z0-9_-]*|getmonitoring[a-z0-9_-]*|ajax[a-z0-9_-]*|data[a-z0-9_-]*)\/?$/i.test(
       lower
     ) ||
