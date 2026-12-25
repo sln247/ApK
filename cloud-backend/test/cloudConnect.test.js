@@ -3381,6 +3381,26 @@ test("legacy DataTables aaData, iTotalRecords, array-of-arrays, expanded safe ta
   assert.equal(ispXapiRows.synthetic_badge_fallback_03.activeOnline, true);
   assert.equal(ispXapiRows.synthetic_badge_fallback_03.monitoringStatus, "Connected");
 
+  // XAPI supplementary fields and ASP.NET /Date(milliseconds)/ parsing.
+  const supplemental = extractMonitoringFromJson(JSON.stringify({
+    data: [{
+      UserName: "synthetic_metadata_04",
+      ConnectivityStatus: true,
+      LastLinkUpOrDownTime: "2026-12-24 10:30:00",
+      LastLinkUpOrDownTimeDate: "/Date(1798112003000)/",
+      LastLogOutTime: "/Date(1798100000000)/",
+      ServerId: 3,
+      Service: "Home Broadband",
+      Profile: "20 Mbps",
+    }],
+  }), 1_700_000_000_000);
+  assert.equal(supplemental.synthetic_metadata_04.lastLinkUpOrDownTime, "2026-12-24 10:30:00");
+  assert.equal(supplemental.synthetic_metadata_04.lastLinkUpOrDownTimeMs, 1798112003000);
+  assert.equal(supplemental.synthetic_metadata_04.lastLogOutTimeMs, 1798100000000);
+  assert.equal(supplemental.synthetic_metadata_04.serverId, "3");
+  assert.equal(supplemental.synthetic_metadata_04.service, "Home Broadband");
+  assert.equal(supplemental.synthetic_metadata_04.profile, "20 Mbps");
+
   // 8. Monitoring AJAX URL extractor allows same-origin HTTPS only and rejects off-origin
   const monAjaxHtml = `
     <script>
