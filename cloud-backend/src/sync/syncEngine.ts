@@ -70,6 +70,22 @@ export class CloudSyncEngine {
       totalMonitored: number;
       unmonitoredCount: number;
       monitoringComplete: boolean;
+      completenessReason: string;
+      snapshotDiagnostics: {
+        expectedPages: number;
+        pagesFetched: number;
+        expectedTotalEntries: number;
+        rowsParsed: number;
+        uniqueSubscribers: number;
+        rejectedRows: number;
+        duplicateRows: number;
+        headerFound: boolean;
+        usedAjaxFallback: boolean;
+        panelBatchCount: number;
+        globalBatchCount: number;
+        monitoringPagesFetched: number;
+        lastSuccessfulSnapshotAtMs: number;
+      };
     }>
   >();
   private scheduledSyncInFlight = false;
