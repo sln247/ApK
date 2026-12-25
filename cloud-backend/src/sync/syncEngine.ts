@@ -296,6 +296,22 @@ export class CloudSyncEngine {
     totalMonitored: number;
     unmonitoredCount: number;
     monitoringComplete: boolean;
+    completenessReason: string;
+    snapshotDiagnostics: {
+      expectedPages: number;
+      pagesFetched: number;
+      expectedTotalEntries: number;
+      rowsParsed: number;
+      uniqueSubscribers: number;
+      rejectedRows: number;
+      duplicateRows: number;
+      headerFound: boolean;
+      usedAjaxFallback: boolean;
+      panelBatchCount: number;
+      globalBatchCount: number;
+      monitoringPagesFetched: number;
+      lastSuccessfulSnapshotAtMs: number;
+    };
   }> {
     const lockKey = `${userId}:${panelId}`;
     const existingInFlight = this.inFlightPanelSyncs.get(lockKey);
@@ -327,6 +343,22 @@ export class CloudSyncEngine {
     totalMonitored: number;
     unmonitoredCount: number;
     monitoringComplete: boolean;
+    completenessReason: string;
+    snapshotDiagnostics: {
+      expectedPages: number;
+      pagesFetched: number;
+      expectedTotalEntries: number;
+      rowsParsed: number;
+      uniqueSubscribers: number;
+      rejectedRows: number;
+      duplicateRows: number;
+      headerFound: boolean;
+      usedAjaxFallback: boolean;
+      panelBatchCount: number;
+      globalBatchCount: number;
+      monitoringPagesFetched: number;
+      lastSuccessfulSnapshotAtMs: number;
+    };
   }> {
     let lastError: unknown;
     for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
@@ -399,6 +431,22 @@ export class CloudSyncEngine {
     totalMonitored: number;
     unmonitoredCount: number;
     monitoringComplete: boolean;
+    completenessReason: string;
+    snapshotDiagnostics: {
+      expectedPages: number;
+      pagesFetched: number;
+      expectedTotalEntries: number;
+      rowsParsed: number;
+      uniqueSubscribers: number;
+      rejectedRows: number;
+      duplicateRows: number;
+      headerFound: boolean;
+      usedAjaxFallback: boolean;
+      panelBatchCount: number;
+      globalBatchCount: number;
+      monitoringPagesFetched: number;
+      lastSuccessfulSnapshotAtMs: number;
+    };
   }> {
     const vaultSnap = await this.db
       .collection("server_vault")
@@ -857,6 +905,22 @@ export class CloudSyncEngine {
       totalMonitored,
       unmonitoredCount,
       monitoringComplete: finalSnapshotComplete,
+      completenessReason,
+      snapshotDiagnostics: {
+        expectedPages: clientExpectedPages,
+        pagesFetched: clientPagesFetched,
+        expectedTotalEntries: clientExpectedTotalEntries,
+        rowsParsed: clientRowsParsed,
+        uniqueSubscribers: dedupedSubscribers.length,
+        rejectedRows: clientRejectedRows,
+        duplicateRows: clientDuplicateRows,
+        headerFound: Boolean(rawDiag?.headerFound),
+        usedAjaxFallback: Boolean(rawDiag?.usedAjaxFallback),
+        panelBatchCount: Number(diagnosticFields.panelBatchCount || 0),
+        globalBatchCount: Number(diagnosticFields.globalBatchCount || 0),
+        monitoringPagesFetched: snapshot.monitoringPagesFetched || 0,
+        lastSuccessfulSnapshotAtMs,
+      },
     };
   }
 
