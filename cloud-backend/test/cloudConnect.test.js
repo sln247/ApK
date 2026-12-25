@@ -24,6 +24,7 @@ const {
   extractMonitoringFromJson,
   extractMonitoringDataTableAjaxRequests,
   extractMonitoringDataTableAjaxUrls,
+  isSafeReadOnlyMonitoringPath,
   extractTableHeaderLabels,
   normalizeSubscriberKey,
 } = require("../dist/panel/ispPanelClient");
@@ -3407,6 +3408,9 @@ test("legacy DataTables aaData, iTotalRecords, array-of-arrays, expanded safe ta
       $("#onlineClientMonitoringList").dataTable({
         "sAjaxSource": "/MACResellerMonitoring/GetOnlineClientsJson"
       });
+      $("#capturedPanelEndpoint").dataTable({
+        "sAjaxSource": "/MACResellerMonitoring/MacResellerMonitorAjax/?macResellerId=27&server=3&service=30"
+      });
       $("#evil").dataTable({
         "sAjaxSource": "https://evil.example/steal"
       });
@@ -3418,7 +3422,16 @@ test("legacy DataTables aaData, iTotalRecords, array-of-arrays, expanded safe ta
   );
   assert.deepEqual(monAjaxUrls, [
     "https://rocketinternet.ispdigital.cloud/MACResellerMonitoring/GetOnlineClientsJson",
+    "https://rocketinternet.ispdigital.cloud/MACResellerMonitoring/MacResellerMonitorAjax/?macResellerId=27&server=3&service=30",
   ]);
+  assert.equal(
+    isSafeReadOnlyMonitoringPath("/MACResellerMonitoring/MACResellerMonitorAjax/"),
+    true
+  );
+  assert.equal(
+    isSafeReadOnlyMonitoringPath("/MACResellerMonitoring/MACResellersClientMonitoringSyncByUser"),
+    false
+  );
 });
 
 test("IspPanelClient sends X-Requested-With and same-origin Referer on client & monitoring AJAX fallbacks", async () => {
