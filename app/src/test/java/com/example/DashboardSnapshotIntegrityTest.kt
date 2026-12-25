@@ -363,9 +363,7 @@ class DashboardSnapshotIntegrityTest {
             monitoringComplete = false,
             dataSource = AdminSyncRepository.SubscriberDataSource.UNAVAILABLE,
             diagnostics = AdminSyncRepository.SnapshotFilterDiagnostics(
-                completenessReason = "INCOMPLETE_CLIENT_LIST",
-                clientExpectedPages = 3,
-                clientPagesFetched = 2,
+                completenessReason = "",
                 clientRowsParsed = 47,
                 clientExpectedTotalEntries = 52,
                 clientUniqueSubscribers = 46,
