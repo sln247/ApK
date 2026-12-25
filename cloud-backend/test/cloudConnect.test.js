@@ -35,6 +35,47 @@ const {
 
 const { SlidingWindowRateLimiter } = require("../dist/api/server");
 
+const { PanelSessionBudget } = require("../dist/panel/panelSessionPolicy");
+
+test("PanelSessionBudget enforces explicit max-age, idle, request-count, and clock bounds without storing cookies", () => {
+  const policy = new PanelSessionBudget({
+    maxAgeMs: 10_000,
+    idleTimeoutMs: 3_000,
+    maxRequests: 2,
+  });
+  const lease = policy.createLease(1_000);
+
+  assert.deepEqual(policy.evaluate(lease, 1_000), { allowed: true, remainingRequests: 2 });
+  assert.deepEqual(policy.recordRequest(lease, 1_500), { allowed: true, remainingRequests: 1 });
+  assert.deepEqual(policy.recordRequest(lease, 2_000), { allowed: true, remainingRequests: 0 });
+  assert.deepEqual(policy.evaluate(lease, 2_100), { allowed: false, reason: "REQUEST_LIMIT" });
+  assert.deepEqual(policy.evaluate(lease, 2_200), { allowed: false, reason: "ALREADY_INVALID" });
+  assert.equal(Object.keys(lease).some((key) => /cookie|token|credential/i.test(key)), false);
+});
+
+test("PanelSessionBudget invalidates idle, max-age, and backwards-clock leases", () => {
+  const config = { maxAgeMs: 5_000, idleTimeoutMs: 2_000, maxRequests: 10 };
+
+  const idlePolicy = new PanelSessionBudget(config);
+  const idleLease = idlePolicy.createLease(1_000);
+  assert.deepEqual(idlePolicy.evaluate(idleLease, 3_000), { allowed: false, reason: "IDLE_TIMEOUT" });
+
+  const agePolicy = new PanelSessionBudget(config);
+  const ageLease = agePolicy.createLease(1_000);
+  assert.deepEqual(agePolicy.evaluate(ageLease, 6_000), { allowed: false, reason: "MAX_AGE" });
+
+  const clockPolicy = new PanelSessionBudget(config);
+  const clockLease = clockPolicy.createLease(1_000);
+  assert.deepEqual(clockPolicy.evaluate(clockLease, 999), { allowed: false, reason: "CLOCK_ROLLBACK" });
+});
+
+test("PanelSessionBudget rejects unsafe or non-positive policy limits", () => {
+  assert.throws(() => new PanelSessionBudget({ maxAgeMs: 0, idleTimeoutMs: 1, maxRequests: 1 }), RangeError);
+  assert.throws(() => new PanelSessionBudget({ maxAgeMs: 1, idleTimeoutMs: -1, maxRequests: 1 }), RangeError);
+  assert.throws(() => new PanelSessionBudget({ maxAgeMs: 1, idleTimeoutMs: 1, maxRequests: 1.5 }), RangeError);
+});
+
+
 const TEST_MASTER_KEY = crypto.randomBytes(32).toString("hex");
 
 function createMemoryFirestore(initialDocs = {}) {
