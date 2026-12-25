@@ -705,7 +705,10 @@ class PppoeDashboardViewModel(
                             clientExpectedPages = incoming.diagnostics.clientExpectedPages,
                             clientPagesFetched = incoming.diagnostics.clientPagesFetched,
                             clientRowsParsed = incoming.diagnostics.clientRowsParsed,
+                            clientExpectedTotalEntries = incoming.diagnostics.clientExpectedTotalEntries,
+                            clientUniqueSubscribers = incoming.diagnostics.clientUniqueSubscribers,
                             clientRejectedRows = incoming.diagnostics.clientRejectedRows,
+                            clientDuplicateRows = incoming.diagnostics.clientDuplicateRows,
                             monitoringPagesFetched = incoming.diagnostics.monitoringPagesFetched,
                             headerFound = incoming.diagnostics.headerFound,
                             usedAjaxFallback = incoming.diagnostics.usedAjaxFallback
@@ -749,7 +752,16 @@ class PppoeDashboardViewModel(
                 parts += "Pages ${diagnostics.clientPagesFetched}/${diagnostics.clientExpectedPages}"
             }
             if (diagnostics.clientRowsParsed > 0 || diagnostics.clientPagesFetched > 0) {
-                parts += "Rows ${diagnostics.clientRowsParsed}"
+                val expected = diagnostics.clientExpectedTotalEntries
+                val unique = diagnostics.clientUniqueSubscribers
+                parts += if (expected > 0) {
+                    "Rows ${diagnostics.clientRowsParsed} • Unique ${unique}/${expected}"
+                } else {
+                    "Rows ${diagnostics.clientRowsParsed}"
+                }
+            }
+            if (diagnostics.clientDuplicateRows > 0) {
+                parts += "Duplicates ${diagnostics.clientDuplicateRows}"
             }
             diagnostics.headerFound?.let { found ->
                 parts += "Header: ${if (found) "yes" else "no"}"
