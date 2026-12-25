@@ -1448,24 +1448,35 @@ export function extractMonitoringFromJson(
     ]);
     const key = normalizeSubscriberKey(rawId);
     if (!key || key.length < 2) continue;
-    const statusRaw = pickStr(obj, [
-      "monitoringStatus",
-      "monitoring_status",
-      "MonitoringStatus",
-      "connectionStatus",
-      "connection_status",
-      "ConnectionStatus",
-      "onlineStatus",
-      "online_status",
-      "OnlineStatus",
-      "connStatus",
-      "conn_status",
-      "liveStatus",
-      "live_status",
-      "status",
-      "Status",
-      "state",
-    ]);
+    // The live ISP Panel XAPI exposes ConnectivityStatus as a boolean and
+    // IsActive as an HTML badge. Prefer the explicit boolean when present;
+    // otherwise fall back to the textual/HTML status fields.
+    const connectivityStatus =
+      typeof obj.ConnectivityStatus === "boolean"
+        ? (obj.ConnectivityStatus ? "Connected" : "Disconnected")
+        : "";
+    const statusRaw =
+      connectivityStatus ||
+      pickStr(obj, [
+        "monitoringStatus",
+        "monitoring_status",
+        "MonitoringStatus",
+        "connectionStatus",
+        "connection_status",
+        "ConnectionStatus",
+        "onlineStatus",
+        "online_status",
+        "OnlineStatus",
+        "connStatus",
+        "conn_status",
+        "liveStatus",
+        "live_status",
+        "IsActive",
+        "isActive",
+        "status",
+        "Status",
+        "state",
+      ]);
     const classification = classifyMonitoringStatus(statusRaw);
     out[key] = {
       subscriberKey: key,
@@ -1474,7 +1485,7 @@ export function extractMonitoringFromJson(
       monitoringStatus: statusRaw,
       liveIp: pickStr(obj, ["liveIp", "live_ip", "ipAddress", "ip_address", "IpAddress", "ip"]).slice(0, 64),
       uptime: pickStr(obj, ["uptime", "Uptime", "duration"]).slice(0, 40),
-      callerIdMac: pickStr(obj, ["callerIdMac", "callerId", "CallerId", "mac", "macAddress"]).slice(0, 40),
+      callerIdMac: pickStr(obj, ["callerIdMac", "callerId", "CallerId", "CalledId", "calledId", "mac", "macAddress"]).slice(0, 40),
       rxRate: pickStr(obj, ["rxRate", "RxRate", "download", "downloadRate"]).slice(0, 32),
       txRate: pickStr(obj, ["txRate", "TxRate", "upload", "uploadRate"]).slice(0, 32),
       rxTotal: pickStr(obj, ["rxTotal", "RxTotal", "downTotal"]).slice(0, 32),
