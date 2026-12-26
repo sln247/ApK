@@ -387,6 +387,46 @@ class DashboardSnapshotIntegrityTest {
     }
 
     @Test
+    fun partialSnapshotPreservesClientCompletenessCountersAndShowsThemInSummary() {
+        val previous = AdminSyncRepository.ActivePanelSnapshotState(
+            subscribers = listOf(sub("u1")),
+            activePanelId = "panel_a",
+            lastSyncBatchId = "sync_valid",
+            lastSyncStatus = "SYNCED",
+            monitoringComplete = true,
+            dataSource = AdminSyncRepository.SubscriberDataSource.AUTHORITATIVE_BATCH
+        )
+        val incoming = AdminSyncRepository.ActivePanelSnapshotState(
+            subscribers = emptyList(),
+            activePanelId = "panel_a",
+            lastSyncStatus = "PARTIAL",
+            isStale = true,
+            monitoringComplete = false,
+            dataSource = AdminSyncRepository.SubscriberDataSource.UNAVAILABLE,
+            diagnostics = AdminSyncRepository.SnapshotFilterDiagnostics(
+                completenessReason = "",
+                clientRowsParsed = 47,
+                clientExpectedTotalEntries = 52,
+                clientUniqueSubscribers = 46,
+                clientRejectedRows = 1,
+                clientDuplicateRows = 1
+            )
+        )
+
+        val preserved = PppoeDashboardViewModel.preserveLastValidSnapshot(previous, incoming)
+        assertEquals(1, preserved.subscribers.size)
+        assertEquals("sync_valid", preserved.lastSyncBatchId)
+        assertEquals(52, preserved.diagnostics.clientExpectedTotalEntries)
+        assertEquals(46, preserved.diagnostics.clientUniqueSubscribers)
+        assertEquals(1, preserved.diagnostics.clientDuplicateRows)
+
+        val summary = PppoeDashboardViewModel.formatDiagnosticsSummary(preserved.diagnostics)
+        assertTrue(summary.contains("Unique 46/52"))
+        assertTrue(summary.contains("Duplicates 1"))
+        assertTrue(summary.contains("Rejected 1"))
+    }
+
+    @Test
     fun failedSyncDoesNotRefreshSuccessfulSnapshotAge() {
         val now = 1_700_000_000_000L
         val previous = AdminSyncRepository.ActivePanelSnapshotState(
