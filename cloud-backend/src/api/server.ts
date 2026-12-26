@@ -7,6 +7,8 @@ import { CloudSyncEngine, isPanelAuthError } from "../sync/syncEngine";
 import { assertSafePanelUrl, isMasterKeyConfigured } from "../crypto/vault";
 import { IspPanelClient, PanelDiagnosticError } from "../panel/ispPanelClient";
 import { isSupportedAppId, UpdateManager } from "../updates/updateManager";
+import { AutopilotTaskQueue } from "../autopilot/taskQueue";
+import { verifyGitHubActionsOidcToken } from "../autopilot/githubOidc";
 
 export interface AuthenticatedUser {
   uid: string;
@@ -54,6 +56,27 @@ export function createCloudConnectApp(deps: {
   const updateManager = new UpdateManager(deps.db);
   const limiter = new SlidingWindowRateLimiter(60, 60_000);
   const publicUpdateLimiter = new SlidingWindowRateLimiter(120, 60_000);
+  const getAutopilotQueue = (): AutopilotTaskQueue | null => {
+    const secret = (process.env.CLOUD_AUTOPILOT_WORKER_SECRET || "").trim();
+    if (Buffer.byteLength(secret, "utf8") < 32) return null;
+    return new AutopilotTaskQueue(deps.db, secret);
+  };
+  const isAuthorizedWorker = async (req: Request): Promise<boolean> => {
+    const token = String(req.headers.authorization || "").startsWith("Bearer ")
+      ? String(req.headers.authorization || "").slice(7).trim()
+      : "";
+    try {
+      await verifyGitHubActionsOidcToken(token, {
+        audience: (process.env.CLOUD_AUTOPILOT_OIDC_AUDIENCE || "").trim(),
+        repository: (process.env.CLOUD_AUTOPILOT_OIDC_REPOSITORY || "").trim(),
+        ref: (process.env.CLOUD_AUTOPILOT_OIDC_REF || "").trim(),
+        workflowRef: (process.env.CLOUD_AUTOPILOT_OIDC_WORKFLOW_REF || "").trim()
+      });
+      return true;
+    } catch {
+      return false;
+    }
+  };
 
   const isValidCiPublishToken = (req: Request): boolean => {
     const expected = (process.env.CLOUD_CONNECT_CI_TOKEN || "").trim();
@@ -110,6 +133,214 @@ export function createCloudConnectApp(deps: {
   const configuredDatabaseId =
     process.env.FIRESTORE_DATABASE_ID ||
     "ai-studio-android-rocketis-72e6d9ff-5bf5-48e3-964a-c148e6508971";
+
+  app.get("/v1/cloud/autopilot/pages", requireAuth, async (req: AuthenticatedRequest, res: Response) => {
+    const user = req.authUser!;
+    if (!(await isVerifiedAdmin(user))) return res.status(403).json({ error: "Admin authorization required." });
+    const panelId = String(req.query.panelId || "").trim();
+    if (!panelId) return res.status(400).json({ error: "panelId is required." });
+    const panelRef = deps.db.collection("cloud_accounts").doc(user.uid).collection("panels").doc(panelId);
+    const panelSnap = await panelRef.get();
+    if (!panelSnap.exists) return res.status(404).json({ error: "Panel configuration not found." });
+    const pagesSnap = await panelRef.collection("autopilot_pages").get();
+    res.set("Cache-Control", "no-store");
+    return res.json({ ok: true, pages: pagesSnap.docs.map((doc) => ({ pageId: doc.id, ...doc.data() })) });
+  });
+
+  app.post("/v1/cloud/autopilot/pages", requireAuth, async (req: AuthenticatedRequest, res: Response) => {
+    const user = req.authUser!;
+    if (!(await isVerifiedAdmin(user))) return res.status(403).json({ error: "Admin authorization required." });
+    const panelId = String(req.body?.panelId || "").trim();
+    const pages = req.body?.pages;
+    if (!panelId || !Array.isArray(pages) || pages.length < 1 || pages.length > 40) {
+      return res.status(400).json({ error: "panelId and 1 to 40 pages are required." });
+    }
+    try {
+      const panelRef = deps.db.collection("cloud_accounts").doc(user.uid).collection("panels").doc(panelId);
+      const panelSnap = await panelRef.get();
+      if (!panelSnap.exists || String(panelSnap.get("status") || "") !== "ACTIVE") {
+        return res.status(404).json({ error: "Active panel configuration not found." });
+      }
+      const origin = assertSafePanelUrl(String(panelSnap.get("panelUrl") || "")).origin;
+      const seen = new Set<string>();
+      const batch = deps.db.batch();
+      for (const raw of pages as Array<Record<string, unknown>>) {
+        const pageId = String(raw?.pageId || "").trim();
+        const title = String(raw?.title || "").trim();
+        const target = new URL(String(raw?.url || ""), origin);
+        const intervalRaw = raw?.refreshIntervalMs === undefined ? 60000 : Number(raw.refreshIntervalMs);
+        const interval = Number.isInteger(intervalRaw) ? intervalRaw : 0;
+        const enabled = raw?.enabled !== false;
+        if (!/^[a-z0-9][a-z0-9-]{0,79}$/i.test(pageId) || seen.has(pageId) || !title || title.length > 120 ||
+            target.protocol !== "https:" || target.origin !== origin || target.username || target.password ||
+            interval < 15000 || interval > 3600000 ||
+            /logout|logoff|delete|remove|destroy|create|addnew|edit|update|save|submit|payment|password|reset/i.test(target.pathname + target.search)) {
+          throw new Error("Invalid page. Only same-origin read-only HTTPS pages can be registered.");
+        }
+        seen.add(pageId);
+        batch.set(panelRef.collection("autopilot_pages").doc(pageId), {
+          pageId, title, url: target.toString(), refreshIntervalMs: interval, enabled,
+          updatedAt: FieldValue.serverTimestamp()
+        }, { merge: true });
+      }
+      await batch.commit();
+      return res.json({ ok: true, registered: seen.size });
+    } catch (err) {
+      return res.status(400).json({ ok: false, error: err instanceof Error ? err.message : "Invalid page registry." });
+    }
+  });
+  app.post("/v1/cloud/autopilot/tasks", requireAuth, async (req: AuthenticatedRequest, res: Response) => {
+    if (process.env.CLOUD_AUTOPILOT_ENABLED !== "true") {
+      return res.status(503).json({ error: "Cloud Autopilot task execution is disabled by default." });
+    }
+    const user = req.authUser!;
+    if (!(await isVerifiedAdmin(user))) {
+      res.status(403).json({ error: "Admin authorization required." });
+      return;
+    }
+    const queue = getAutopilotQueue();
+    if (!queue) {
+      res.status(503).json({ error: "Cloud Autopilot worker secret is not configured." });
+      return;
+    }
+    const panelId = String(req.body?.panelId || "").trim();
+    if (!panelId) {
+      res.status(400).json({ error: "panelId is required." });
+      return;
+    }
+    try {
+      const panelRef = deps.db.collection("cloud_accounts").doc(user.uid)
+        .collection("panels").doc(panelId);
+      const panelSnap = await panelRef.get();
+      if (!panelSnap.exists || String(panelSnap.get("status") || "") !== "ACTIVE") {
+        res.status(404).json({ error: "Active panel configuration not found." });
+        return;
+      }
+      const panelUrl = String(panelSnap.get("panelUrl") || "");
+      const safePanelUrl = assertSafePanelUrl(panelUrl);
+      const rawInterval = req.body?.pageIntervalMs === undefined ? 60_000 : Number(req.body.pageIntervalMs);
+      const pageIntervalMs = Number.isInteger(rawInterval) ? rawInterval : 0;
+      const registeredPagesSnap = await panelRef.collection("autopilot_pages").where("enabled", "==", true).limit(40).get();
+      const pages = registeredPagesSnap.docs.map((doc) => ({
+        pageId: doc.id,
+        title: String(doc.get("title") || ""),
+        url: String(doc.get("url") || ""),
+        refreshIntervalMs: Number(doc.get("refreshIntervalMs") || pageIntervalMs),
+        enabled: true
+      }));
+      if (pages.length === 0) {
+        res.status(409).json({ error: "No enabled registered pages. Register read-only pages before queueing a task." });
+        return;
+      }
+      const taskId = await queue.enqueue({
+        accountId: user.uid,
+        panelId,
+        authorizedOrigin: safePanelUrl.origin,
+        pageIntervalMs,
+        pages
+      });
+      res.status(202).json({ ok: true, taskId, state: "QUEUED" });
+    } catch (err) {
+      res.status(400).json({ ok: false, error: err instanceof Error ? err.message : "Failed to enqueue Autopilot task." });
+    }
+  });
+
+  app.get("/internal/v1/autopilot/tasks/claim", async (req: Request, res: Response) => {
+    if (process.env.CLOUD_AUTOPILOT_ENABLED !== "true") return res.status(503).json({ error: "Cloud Autopilot worker is disabled." });
+    if (!(await isAuthorizedWorker(req))) {
+      res.status(401).json({ error: "Worker authentication required." });
+      return;
+    }
+    const queue = getAutopilotQueue();
+    if (!queue) {
+      res.status(503).json({ error: "Cloud Autopilot worker secret is not configured." });
+      return;
+    }
+    try {
+      const workerAccountId = (process.env.CLOUD_AUTOPILOT_WORKER_ACCOUNT_ID || "").trim();
+      const workerPanelId = (process.env.CLOUD_AUTOPILOT_WORKER_PANEL_ID || "").trim();
+      if (!workerAccountId || !workerPanelId) {
+        res.status(503).json({ error: "Worker account and panel scope are not configured." });
+        return;
+      }
+      const lease = await queue.claimNext(workerAccountId, workerPanelId);
+      res.set("Cache-Control", "no-store");
+      res.json({ ok: true, lease });
+    } catch {
+      res.status(500).json({ ok: false, error: "Failed to claim Autopilot task." });
+    }
+  });
+
+  app.post("/internal/v1/autopilot/tasks/:taskId/result", async (req: Request, res: Response) => {
+    if (process.env.CLOUD_AUTOPILOT_ENABLED !== "true") return res.status(503).json({ error: "Cloud Autopilot worker is disabled." });
+    if (!(await isAuthorizedWorker(req))) {
+      res.status(401).json({ error: "Worker authentication required." });
+      return;
+    }
+    const queue = getAutopilotQueue();
+    if (!queue) {
+      res.status(503).json({ error: "Cloud Autopilot worker secret is not configured." });
+      return;
+    }
+    const body = req.body || {};
+    const accountId = String(body.accountId || "").trim();
+    const panelId = String(body.panelId || "").trim();
+    const nonce = String(body.nonce || "").trim();
+    const signature = String(body.signature || "").trim();
+    if (!accountId || !panelId || !nonce || !signature || body.result === undefined) {
+      res.status(400).json({ error: "accountId, panelId, nonce, signature and result are required." });
+      return;
+    }
+    try {
+      const accepted = await queue.submitResult({
+        accountId, panelId, taskId: String(req.params.taskId),
+        nonce, signature, result: body.result
+      });
+      res.status(accepted ? 202 : 409).json({
+        ok: accepted, accepted,
+        authoritative: false,
+        completeness: "INCOMPLETE_DIAGNOSTICS_ONLY"
+      });
+    } catch (err) {
+      res.status(400).json({
+        ok: false,
+        error: err instanceof Error ? err.message : "Invalid Autopilot result."
+      });
+    }
+  });
+
+  app.post("/internal/v1/autopilot/tasks/:taskId/ack", async (req: Request, res: Response) => {
+    if (process.env.CLOUD_AUTOPILOT_ENABLED !== "true") return res.status(503).json({ error: "Cloud Autopilot worker is disabled." });
+    if (!(await isAuthorizedWorker(req))) {
+      res.status(401).json({ error: "Worker authentication required." });
+      return;
+    }
+    const queue = getAutopilotQueue();
+    if (!queue) {
+      res.status(503).json({ error: "Cloud Autopilot worker secret is not configured." });
+      return;
+    }
+    const body = req.body || {};
+    const accountId = String(body.accountId || "").trim();
+    const panelId = String(body.panelId || "").trim();
+    const nonce = String(body.nonce || "").trim();
+    const signature = String(body.signature || "").trim();
+    const state = body.state === "COMPLETED" || body.state === "FAILED" ? body.state : "";
+    if (!accountId || !panelId || !nonce || !signature || !state) {
+      res.status(400).json({ error: "accountId, panelId, nonce, signature and valid state are required." });
+      return;
+    }
+    try {
+      const accepted = await queue.acknowledge({
+        accountId, panelId, taskId: String(req.params.taskId),
+        nonce, signature, state,
+        errorCode: typeof body.errorCode === "string" ? body.errorCode : undefined
+      });
+      res.status(accepted ? 200 : 409).json({ ok: accepted, accepted });
+    } catch {
+      res.status(500).json({ ok: false, error: "Failed to acknowledge Autopilot task." });
+    }
+  });
 
   app.get("/health", (_req, res) => {
     res.json({
