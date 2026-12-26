@@ -2348,6 +2348,31 @@ export class IspPanelClient {
         );
       if (probeMonCount === 0) {
         const monAjaxReqs = extractMonitoringDataTableAjaxRequests(monitoringPage.body, baseMonitoringUrl);
+        // The captured Rocket ISP page may expose an action-like helper URL that is
+        // intentionally rejected by the read-only allowlist. If no safe DataTables
+        // URL remains, fall back only to the previously observed read-only monitor
+        // endpoint on this exact panel host. Prefer IDs embedded in the page; the
+        // numeric defaults are the user's previously supplied live curl parameters.
+        if (monAjaxReqs.length === 0 && new URL(baseUrl).hostname.toLowerCase() === "rocketinternet.ispdigital.cloud") {
+          const readPanelId = (key: string, fallback: string): string => {
+            const match = monitoringPage.body.match(new RegExp(key + String.raw\`\\s*[:=]\\s*["']?(\\d+)\\b\`, "i"));
+            return match?.[1] || fallback;
+          };
+          const fallbackUrl = new URL("/MACResellerMonitoring/MacResellerMonitorAjax/", baseUrl);
+          fallbackUrl.searchParams.set("macResellerId", readPanelId("macResellerId", "27"));
+          fallbackUrl.searchParams.set("server", readPanelId("server", "3"));
+          fallbackUrl.searchParams.set("service", readPanelId("service", "30"));
+          fallbackUrl.searchParams.set("zone", "");
+          fallbackUrl.searchParams.set("subZone", "");
+          fallbackUrl.searchParams.set("box", "");
+          fallbackUrl.searchParams.set("connectionType", "");
+          fallbackUrl.searchParams.set("status", "0");
+          fallbackUrl.searchParams.set("orderBy", "");
+          fallbackUrl.searchParams.set("_", String(Date.now()));
+          if (isSafeReadOnlyMonitoringPath(fallbackUrl.pathname)) {
+            monAjaxReqs.push({ url: fallbackUrl.toString(), method: "GET" });
+          }
+        }
         const monCsrfToken = extractRequestVerificationToken(monitoringPage.body);
         const monQueue: Array<{
           url: string;
