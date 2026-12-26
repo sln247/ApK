@@ -1034,37 +1034,11 @@ class AdminSyncViewModel(
         viewModelScope.launch {
             _isBusy.value = true
             try {
-                val deleteResult = repository.adminDeleteAllSubscribers()
-                deleteResult.fold(
-                    onSuccess = { clearedCount ->
-                        if (onFreshResync != null) {
-                            val syncResult = onFreshResync()
-                            when {
-                                syncResult.success -> {
-                                    _feedback.tryEmit(
-                                        "Cleared $clearedCount old record(s) and freshly synced ${syncResult.syncedCount} subscriber(s)."
-                                    )
-                                }
-                                syncResult.needsPanelLogin -> {
-                                    _feedback.tryEmit(
-                                        "Cleared $clearedCount old record(s). Log into Cloud Panel to run Fresh Sync."
-                                    )
-                                }
-                                else -> {
-                                    _feedback.tryEmit(
-                                        syncResult.errorMessage
-                                            ?: "Cleared $clearedCount old record(s), but fresh sync could not complete."
-                                    )
-                                }
-                            }
-                        } else {
-                            _feedback.tryEmit("Cleared $clearedCount subscriber(s) from Cloud & local cache.")
-                        }
-                    },
-                    onFailure = { e ->
-                        _feedback.tryEmit(e.message ?: "Failed to clear synced subscribers.")
-                    }
+                val message = executeClearAllOrSafeResync(
+                    deleteAllSubscribers = { repository.adminDeleteAllSubscribers() },
+                    onFreshResync = onFreshResync
                 )
+                _feedback.tryEmit(message)
             } finally {
                 _isBusy.value = false
             }
@@ -1573,4 +1547,51 @@ class AdminSyncViewModel(
     private companion object {
         const val TAG = "AdminSyncVM"
     }
+}
+
+internal suspend fun executeClearAllOrSafeResync(
+    deleteAllSubscribers: suspend () -> Result<Int>,
+    onFreshResync: (suspend () -> PppoeEndpointSyncResult)?
+): String {
+    if (onFreshResync != null) {
+        // Never clear existing valid subscribers before a fresh sync is validated complete.
+        // A PARTIAL, failed, login-required, or throwing resync must preserve prior valid data.
+        val syncResult = try {
+            onFreshResync()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            PppoeEndpointSyncResult(
+                success = false,
+                errorMessage = e.message ?: "Fresh sync failed."
+            )
+        }
+        return when {
+            syncResult.success -> {
+                syncResult.errorMessage?.takeIf { it.isNotBlank() }
+                    ?: if (syncResult.syncedCount > 0) {
+                        "Freshly synced ${syncResult.syncedCount} subscriber(s)."
+                    } else {
+                        "Fresh cloud sync completed."
+                    }
+            }
+            syncResult.needsPanelLogin -> {
+                "Existing subscribers preserved. Log into Cloud Panel to run Fresh Sync."
+            }
+            else -> {
+                val reason = syncResult.errorMessage?.takeIf { it.isNotBlank() }
+                    ?: "Fresh sync did not return a complete snapshot."
+                "Existing subscribers preserved. $reason"
+            }
+        }
+    }
+
+    return deleteAllSubscribers().fold(
+        onSuccess = { clearedCount ->
+            "Cleared $clearedCount subscriber(s) from Cloud & local cache."
+        },
+        onFailure = { e ->
+            e.message ?: "Failed to clear synced subscribers."
+        }
+    )
 }

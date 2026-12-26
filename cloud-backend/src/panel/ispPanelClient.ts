@@ -499,6 +499,8 @@ async function fetchWithCookies(
   init: RequestInit = {}
 ): Promise<{ finalUrl: string; status: number; body: string; redirectHops: string[] }> {
   let currentUrl = url;
+  const initialOrigin = new URL(url).origin;
+  let crossedOrigin = false;
   let currentMethod = (init.method || "GET").toUpperCase();
   let currentBody = init.body;
   const baseHeaders: Record<string, string> = {
@@ -511,9 +513,11 @@ async function fetchWithCookies(
   for (let hop = 0; hop <= MAX_REDIRECTS; hop += 1) {
     assertSafePanelUrl(currentUrl);
     const reqHeaders: Record<string, string> = { ...baseHeaders };
-    const cookieHeader = jar.toHeader();
-    if (cookieHeader) {
-      reqHeaders.Cookie = cookieHeader;
+    if (!crossedOrigin) {
+      const cookieHeader = jar.toHeader();
+      if (cookieHeader) {
+        reqHeaders.Cookie = cookieHeader;
+      }
     }
 
     const controller = new AbortController();
@@ -550,7 +554,9 @@ async function fetchWithCookies(
       clearTimeout(timer);
     }
 
-    jar.absorbFromResponse(res);
+    if (!crossedOrigin) {
+      jar.absorbFromResponse(res);
+    }
 
     if (res.status >= 300 && res.status < 400) {
       const location = res.headers.get("location");
@@ -558,7 +564,23 @@ async function fetchWithCookies(
         const body = await res.text();
         return { finalUrl: currentUrl, status: res.status, body, redirectHops };
       }
-      const nextUrl = new URL(location, currentUrl).toString();
+      const nextUrlObj = new URL(location, currentUrl);
+      const nextUrl = nextUrlObj.toString();
+      if (nextUrlObj.origin !== initialOrigin) {
+        crossedOrigin = true;
+        for (const key of Object.keys(baseHeaders)) {
+          const lower = key.toLowerCase();
+          if (
+            lower === "cookie" ||
+            lower === "origin" ||
+            lower === "referer" ||
+            lower === "requestverificationtoken" ||
+            lower === "authorization"
+          ) {
+            delete baseHeaders[key];
+          }
+        }
+      }
       redirectHops.push(safePath(nextUrl));
       currentUrl = nextUrl;
       if (res.status !== 307 && res.status !== 308) {
@@ -1046,18 +1068,23 @@ export function extractSubscribersFromJsonWithDiagnostics(
     if (Array.isArray(candidate)) {
       rows = candidate;
     }
-    const rawTotal = Number(
-      obj.recordsTotal ??
-        obj.iTotalRecords ??
-        obj.iTotalDisplayRecords ??
-        obj.recordsFiltered ??
-        obj.total ??
-        obj.totalCount ??
-        0
-    );
-    if (Number.isFinite(rawTotal) && rawTotal >= 0) {
-      expectedTotalEntries = Math.trunc(rawTotal);
+    const totalCandidates = [
+      obj.recordsTotal,
+      obj.iTotalRecords,
+      obj.iTotalDisplayRecords,
+      obj.recordsFiltered,
+      obj.total,
+      obj.totalCount,
+    ];
+    let resolvedTotal = 0;
+    for (const candidate of totalCandidates) {
+      const num = Number(candidate);
+      if (Number.isFinite(num) && num > 0) {
+        resolvedTotal = Math.trunc(num);
+        break;
+      }
     }
+    expectedTotalEntries = resolvedTotal;
   }
   if (!rows) {
     return { subscribers: [], diagnostics: { ...emptyDiag, expectedTotalEntries } };
@@ -1515,7 +1542,12 @@ export function extractMonitoringFromJson(
       nasInterface: pickStr(obj, ["nasInterface", "serverName", "ServerName", "server", "nas"]).slice(0, 60),
       pingDetails: pickStr(obj, ["pingDetails", "ping", "latency"]).slice(0, 120),
       lastLinkUpOrDownTime: pickStr(obj, ["LastLinkUpOrDownTime", "lastLinkUpOrDownTime"]).slice(0, 80) || undefined,
-      lastLinkUpOrDownTimeMs: parsePanelDateMs(obj.LastLinkUpOrDownTimeDate ?? obj.lastLinkUpOrDownTimeDate),
+      lastLinkUpOrDownTimeMs: parsePanelDateMs(
+        obj.LastLinkUpOrDownTimeDate ??
+          obj.lastLinkUpOrDownTimeDate ??
+          obj.LastLinkUpOrDownTime ??
+          obj.lastLinkUpOrDownTime
+      ),
       lastLogOutTime: pickStr(obj, ["LastLogOutTime", "lastLogOutTime"]).slice(0, 80) || undefined,
       lastLogOutTimeMs: parsePanelDateMs(obj.LastLogOutTimeDate ?? obj.lastLogOutTimeDate ?? obj.LastLogOutTime ?? obj.lastLogOutTime),
       serverId: pickStr(obj, ["ServerId", "serverId"]).slice(0, 40) || undefined,
@@ -1734,7 +1766,7 @@ export class IspPanelClient {
       );
     }
 
-    if (jar.getCookieNames().length === 0) {
+    if (!jar.hasNonCsrfSessionCookie()) {
       throw new PanelDiagnosticError(
         "SESSION_COOKIE_FAILED",
         "Session/Cookie Failed",
@@ -2563,6 +2595,8 @@ export function isSafeReadOnlyMonitoringPath(pathname: string): boolean {
   return (
     lower === "/macresellermonitoring" ||
     lower === "/macresellermonitoring/" ||
+    lower === "/macresellermonitoring/macresellermonitorajax" ||
+    lower === "/macresellermonitoring/macresellermonitorajax/" ||
     /^\/macresellermonitoring\/(?:index|list|monitoring|active|online|getonline[a-z0-9_-]*|getactive[a-z0-9_-]*|loadmonitoring[a-z0-9_-]*|getmonitoring[a-z0-9_-]*|ajax[a-z0-9_-]*|data[a-z0-9_-]*)\/?$/i.test(
       lower
     ) ||

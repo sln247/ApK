@@ -24,6 +24,7 @@ const {
   extractMonitoringFromJson,
   extractMonitoringDataTableAjaxRequests,
   extractMonitoringDataTableAjaxUrls,
+  isSafeReadOnlyMonitoringPath,
   extractTableHeaderLabels,
   normalizeSubscriberKey,
 } = require("../dist/panel/ispPanelClient");
@@ -2477,6 +2478,12 @@ test("phase 3: header precedence, concurrent sync coalescing, monitoring-only pr
       assert.equal(triggerRes.status, 200);
       assert.equal(triggerJson.syncStatus, "PARTIAL");
       assert.equal(triggerJson.monitoringComplete, false);
+      assert.equal(typeof triggerJson.completenessReason, "string");
+      assert.equal(typeof triggerJson.snapshotDiagnostics, "object");
+      assert.equal(typeof triggerJson.snapshotDiagnostics.pagesFetched, "number");
+      assert.equal(typeof triggerJson.snapshotDiagnostics.uniqueSubscribers, "number");
+      assert.equal(typeof triggerJson.snapshotDiagnostics.lastSuccessfulSnapshotAtMs, "number");
+      assert.equal(JSON.stringify(triggerJson).includes("synthetic_panel_password"), false);
     } finally {
       server.close();
     }
@@ -3448,6 +3455,9 @@ test("legacy DataTables aaData, iTotalRecords, array-of-arrays, expanded safe ta
       $("#onlineClientMonitoringList").dataTable({
         "sAjaxSource": "/MACResellerMonitoring/GetOnlineClientsJson"
       });
+      $("#capturedPanelEndpoint").dataTable({
+        "sAjaxSource": "/MACResellerMonitoring/MacResellerMonitorAjax/?macResellerId=27&server=3&service=30"
+      });
       $("#evil").dataTable({
         "sAjaxSource": "https://evil.example/steal"
       });
@@ -3459,7 +3469,16 @@ test("legacy DataTables aaData, iTotalRecords, array-of-arrays, expanded safe ta
   );
   assert.deepEqual(monAjaxUrls, [
     "https://rocketinternet.ispdigital.cloud/MACResellerMonitoring/GetOnlineClientsJson",
+    "https://rocketinternet.ispdigital.cloud/MACResellerMonitoring/MacResellerMonitorAjax/?macResellerId=27&server=3&service=30",
   ]);
+  assert.equal(
+    isSafeReadOnlyMonitoringPath("/MACResellerMonitoring/MACResellerMonitorAjax/"),
+    true
+  );
+  assert.equal(
+    isSafeReadOnlyMonitoringPath("/MACResellerMonitoring/MACResellersClientMonitoringSyncByUser"),
+    false
+  );
 });
 
 test("IspPanelClient sends X-Requested-With and same-origin Referer on client & monitoring AJAX fallbacks", async () => {
@@ -4260,6 +4279,265 @@ test("IspPanelClient extracts AjaxCustomerList POST config, recovers from bare G
     assert.equal(snap.monitoringByKey.pppoe_u1.activeOnline, true);
     assert.equal(snap.monitoringByKey.pppoe_u2.activeOnline, false);
     assert.equal(snap.monitoringByKey.pppoe_u3.activeOnline, true);
+  } finally {
+    global.fetch = originalFetch;
+  }
+});
+
+test("complete Client List profiles merge during incomplete Monitoring without advancing the active snapshot batch", async () => {
+  const prevKey = process.env.CLOUD_CONNECT_MASTER_KEY;
+  process.env.CLOUD_CONNECT_MASTER_KEY = TEST_MASTER_KEY;
+  try {
+    const db = createMemoryFirestore();
+    const t1 = 1_700_400_000_000;
+    const t2 = t1 + 60_000;
+    let mode = "complete";
+
+    const subscriber = (key, name, fee) => ({
+      subscriberKey: key,
+      subscriberId: key,
+      customerName: name,
+      phoneNumber: "",
+      packageName: "20Mbps",
+      monthlyFeeBdt: fee,
+      dueAmountBdt: 0,
+      billingCycle: "Monthly",
+      connectionStatus: "ACTIVE",
+      rawPanelStatus: "Active",
+      zoneArea: "Test Zone",
+      subZoneBox: "",
+      connectionType: "PPPoE",
+      ipAddress: "",
+      macAddress: "",
+      connectionDate: "",
+      address: "",
+    });
+    const monitoring = (key, observedAtMs) => ({
+      subscriberKey: key,
+      subscriberId: key,
+      activeOnline: true,
+      monitoringStatus: "Online",
+      liveIp: "",
+      uptime: "",
+      callerIdMac: "",
+      rxRate: "",
+      txRate: "",
+      rxTotal: "",
+      txTotal: "",
+      nasInterface: "",
+      pingDetails: "",
+      observedAtMs,
+    });
+
+    const mockClient = {
+      async verifyAndProbe(creds) {
+        return {
+          authenticated: true,
+          code: "AUTH_SUCCESS",
+          statusLabel: "Authentication Successful",
+          normalizedBaseUrl: creds.panelUrl,
+          clientCount: 2,
+          onlineCount: 2,
+          offlineCount: 0,
+          unknownCount: 0,
+          totalMonitored: 2,
+          monitoringComplete: true,
+          message: "ok",
+        };
+      },
+      async fetchFullSnapshot(creds) {
+        if (mode === "complete") {
+          return {
+            normalizedBaseUrl: creds.panelUrl,
+            fetchedAtMs: t1,
+            clientListComplete: true,
+            monitoringComplete: true,
+            monitoringPagesFetched: 1,
+            subscribers: [subscriber("batch_u1", "Original One", 800), subscriber("batch_u2", "Original Two", 600)],
+            monitoringByKey: { batch_u1: monitoring("batch_u1", t1), batch_u2: monitoring("batch_u2", t1) },
+          };
+        }
+        return {
+          normalizedBaseUrl: creds.panelUrl,
+          fetchedAtMs: t2,
+          clientListComplete: true,
+          monitoringComplete: false,
+          monitoringPagesFetched: 0,
+          monitoringError: "Synthetic monitoring page failure",
+          subscribers: [
+            subscriber("batch_u1", "Updated One", 900),
+            subscriber("batch_u2", "Updated Two", 700),
+            subscriber("batch_u3", "New Three", 500),
+          ],
+          monitoringByKey: {},
+          clientDiagnostics: {
+            expectedPages: 1,
+            pagesFetched: 1,
+            expectedTotalEntries: 3,
+            rowsParsed: 3,
+            uniqueSubscribers: 3,
+            rejectedRows: 0,
+            duplicateRows: 0,
+            headerFound: true,
+            clientListComplete: true,
+            completenessReason: "COMPLETE",
+          },
+        };
+      },
+    };
+
+    const engine = new CloudSyncEngine(db, null, mockClient);
+    const connected = await engine.connectOrReplacePanel({
+      userId: "admin_profile_merge",
+      email: "admin@example.test",
+      displayName: "Synthetic Admin",
+      panelName: "Synthetic Panel",
+      panelUrl: "https://panel.example.test",
+      username: "synthetic-user",
+      password: "synthetic-password",
+    });
+
+    const panelRef = db.collection("cloud_accounts").doc("admin_profile_merge")
+      .collection("panels").doc(connected.panelId);
+    const panelSubs = panelRef.collection("subscribers");
+    const initialPanel = await panelRef.get();
+    const initialBatchId = initialPanel.get("lastSyncBatchId");
+    assert.equal(initialBatchId, `sync_${t1}`);
+    assert.equal(initialPanel.get("subscriberCount"), 2);
+
+    mode = "incomplete_monitoring";
+    const outcome = await engine.syncPanelWithRetry("admin_profile_merge", connected.panelId, "SYNTHETIC_PARTIAL", 1);
+    assert.equal(outcome.monitoringComplete, false);
+
+    const [panelAfter, oldOne, oldTwo, newThree] = await Promise.all([
+      panelRef.get(),
+      panelSubs.doc("batch_u1").get(),
+      panelSubs.doc("batch_u2").get(),
+      panelSubs.doc("batch_u3").get(),
+    ]);
+    assert.equal(oldOne.get("customerName"), "Updated One");
+    assert.equal(oldOne.get("monthlyFeeBdt"), 900);
+    assert.equal(oldTwo.get("customerName"), "Updated Two");
+    assert.equal(oldTwo.get("monthlyFeeBdt"), 700);
+    assert.equal(newThree.get("customerName"), "New Three");
+    assert.equal(newThree.get("monthlyFeeBdt"), 500);
+
+    // Partial profile merges do not advance the authoritative active batch.
+    assert.equal(panelAfter.get("lastSyncBatchId"), initialBatchId);
+    assert.equal(panelAfter.get("subscriberCount"), 2);
+    assert.equal(panelAfter.get("lastSyncStatus"), "PARTIAL");
+    assert.equal(panelAfter.get("isStale"), true);
+
+    // Existing docs retain their prior batch membership; newly observed profile is not in that batch.
+    assert.equal(oldOne.get("syncBatchId"), initialBatchId);
+    assert.equal(oldTwo.get("syncBatchId"), initialBatchId);
+    assert.equal(newThree.get("syncBatchId"), undefined);
+
+    const activeBatch = await panelSubs.where("syncBatchId", "==", initialBatchId).get();
+    assert.equal(activeBatch.docs.length, 2);
+    assert.equal(activeBatch.docs.some((d) => d.id === "batch_u3"), false);
+  } finally {
+    if (prevKey === undefined) delete process.env.CLOUD_CONNECT_MASTER_KEY;
+    else process.env.CLOUD_CONNECT_MASTER_KEY = prevKey;
+  }
+});
+
+test("recordsTotal=0 does not mask iTotalRecords=52 and LastLinkUpOrDownTime string fallback parses", () => {
+  const parsed = extractSubscribersFromJsonWithDiagnostics(
+    JSON.stringify({
+      recordsTotal: 0,
+      iTotalRecords: 52,
+      aaData: [{ userName: "u_zero_total", fullName: "Zero Total User", status: "Active" }],
+    })
+  );
+  assert.equal(parsed.diagnostics.expectedTotalEntries, 52);
+  assert.equal(parsed.subscribers.length, 1);
+
+  const mon = extractMonitoringFromJson(
+    JSON.stringify({
+      data: [{
+        UserName: "u_link_fallback",
+        ConnectivityStatus: true,
+        LastLinkUpOrDownTime: "/Date(1798112003000)/",
+      }],
+    }),
+    1_700_000_000_000
+  );
+  assert.equal(mon.u_link_fallback.lastLinkUpOrDownTimeMs, 1798112003000);
+});
+
+test("IspPanelClient strips cookies/CSRF on cross-origin redirect and rejects CSRF-only login cookies", async () => {
+  const originalFetch = global.fetch;
+  const { IspPanelClient } = require("../dist/panel/ispPanelClient");
+  const seenRequests = [];
+
+  global.fetch = async (url, init = {}) => {
+    const u = String(url);
+    const hdrs = new Headers(init.headers || {});
+    seenRequests.push({
+      url: u,
+      cookie: hdrs.get("cookie") || "",
+      csrf: hdrs.get("requestverificationtoken") || "",
+      origin: hdrs.get("origin") || "",
+      referer: hdrs.get("referer") || "",
+    });
+    const method = (init.method || "GET").toUpperCase();
+    if (u === "https://panel.example.test/Account/Login" && method === "GET") {
+      return new Response(
+        `<form action="/Account/Login" method="post"><input name="__RequestVerificationToken" value="tok_1"/><input name="Username"/><input type="password" name="Password"/></form>`,
+        {
+          status: 200,
+          headers: {
+            "content-type": "text/html",
+            "set-cookie": "__RequestVerificationToken=tok_1; Path=/; HttpOnly",
+          },
+        }
+      );
+    }
+    if (u === "https://panel.example.test/Account/Login" && method === "POST") {
+      return new Response("", {
+        status: 302,
+        headers: { location: "https://other-public.example/landing" },
+      });
+    }
+    if (u === "https://other-public.example/landing") {
+      return new Response("<html>Dashboard</html>", {
+        status: 200,
+        headers: {
+          "content-type": "text/html",
+          "set-cookie": "cross_origin_cookie=1; Path=/; HttpOnly",
+        },
+      });
+    }
+    return new Response("<html>Dashboard</html>", { status: 200, headers: { "content-type": "text/html" } });
+  };
+
+  try {
+    const client = new IspPanelClient();
+    let caughtErr = null;
+    try {
+      await client.verifyAndProbe({
+        panelUrl: "https://panel.example.test",
+        username: "synthetic_user",
+        password: "synthetic_password",
+      });
+    } catch (err) {
+      caughtErr = err;
+    }
+    assert.ok(caughtErr, "expected verifyAndProbe to reject CSRF-only login session");
+    assert.equal(caughtErr.code, "SESSION_COOKIE_FAILED");
+
+    const crossOriginReq = seenRequests.find((r) => r.url === "https://other-public.example/landing");
+    assert.ok(crossOriginReq, "expected redirect hop to cross-origin URL");
+    assert.equal(crossOriginReq.cookie, "");
+    assert.equal(crossOriginReq.csrf, "");
+    assert.equal(crossOriginReq.origin, "");
+    assert.equal(crossOriginReq.referer, "");
+    assert.equal(
+      Array.isArray(caughtErr.diagnostics?.cookieNamesReceived) &&
+        caughtErr.diagnostics.cookieNamesReceived.includes("cross_origin_cookie"),
+      false
+    );
   } finally {
     global.fetch = originalFetch;
   }

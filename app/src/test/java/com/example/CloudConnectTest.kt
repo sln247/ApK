@@ -17,6 +17,7 @@ import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.example.admin.executeClearAllOrSafeResync
 import com.example.admin.ui.AdminSyncDialog
 import com.example.admin.ui.CloudConnectTab
 import com.example.cloudconnect.CloudAccountProfile
@@ -30,7 +31,9 @@ import com.example.cloudconnect.PanelTestUiState
 import com.example.cloudconnect.resolveCloudStatuses
 import com.example.customer.AdminSyncRepository
 import com.example.customer.CustomerAuthHelper
+import com.example.customer.PppoeEndpointSyncResult
 import com.example.ui.theme.RocketIspTheme
+import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
 import com.google.firebase.FirebaseApp
 import com.google.firebase.FirebaseOptions
@@ -697,5 +700,148 @@ class CloudConnectTest {
         }
         composeRule.onNodeWithTag("admin_header_subtitle").assertTextContains("Admin Google Sign-In Required")
         composeRule.onNodeWithTag("admin_signin_google_button").assertIsDisplayed()
+    }
+
+    @Test
+    fun triggerServerSyncResponse_http200Partial52_returnsResultFailureWithoutThrowing() {
+        val partialJson = JSONObject(
+            """
+            {
+              "ok": false,
+              "syncStatus": "PARTIAL",
+              "syncedCount": 52,
+              "onlineCount": 0
+            }
+            """.trimIndent()
+        )
+        var capturedError: Throwable? = null
+        var successReached = false
+
+        val result = CloudConnectRepository.parseTriggerServerSyncResponse(Result.success(partialJson))
+        result.fold(
+            onSuccess = { successReached = true },
+            onFailure = { error -> capturedError = error }
+        )
+
+        assertFalse(successReached)
+        assertTrue(result.isFailure)
+        assertTrue(capturedError is IllegalStateException)
+        assertEquals(
+            "Cloud sync was not completed (status=PARTIAL, parsed=52). The ISP Panel did not return a complete, non-empty subscriber snapshot.",
+            capturedError?.message
+        )
+
+        // Even if backend returns ok=true with PARTIAL, validation still fails safely via Result.
+        val okTruePartial = CloudConnectRepository.parseTriggerServerSyncResponse(
+            Result.success(
+                JSONObject(
+                    """{"ok":true,"syncStatus":"partial","syncedCount":52,"completenessReason":"INCOMPLETE_MONITORING"}"""
+                )
+            )
+        )
+        assertTrue(okTruePartial.isFailure)
+        assertEquals(
+            "Cloud sync was not completed (status=PARTIAL, parsed=52). INCOMPLETE_MONITORING",
+            okTruePartial.exceptionOrNull()?.message
+        )
+
+        // Empty SYNCED snapshot must also return Result.failure without throwing.
+        val emptySynced = CloudConnectRepository.parseTriggerServerSyncResponse(
+            Result.success(
+                JSONObject("""{"ok":true,"syncStatus":"SYNCED","syncedCount":0,"onlineCount":0}""")
+            )
+        )
+        assertTrue(emptySynced.isFailure)
+        assertTrue(emptySynced.exceptionOrNull() is IllegalStateException)
+        assertTrue(emptySynced.exceptionOrNull()?.message.orEmpty().contains("status=SYNCED, parsed=0"))
+
+        // Upstream transport failure passes through untouched.
+        val transportError = IllegalStateException("HTTP 503")
+        val passthrough = CloudConnectRepository.parseTriggerServerSyncResponse(Result.failure(transportError))
+        assertTrue(passthrough.isFailure)
+        assertEquals("HTTP 503", passthrough.exceptionOrNull()?.message)
+
+        // Complete, non-empty SYNCED response succeeds with the exact expected message.
+        val synced = CloudConnectRepository.parseTriggerServerSyncResponse(
+            Result.success(
+                JSONObject("""{"ok":true,"syncStatus":"SYNCED","syncedCount":52,"onlineCount":30}""")
+            )
+        )
+        assertTrue(synced.isSuccess)
+        assertEquals("Cloud Worker synced 52 subscribers (30 online).", synced.getOrNull())
+    }
+
+    @Test
+    fun clearAllOrSafeResync_preservesExistingSubscribersWhenSyncIsPartialOrFails() = runBlocking {
+        val existingSubscribers = (1..52).map { "sub_$it" }.toMutableList()
+        var deleteCalls = 0
+        val deleteAction: suspend () -> Result<Int> = {
+            deleteCalls += 1
+            val cleared = existingSubscribers.size
+            existingSubscribers.clear()
+            Result.success(cleared)
+        }
+
+        // 1. HTTP 200 PARTIAL (parsed=52) flows through repository Result.failure -> fold -> resync failure.
+        val partialJson = JSONObject(
+            """{"ok":false,"syncStatus":"PARTIAL","syncedCount":52,"onlineCount":0}"""
+        )
+        val partialMessage = executeClearAllOrSafeResync(
+            deleteAllSubscribers = deleteAction,
+            onFreshResync = {
+                CloudConnectRepository.parseTriggerServerSyncResponse(Result.success(partialJson)).fold(
+                    onSuccess = { msg -> PppoeEndpointSyncResult(success = true, errorMessage = msg) },
+                    onFailure = { err -> PppoeEndpointSyncResult(success = false, errorMessage = err.message) }
+                )
+            }
+        )
+        assertEquals(0, deleteCalls)
+        assertEquals(52, existingSubscribers.size)
+        assertTrue(partialMessage.contains("Existing subscribers preserved."))
+        assertTrue(partialMessage.contains("status=PARTIAL, parsed=52"))
+
+        // 2. needsPanelLogin preserves all existing subscribers.
+        val loginMessage = executeClearAllOrSafeResync(
+            deleteAllSubscribers = deleteAction,
+            onFreshResync = { PppoeEndpointSyncResult(success = false, needsPanelLogin = true) }
+        )
+        assertEquals(0, deleteCalls)
+        assertEquals(52, existingSubscribers.size)
+        assertTrue(loginMessage.contains("Existing subscribers preserved."))
+
+        // 3. Exception thrown by resync callback preserves all existing subscribers.
+        val throwingMessage = executeClearAllOrSafeResync(
+            deleteAllSubscribers = deleteAction,
+            onFreshResync = { throw IllegalStateException("Unexpected network failure") }
+        )
+        assertEquals(0, deleteCalls)
+        assertEquals(52, existingSubscribers.size)
+        assertTrue(throwingMessage.contains("Existing subscribers preserved."))
+        assertTrue(throwingMessage.contains("Unexpected network failure"))
+
+        // 4. Successful complete fresh sync also avoids destructive delete-all.
+        val successMessage = executeClearAllOrSafeResync(
+            deleteAllSubscribers = deleteAction,
+            onFreshResync = {
+                CloudConnectRepository.parseTriggerServerSyncResponse(
+                    Result.success(JSONObject("""{"ok":true,"syncStatus":"SYNCED","syncedCount":52,"onlineCount":30}"""))
+                ).fold(
+                    onSuccess = { msg -> PppoeEndpointSyncResult(success = true, errorMessage = msg) },
+                    onFailure = { err -> PppoeEndpointSyncResult(success = false, errorMessage = err.message) }
+                )
+            }
+        )
+        assertEquals(0, deleteCalls)
+        assertEquals(52, existingSubscribers.size)
+        assertEquals("Cloud Worker synced 52 subscribers (30 online).", successMessage)
+
+        // 5. Explicit delete-all (onFreshResync = null) continues to delete as requested.
+        val deleteMessage = executeClearAllOrSafeResync(
+            deleteAllSubscribers = deleteAction,
+            onFreshResync = null
+        )
+        assertEquals(1, deleteCalls)
+        assertEquals(0, existingSubscribers.size)
+        assertEquals("Cleared 52 subscriber(s) from Cloud & local cache.", deleteMessage)
     }
 }

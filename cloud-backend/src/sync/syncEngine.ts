@@ -59,19 +59,36 @@ export function buildPanelNamespaceId(panelUrl: string, username: string): strin
   return `pnl_${hostSlug}_${suffix}`;
 }
 
+export interface SyncSnapshotDiagnostics {
+  expectedPages: number;
+  pagesFetched: number;
+  expectedTotalEntries: number;
+  rowsParsed: number;
+  uniqueSubscribers: number;
+  rejectedRows: number;
+  duplicateRows: number;
+  headerFound: boolean;
+  usedAjaxFallback: boolean;
+  panelBatchCount: number;
+  globalBatchCount: number;
+  monitoringPagesFetched: number;
+  lastSuccessfulSnapshotAtMs: number;
+}
+
+export interface SyncPanelResult {
+  syncedCount: number;
+  onlineCount: number;
+  offlineCount: number;
+  unknownCount: number;
+  totalMonitored: number;
+  unmonitoredCount: number;
+  monitoringComplete: boolean;
+  completenessReason: string;
+  snapshotDiagnostics: SyncSnapshotDiagnostics;
+}
+
 export class CloudSyncEngine {
-  private readonly inFlightPanelSyncs = new Map<
-    string,
-    Promise<{
-      syncedCount: number;
-      onlineCount: number;
-      offlineCount: number;
-      unknownCount: number;
-      totalMonitored: number;
-      unmonitoredCount: number;
-      monitoringComplete: boolean;
-    }>
-  >();
+  private readonly inFlightPanelSyncs = new Map<string, Promise<SyncPanelResult>>();
   private scheduledSyncInFlight = false;
 
   constructor(
@@ -288,15 +305,7 @@ export class CloudSyncEngine {
     panelId: string,
     source: string,
     maxAttempts = 3
-  ): Promise<{
-    syncedCount: number;
-    onlineCount: number;
-    offlineCount: number;
-    unknownCount: number;
-    totalMonitored: number;
-    unmonitoredCount: number;
-    monitoringComplete: boolean;
-  }> {
+  ): Promise<SyncPanelResult> {
     const lockKey = `${userId}:${panelId}`;
     const existingInFlight = this.inFlightPanelSyncs.get(lockKey);
     if (existingInFlight) {
@@ -319,15 +328,7 @@ export class CloudSyncEngine {
     panelId: string,
     source: string,
     maxAttempts = 3
-  ): Promise<{
-    syncedCount: number;
-    onlineCount: number;
-    offlineCount: number;
-    unknownCount: number;
-    totalMonitored: number;
-    unmonitoredCount: number;
-    monitoringComplete: boolean;
-  }> {
+  ): Promise<SyncPanelResult> {
     let lastError: unknown;
     for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
       try {
@@ -391,15 +392,7 @@ export class CloudSyncEngine {
     userId: string,
     panelId: string,
     source: string
-  ): Promise<{
-    syncedCount: number;
-    onlineCount: number;
-    offlineCount: number;
-    unknownCount: number;
-    totalMonitored: number;
-    unmonitoredCount: number;
-    monitoringComplete: boolean;
-  }> {
+  ): Promise<SyncPanelResult> {
     const vaultSnap = await this.db
       .collection("server_vault")
       .doc(userId)
@@ -857,6 +850,22 @@ export class CloudSyncEngine {
       totalMonitored,
       unmonitoredCount,
       monitoringComplete: finalSnapshotComplete,
+      completenessReason,
+      snapshotDiagnostics: {
+        expectedPages: clientExpectedPages,
+        pagesFetched: clientPagesFetched,
+        expectedTotalEntries: clientExpectedTotalEntries,
+        rowsParsed: clientRowsParsed,
+        uniqueSubscribers: dedupedSubscribers.length,
+        rejectedRows: clientRejectedRows,
+        duplicateRows: clientDuplicateRows,
+        headerFound: Boolean(rawDiag?.headerFound),
+        usedAjaxFallback: Boolean(rawDiag?.usedAjaxFallback),
+        panelBatchCount: Number(diagnosticFields.panelBatchCount || 0),
+        globalBatchCount: Number(diagnosticFields.globalBatchCount || 0),
+        monitoringPagesFetched: snapshot.monitoringPagesFetched || 0,
+        lastSuccessfulSnapshotAtMs,
+      },
     };
   }
 
