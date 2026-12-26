@@ -29,3 +29,5 @@ cloud-backend/node_modules/
 cloud-backend/dist/
 .build-outputs/
 
+# AI Studio diagnostic uploads; keep in workspace, exclude from application repository
+public/assets/aistudio/
