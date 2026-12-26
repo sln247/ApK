@@ -2564,7 +2564,7 @@ export class IspPanelClient {
 }
 
 const BLOCKED_PANEL_ACTION_RE =
-  /(?:^|\/)(?:individualmacaddresscheck|macaddresscheck|maccheck|details|edit|update|delete|remove|create|add|reset|disable|enable|suspend|activate|changepackage|packagechange|sendsms|scheduler|monthlybill(?:generation(?:async)?)?|fixer|export|print|invoice|checkduplicate|validation|verify|kick|disconnect|login|logout|logoff|logon)(?:\/|$)/i;
+  /(?:^|\/)(?:individualmacaddresscheck|macaddresscheck|maccheck|details|edit|update|delete|remove|create|add|reset|disable|enable|suspend|activate|changepackage|packagechange|sendsms|scheduler|monthlybill(?:generation(?:async)?)?|fixer|export|print|invoice|checkduplicate|validation|verify|kick|disconnect|login|logout|logoff|logon)(?:\/|$)|ajax[^/]*(?:enable|disable)[^/]*(?:mikrotik|software)|(?:enable|disable)[^/]*(?:mikrotik|software)[^/]*ajax/i;
 
 export function isSafeReadOnlyClientPath(pathname: string): boolean {
   const lower = pathname.trim().toLowerCase();
