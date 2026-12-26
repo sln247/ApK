@@ -10,25 +10,30 @@ export interface PanelCredentials {
 export interface PanelSubscriberRow {
   subscriberKey: string;
   subscriberId: string;
+  clientCode?: string;
+  panelCustomerId?: string;
   customerName: string;
   phoneNumber: string;
   packageName: string;
   monthlyFeeBdt: number;
   dueAmountBdt: number;
   billingCycle: string;
-  connectionStatus: "ACTIVE" | "DUE" | "SUSPENDED";
+  connectionStatus: "ACTIVE" | "DUE" | "SUSPENDED" | "UNKNOWN";
   rawPanelStatus: string;
   zoneArea: string;
   subZoneBox: string;
   connectionType: string;
   ipAddress: string;
   macAddress: string;
+  connectionDate: string;
+  address: string;
 }
 
 export interface PanelMonitoringRow {
   subscriberKey: string;
   subscriberId: string;
   activeOnline: boolean;
+  monitoringStatus?: string;
   liveIp: string;
   uptime: string;
   callerIdMac: string;
@@ -38,15 +43,86 @@ export interface PanelMonitoringRow {
   txTotal: string;
   nasInterface: string;
   pingDetails: string;
+  /** ISP Panel XAPI supplementary monitoring metadata. */
+  lastLinkUpOrDownTime?: string;
+  lastLinkUpOrDownTimeMs?: number;
+  lastLogOutTime?: string;
+  lastLogOutTimeMs?: number;
+  serverId?: string;
+  service?: string;
+  profile?: string;
   observedAtMs: number;
+}
+
+export type PanelAuthFailureCode =
+  | "AUTH_SUCCESS"
+  | "INVALID_CREDENTIALS"
+  | "LOGIN_FORM_MISMATCH"
+  | "CSRF_VALIDATION_FAILED"
+  | "SESSION_COOKIE_FAILED"
+  | "DASHBOARD_ACCESS_FAILED"
+  | "CONNECTION_TIMEOUT"
+  | "BACKEND_API_ERROR";
+
+export interface PanelVerificationDiagnostics {
+  loginPagePath: string;
+  loginPageStatus: number;
+  formAction: string;
+  csrfTokenPresent: boolean;
+  credentialsPreCheck: "SKIPPED" | "PASSED" | "FAILED";
+  loginPostStatus: number;
+  postLandingPath: string;
+  cookieNamesReceived: string[];
+  dashboardProbePath: string;
+  dashboardProbeStatus: number;
 }
 
 export interface PanelVerificationResult {
   authenticated: boolean;
+  code: "AUTH_SUCCESS";
+  statusLabel: "Authentication Successful";
   normalizedBaseUrl: string;
   clientCount: number;
   onlineCount: number;
+  offlineCount: number;
+  unknownCount: number;
+  totalMonitored: number;
+  monitoringComplete: boolean;
   message: string;
+  diagnostics?: PanelVerificationDiagnostics;
+}
+
+export interface ClientListParseDiagnostics {
+  headerFound: boolean;
+  rowsParsed: number;
+  uniqueSubscribers: number;
+  rejectedRows: number;
+  duplicateRows: number;
+  rejectedBlankId: number;
+  rejectedShortId: number;
+  expectedTotalEntries: number;
+  matchedIdHeader: string;
+  matchedNameHeader: string;
+  matchedPhoneHeader: string;
+}
+
+export interface ClientListSnapshotDiagnostics {
+  expectedPages: number;
+  pagesFetched: number;
+  expectedTotalEntries: number;
+  rowsParsed: number;
+  uniqueSubscribers: number;
+  rejectedRows: number;
+  duplicateRows: number;
+  rejectedBlankId: number;
+  rejectedShortId: number;
+  headerFound: boolean;
+  clientListComplete: boolean;
+  completenessReason: string;
+  usedAjaxFallback: boolean;
+  sessionExpiredOnPage: boolean;
+  truncatedAtPageLimit: boolean;
+  lastPageError: string;
 }
 
 export interface PanelSyncSnapshot {
@@ -54,10 +130,55 @@ export interface PanelSyncSnapshot {
   fetchedAtMs: number;
   subscribers: PanelSubscriberRow[];
   monitoringByKey: Record<string, PanelMonitoringRow>;
+  monitoringComplete: boolean;
+  monitoringError?: string;
+  monitoringPagesFetched: number;
+  clientListComplete?: boolean;
+  clientListError?: string;
+  clientDiagnostics?: ClientListSnapshotDiagnostics;
+}
+
+export type MonitoringClassification = "ONLINE" | "OFFLINE" | "UNKNOWN";
+
+export function normalizeMonitoringStatus(
+  rawStatus: string | undefined | null
+): string {
+  return String(rawStatus ?? "")
+    .trim()
+    .toLowerCase()
+    .replace(/\s+/g, " ");
+}
+
+export function classifyMonitoringStatus(
+  rawStatus: string | undefined | null
+): MonitoringClassification {
+  const normalized = normalizeMonitoringStatus(rawStatus);
+  if (normalized === "online" || normalized === "connected") {
+    return "ONLINE";
+  }
+  if (normalized === "offline" || normalized === "disconnected") {
+    return "OFFLINE";
+  }
+  return "UNKNOWN";
+}
+
+export class PanelDiagnosticError extends Error {
+  constructor(
+    public readonly code: Exclude<PanelAuthFailureCode, "AUTH_SUCCESS">,
+    public readonly statusLabel: string,
+    public readonly failedStep: string,
+    message: string,
+    public readonly diagnostics?: Partial<PanelVerificationDiagnostics>
+  ) {
+    super(message);
+    this.name = "PanelDiagnosticError";
+  }
 }
 
 const REQUEST_TIMEOUT_MS = 20_000;
 const MAX_REDIRECTS = 6;
+const BROWSER_USER_AGENT =
+  "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36";
 
 export function normalizeSubscriberKey(raw: string): string {
   return raw
@@ -66,6 +187,20 @@ export function normalizeSubscriberKey(raw: string): string {
     .replace(/[^a-z0-9_]+/g, "_")
     .replace(/^_+|_+$/g, "")
     .slice(0, 40);
+}
+
+function parsePanelDateMs(value: unknown): number | undefined {
+  if (typeof value === "number" && Number.isFinite(value)) {
+    // Panel epoch values are milliseconds; reject implausible dates.
+    return value >= 0 && value <= 8.64e15 ? Math.trunc(value) : undefined;
+  }
+  if (typeof value !== "string" || !value.trim()) return undefined;
+  const raw = value.trim();
+  const aspNet = raw.match(/^\/Date\((-?\d+)(?:[+-]\d{4})?\)\/$/);
+  const candidate = aspNet ? Number(aspNet[1]) : Date.parse(raw);
+  return Number.isFinite(candidate) && candidate >= 0 && candidate <= 8.64e15
+    ? Math.trunc(candidate)
+    : undefined;
 }
 
 function stripTags(html: string): string {
@@ -81,60 +216,242 @@ function stripTags(html: string): string {
     .trim();
 }
 
-function isLoginPageLocation(urlStr: string): boolean {
+function safePath(urlStr: string): string {
+  try {
+    const u = new URL(urlStr);
+    return `${u.pathname}${u.search ? "?..." : ""}`;
+  } catch {
+    return "/";
+  }
+}
+
+export function isLoginOrLogoffLocation(urlStr: string): boolean {
   const lower = urlStr.toLowerCase();
   return (
     lower.includes("/account/login") ||
     lower.includes("/account/logon") ||
+    lower.includes("/account/logoff") ||
     lower.includes("/auth/login") ||
+    lower.includes("/auth/signin") ||
     lower.includes("returnurl=")
   );
 }
 
-function looksLikeLoginHtml(html: string): boolean {
+export function looksLikeLoginHtml(html: string): boolean {
   const lower = html.toLowerCase();
+  const hasPasswordInput =
+    /type\s*=\s*["']password["']/i.test(html) ||
+    lower.includes('name="password"') ||
+    lower.includes("name='password'");
+  if (!hasPasswordInput) return false;
   return (
-    (lower.includes('name="username"') || lower.includes('id="username"')) &&
-    lower.includes('type="password"') &&
-    lower.includes("/account/login")
+    lower.includes('name="username"') ||
+    lower.includes('id="username"') ||
+    lower.includes('name="usrname"') ||
+    lower.includes("frmuserlogin") ||
+    lower.includes("/account/loginchecker") ||
+    lower.includes("/account/login") ||
+    lower.includes("login to your account")
   );
 }
 
 function extractRequestVerificationToken(html: string): string {
-  const match =
-    html.match(/name=["']__RequestVerificationToken["'][^>]*value=["']([^"']+)["']/i) ||
-    html.match(/value=["']([^"']+)["'][^>]*name=["']__RequestVerificationToken["']/i);
-  return match?.[1] || "";
+  const inputs = html.match(/<input\b[^>]*>/gi) || [];
+  for (const tag of inputs) {
+    const nameMatch = tag.match(/\bname\s*=\s*["']([^"']+)["']/i);
+    if (nameMatch?.[1]?.toLowerCase() === "__requestverificationtoken") {
+      const valMatch = tag.match(/\bvalue\s*=\s*["']([^"']*)["']/i);
+      if (valMatch?.[1]) return valMatch[1];
+    }
+  }
+  return "";
 }
 
-function extractFormAction(html: string): string | null {
-  const match = html.match(/<form[^>]*action=["']([^"']+)["']/i);
-  return match?.[1] || null;
+function extractLoginErrorBanner(html: string): string {
+  const patterns = [
+    /<p[^>]*id=["']spnLoginErrorTxt["'][^>]*>([\s\S]*?)<\/p>/i,
+    /<[^>]*id=["']spnCustomLoginMSG["'][^>]*>([\s\S]*?)<\/[^>]+>/i,
+    /<[^>]*id=["']spnLoginErrorTxtMobile["'][^>]*>([\s\S]*?)<\/[^>]+>/i,
+    /<div[^>]*class=["'][^"']*validation-summary-errors[^"']*["'][^>]*>([\s\S]*?)<\/div>/i,
+    /<[^>]*class=["'][^"']*field-validation-error[^"']*["'][^>]*>([\s\S]*?)<\/[^>]+>/i,
+  ];
+  for (const re of patterns) {
+    const m = html.match(re);
+    if (m?.[1]) {
+      const clean = stripTags(m[1]);
+      if (clean && !/^please provide your/i.test(clean)) {
+        return clean.slice(0, 240);
+      }
+    }
+  }
+  return "";
 }
 
-class SimpleCookieJar {
+interface ParsedLoginForm {
+  action: string;
+  usernameField: string;
+  passwordField: string;
+  csrfField: string;
+  csrfToken: string;
+  hiddenFields: Array<[string, string]>;
+  hasRememberMe: boolean;
+}
+
+export function parseLoginForm(html: string): ParsedLoginForm | null {
+  const forms = html.match(/<form\b[\s\S]*?<\/form>/gi) || [];
+  const candidateForms = forms.length > 0 ? forms : [html];
+
+  // Prefer the form with explicit login action / frmUserLogin, then mobile form if needed
+  let bestForm: string | null = null;
+  let bestScore = -1;
+
+  for (const formHtml of candidateForms) {
+    const hasPassword = /<input\b[^>]*type\s*=\s*["']password["']/i.test(formHtml);
+    if (!hasPassword) continue;
+    let score = 1;
+    const lower = formHtml.toLowerCase();
+    if (lower.includes("loginchecker") || lower.includes("/account/login")) score += 4;
+    if (lower.includes('id="frmuserlogin"')) score += 3;
+    if (lower.includes('name="username"')) score += 2;
+    if (lower.includes("__requestverificationtoken")) score += 1;
+    if (score > bestScore) {
+      bestScore = score;
+      bestForm = formHtml;
+    }
+  }
+
+  if (!bestForm) {
+    return null;
+  }
+
+  const actionMatch = bestForm.match(/<form\b[^>]*\baction\s*=\s*["']([^"']+)["']/i);
+  const action = actionMatch?.[1] || "";
+
+  let usernameField = "";
+  let passwordField = "";
+  let csrfField = "";
+  let csrfToken = "";
+  let hasRememberMe = false;
+  const hiddenFields: Array<[string, string]> = [];
+  const seenHidden = new Set<string>();
+
+  const inputs = bestForm.match(/<input\b[^>]*>/gi) || [];
+  for (const tag of inputs) {
+    const nameMatch = tag.match(/\bname\s*=\s*["']([^"']+)["']/i);
+    if (!nameMatch) continue;
+    const fieldName = nameMatch[1].trim();
+    const typeMatch = tag.match(/\btype\s*=\s*["']([^"']+)["']/i);
+    const fieldType = (typeMatch?.[1] || "text").toLowerCase();
+    const valMatch = tag.match(/\bvalue\s*=\s*["']([^"']*)["']/i);
+    const fieldVal = valMatch ? valMatch[1] : "";
+    const lowerName = fieldName.toLowerCase();
+
+    if (fieldType === "password") {
+      if (!passwordField) passwordField = fieldName;
+      continue;
+    }
+    if (lowerName === "__requestverificationtoken" || lowerName === "_token" || lowerName === "csrf_token") {
+      csrfField = fieldName;
+      if (fieldVal) csrfToken = fieldVal;
+      continue;
+    }
+    if (lowerName === "rememberme") {
+      hasRememberMe = true;
+      continue;
+    }
+    if (
+      !usernameField &&
+      (fieldType === "text" || fieldType === "email") &&
+      (lowerName.includes("user") || lowerName.includes("email") || lowerName === "login" || lowerName === "id")
+    ) {
+      usernameField = fieldName;
+      continue;
+    }
+    if (fieldType === "hidden" && !seenHidden.has(fieldName)) {
+      seenHidden.add(fieldName);
+      hiddenFields.push([fieldName, fieldVal]);
+    }
+  }
+
+  if (!usernameField || !passwordField) {
+    return null;
+  }
+
+  // SoftifyBD panels render desktop #frmUserLogin without hidden token, and mobile #frmUserLoginMobile with it;
+  // check full page for anti-forgery token if omitted from chosen form.
+  if (!csrfToken) {
+    const pageToken = extractRequestVerificationToken(html);
+    if (pageToken) {
+      csrfField = "__RequestVerificationToken";
+      csrfToken = pageToken;
+    }
+  }
+
+  return {
+    action,
+    usernameField,
+    passwordField,
+    csrfField,
+    csrfToken,
+    hiddenFields,
+    hasRememberMe,
+  };
+}
+
+function splitCombinedSetCookieHeader(rawHeader: string): string[] {
+  // Split multiple cookies separated by comma, preserving commas inside Expires=Day, DD Mon YYYY ...
+  const out: string[] = [];
+  let start = 0;
+  for (let i = 0; i < rawHeader.length; i += 1) {
+    if (rawHeader[i] === ",") {
+      const next = rawHeader.slice(i + 1).trimStart();
+      if (/^[!#$%&'*+\-.^_`|~0-9A-Za-z]+=/.test(next)) {
+        out.push(rawHeader.slice(start, i).trim());
+        start = i + 1;
+      }
+    }
+  }
+  const tail = rawHeader.slice(start).trim();
+  if (tail) out.push(tail);
+  return out;
+}
+
+export class SimpleCookieJar {
   private readonly cookies = new Map<string, string>();
 
   absorbFromResponse(res: Response): void {
     const headersAny = res.headers as unknown as {
       getSetCookie?: () => string[];
-      raw?: () => Record<string, string[]>;
     };
     const setCookies: string[] =
       typeof headersAny.getSetCookie === "function"
         ? headersAny.getSetCookie()
         : res.headers.get("set-cookie")
-        ? [res.headers.get("set-cookie") as string]
+        ? splitCombinedSetCookieHeader(res.headers.get("set-cookie") as string)
         : [];
 
     for (const raw of setCookies) {
-      const firstPair = raw.split(";")[0]?.trim();
-      if (!firstPair) continue;
+      const parts = raw.split(";").map((p) => p.trim());
+      const firstPair = parts[0] || "";
       const eqIdx = firstPair.indexOf("=");
       if (eqIdx <= 0) continue;
       const name = firstPair.slice(0, eqIdx).trim();
       const val = firstPair.slice(eqIdx + 1).trim();
-      if (name) {
+      if (!name) continue;
+
+      const attrs = parts.slice(1).map((a) => a.toLowerCase());
+      const expired =
+        val === "" ||
+        attrs.some(
+          (a) =>
+            a === "max-age=0" ||
+            a.startsWith("max-age=-") ||
+            (a.startsWith("expires=") && Date.parse(a.slice(8)) <= Date.now())
+        );
+
+      if (expired) {
+        this.cookies.delete(name);
+      } else {
         this.cookies.set(name, val);
       }
     }
@@ -145,27 +462,62 @@ class SimpleCookieJar {
       .map(([k, v]) => `${k}=${v}`)
       .join("; ");
   }
+
+  getCookieNames(): string[] {
+    return Array.from(this.cookies.keys());
+  }
+
+  hasNonCsrfSessionCookie(): boolean {
+    return Array.from(this.cookies.keys()).some((k) => {
+      const lower = k.toLowerCase();
+      return (
+        lower !== "__requestverificationtoken" &&
+        lower !== "csrf" &&
+        lower !== "xsrf-token"
+      );
+    });
+  }
+}
+
+function isTimeoutError(err: unknown): boolean {
+  if (!(err instanceof Error)) return false;
+  const msg = err.message.toLowerCase();
+  return (
+    err.name === "AbortError" ||
+    err.name === "TimeoutError" ||
+    msg.includes("aborted") ||
+    msg.includes("timed out") ||
+    msg.includes("timeout") ||
+    msg.includes("etimedout")
+  );
 }
 
 async function fetchWithCookies(
   url: string,
   jar: SimpleCookieJar,
+  stepName: string,
   init: RequestInit = {}
-): Promise<{ finalUrl: string; status: number; body: string }> {
+): Promise<{ finalUrl: string; status: number; body: string; redirectHops: string[] }> {
   let currentUrl = url;
+  const initialOrigin = new URL(url).origin;
+  let crossedOrigin = false;
   let currentMethod = (init.method || "GET").toUpperCase();
   let currentBody = init.body;
-  let currentHeaders: Record<string, string> = {
-    "User-Agent": "RocketCloudConnect/1.0",
+  const baseHeaders: Record<string, string> = {
+    "User-Agent": BROWSER_USER_AGENT,
     Accept: "text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.8",
     ...((init.headers as Record<string, string>) || {}),
   };
+  const redirectHops: string[] = [];
 
   for (let hop = 0; hop <= MAX_REDIRECTS; hop += 1) {
     assertSafePanelUrl(currentUrl);
-    const cookieHeader = jar.toHeader();
-    if (cookieHeader) {
-      currentHeaders.Cookie = cookieHeader;
+    const reqHeaders: Record<string, string> = { ...baseHeaders };
+    if (!crossedOrigin) {
+      const cookieHeader = jar.toHeader();
+      if (cookieHeader) {
+        reqHeaders.Cookie = cookieHeader;
+      }
     }
 
     const controller = new AbortController();
@@ -174,37 +526,90 @@ async function fetchWithCookies(
     try {
       res = await fetch(currentUrl, {
         method: currentMethod,
-        headers: currentHeaders,
-        body: currentMethod === "POST" ? currentBody : undefined,
+        headers: reqHeaders,
+        body: currentMethod === "POST" || currentMethod === "PUT" ? currentBody : undefined,
         redirect: "manual",
         signal: controller.signal,
       });
+    } catch (err) {
+      clearTimeout(timer);
+      if (err instanceof PanelDiagnosticError) throw err;
+      if (isTimeoutError(err)) {
+        throw new PanelDiagnosticError(
+          "CONNECTION_TIMEOUT",
+          "Connection Timeout",
+          stepName,
+          `ISP Panel timed out after ${REQUEST_TIMEOUT_MS / 1000}s while requesting ${safePath(currentUrl)}.`
+        );
+      }
+      throw new PanelDiagnosticError(
+        "BACKEND_API_ERROR",
+        "Backend/API Error",
+        stepName,
+        `Network error reaching ISP Panel (${safePath(currentUrl)}): ${
+          err instanceof Error ? err.message : "Unknown network error"
+        }`
+      );
     } finally {
       clearTimeout(timer);
     }
 
-    jar.absorbFromResponse(res);
+    if (!crossedOrigin) {
+      jar.absorbFromResponse(res);
+    }
 
     if (res.status >= 300 && res.status < 400) {
       const location = res.headers.get("location");
-      if (!location) break;
-      const nextUrl = new URL(location, currentUrl).toString();
+      if (!location) {
+        const body = await res.text();
+        return { finalUrl: currentUrl, status: res.status, body, redirectHops };
+      }
+      const nextUrlObj = new URL(location, currentUrl);
+      const nextUrl = nextUrlObj.toString();
+      if (nextUrlObj.origin !== initialOrigin) {
+        crossedOrigin = true;
+        for (const key of Object.keys(baseHeaders)) {
+          const lower = key.toLowerCase();
+          if (
+            lower === "cookie" ||
+            lower === "origin" ||
+            lower === "referer" ||
+            lower === "requestverificationtoken" ||
+            lower === "authorization"
+          ) {
+            delete baseHeaders[key];
+          }
+        }
+      }
+      redirectHops.push(safePath(nextUrl));
       currentUrl = nextUrl;
-      currentMethod = "GET";
-      currentBody = undefined;
-      delete currentHeaders["Content-Type"];
+      if (res.status !== 307 && res.status !== 308) {
+        currentMethod = "GET";
+        currentBody = undefined;
+        delete baseHeaders["Content-Type"];
+      }
       continue;
     }
 
     const body = await res.text();
-    return { finalUrl: currentUrl, status: res.status, body };
+    return { finalUrl: currentUrl, status: res.status, body, redirectHops };
   }
 
-  throw new Error(`Exceeded redirect limit while contacting ${url}`);
+  throw new PanelDiagnosticError(
+    "SESSION_COOKIE_FAILED",
+    "Session/Cookie Failed",
+    stepName,
+    `ISP Panel exceeded ${MAX_REDIRECTS} redirects (redirect loop across: ${redirectHops.join(" -> ")}).`
+  );
 }
 
-export function parseTableRows(html: string): string[][] {
-  const rows: string[][] = [];
+interface ParsedHtmlTableRow {
+  cells: string[];
+  rawHtml: string;
+}
+
+function parseTableRowsWithHtml(html: string): ParsedHtmlTableRow[] {
+  const rows: ParsedHtmlTableRow[] = [];
   const trMatches = html.matchAll(/<tr\b[^>]*>([\s\S]*?)<\/tr>/gi);
   for (const tr of trMatches) {
     const rowHtml = tr[1];
@@ -214,10 +619,14 @@ export function parseTableRows(html: string): string[][] {
       cells.push(stripTags(cell[1]));
     }
     if (cells.length >= 3) {
-      rows.push(cells);
+      rows.push({ cells, rawHtml: rowHtml });
     }
   }
   return rows;
+}
+
+export function parseTableRows(html: string): string[][] {
+  return parseTableRowsWithHtml(html).map((row) => row.cells);
 }
 
 export function parseMoneyBdt(raw: string): number {
@@ -226,44 +635,326 @@ export function parseMoneyBdt(raw: string): number {
   return Number.isFinite(num) && num >= 0 ? Math.round(num) : 0;
 }
 
-export function extractSubscribersFromHtml(html: string): PanelSubscriberRow[] {
-  const tableRows = parseTableRows(html);
-  if (tableRows.length === 0) return [];
+function normalizeTableHeader(value: string): string {
+  return value.toLowerCase().replace(/[^a-z0-9]/g, "");
+}
 
-  const header = tableRows[0].map((h) => h.toLowerCase());
-  const hasHeader =
-    header.some((h) => h.includes("id") || h.includes("pppoe") || h.includes("client")) &&
-    header.some((h) => h.includes("name") || h.includes("package") || h.includes("status"));
+function findHeaderIndex(headers: string[], aliases: string[]): number {
+  for (const alias of aliases) {
+    const index = headers.findIndex((header) => header === alias);
+    if (index >= 0) return index;
+  }
+  return -1;
+}
 
-  const dataRows = hasHeader ? tableRows.slice(1) : tableRows;
-  const idx = (pred: (h: string) => boolean, fallback: number): number => {
-    if (!hasHeader) return fallback;
-    const found = header.findIndex(pred);
-    return found >= 0 ? found : fallback;
+function selectPanelTableHtml(html: string, expectedTableId: string | string[]): string {
+  const expectedIds = new Set(Array.isArray(expectedTableId) ? expectedTableId : [expectedTableId]);
+  const tables = Array.from(html.matchAll(/<table\b([^>]*)>[\s\S]*?<\/table>/gi));
+  if (tables.length === 0) return html;
+
+  for (const table of tables) {
+    const idMatch = table[1].match(/\bid\s*=\s*(["'])(.*?)\1/i);
+    if (idMatch?.[2] && expectedIds.has(idMatch[2])) return table[0];
+  }
+
+  // Full panel pages contain multiple identified tables. If none of the expected
+  // source tables exists, fail closed instead of parsing navigation/filter tables.
+  const hasIdentifiedTable = tables.some((table) => /\bid\s*=\s*(["']).+?\1/i.test(table[1]));
+  return hasIdentifiedTable ? "" : html;
+}
+
+const CLIENT_TABLE_IDS = [
+  "tblMACResellerClients",
+  "tblClients",
+  "clientListTable",
+  "macResellerClientList",
+  "clientTable",
+];
+
+const MONITORING_TABLE_IDS = [
+  "adminOnlineClientMonitoringList",
+  "tblMACResellerMonitoring",
+  "macResellerMonitoringList",
+  "onlineClientMonitoringList",
+  "monitoringTable",
+  "example",
+];
+
+const CLIENT_ID_HEADER_ALIASES = [
+  "useridip",
+  "usernameip",
+  "useridandip",
+  "pppoeidip",
+  "pppoeid",
+  "pppoeusername",
+  "pppoeuser",
+  "username",
+  "userid",
+  "idip",
+  "loginid",
+  "clientid",
+];
+const CLIENT_NAME_HEADER_ALIASES = [
+  "customername",
+  "clientname",
+  "fullname",
+  "subscribername",
+  "name",
+  "customer",
+  "client",
+];
+const CLIENT_PHONE_HEADER_ALIASES = [
+  "phone",
+  "mobile",
+  "mobilenumber",
+  "mobileno",
+  "phonenumber",
+  "contact",
+  "contactnumber",
+  "contactno",
+  "cell",
+  "cellno",
+  "tel",
+  "telephone",
+];
+
+const MONITORING_ID_HEADER_ALIASES = [
+  "userid",
+  "useridip",
+  "usernameip",
+  "useridandip",
+  "pppoeid",
+  "pppoeusername",
+  "username",
+  "user",
+  "idip",
+  "clientcode",
+  "clientname",
+  "name",
+];
+const MONITORING_STATUS_HEADER_ALIASES = [
+  "monitoringstatus",
+  "connectionstatus",
+  "onlinestatus",
+  "connstatus",
+  "livestatus",
+  "status",
+  "state",
+];
+
+export function extractTableHeaderLabels(
+  html: string,
+  expectedTableId: string | string[]
+): string[] {
+  const selected = selectPanelTableHtml(html, expectedTableId);
+  if (!selected) return [];
+  const theadMatch = selected.match(/<thead\b[^>]*>([\s\S]*?)<\/thead>/i);
+  const headerSource = theadMatch?.[1] || "";
+  if (headerSource) {
+    const thRows = parseTableRowsWithHtml(headerSource);
+    for (const row of thRows) {
+      if (row.cells.length >= 2) {
+        return row.cells.map(normalizeTableHeader);
+      }
+    }
+    const labels = Array.from(headerSource.matchAll(/<(?:th|td)\b[^>]*>([\s\S]*?)<\/(?:th|td)>/gi))
+      .map((m) => normalizeTableHeader(stripTags(m[1])));
+    if (labels.length >= 2) return labels;
+  }
+  const rows = parseTableRowsWithHtml(selected);
+  const maxScan = Math.min(5, rows.length);
+  for (let i = 0; i < maxScan; i += 1) {
+    const normalized = rows[i].cells.map(normalizeTableHeader);
+    if (
+      findHeaderIndex(normalized, CLIENT_ID_HEADER_ALIASES) >= 0 ||
+      findHeaderIndex(normalized, MONITORING_ID_HEADER_ALIASES) >= 0
+    ) {
+      return normalized;
+    }
+  }
+  return [];
+}
+
+function extractJsonColumnHeaders(obj: Record<string, unknown>, fallbackHeaders: string[]): string[] {
+  const rawCols = Array.isArray(obj.aoColumns)
+    ? obj.aoColumns
+    : Array.isArray(obj.columns)
+    ? obj.columns
+    : null;
+  if (rawCols && rawCols.length > 0) {
+    const labels = rawCols.map((col) => {
+      if (typeof col === "string") return normalizeTableHeader(col);
+      if (col && typeof col === "object" && !Array.isArray(col)) {
+        const c = col as Record<string, unknown>;
+        const label = String(c.sTitle ?? c.title ?? c.header ?? c.label ?? c.mData ?? c.data ?? c.name ?? "");
+        return normalizeTableHeader(label);
+      }
+      return "";
+    });
+    if (labels.some(Boolean)) return labels;
+  }
+  return fallbackHeaders.map(normalizeTableHeader);
+}
+
+function mergeSubscriberRow(
+  existing: PanelSubscriberRow,
+  incoming: PanelSubscriberRow
+): PanelSubscriberRow {
+  const pickNonEmpty = (a: string, b: string) => (a && a.trim() ? a : b);
+  const pickBetterName = (a: string, b: string, id: string) => {
+    const aIsFallback = !a.trim() || a.trim() === id;
+    const bIsFallback = !b.trim() || b.trim() === id;
+    if (aIsFallback && !bIsFallback) return b;
+    return a || b;
+  };
+  return {
+    ...existing,
+    clientCode: pickNonEmpty(existing.clientCode || "", incoming.clientCode || ""),
+    ...(existing.panelCustomerId || incoming.panelCustomerId
+      ? { panelCustomerId: existing.panelCustomerId || incoming.panelCustomerId }
+      : {}),
+    customerName: pickBetterName(existing.customerName, incoming.customerName, existing.subscriberId),
+    phoneNumber: pickNonEmpty(existing.phoneNumber, incoming.phoneNumber),
+    packageName: pickNonEmpty(existing.packageName, incoming.packageName),
+    monthlyFeeBdt: existing.monthlyFeeBdt > 0 ? existing.monthlyFeeBdt : incoming.monthlyFeeBdt,
+    dueAmountBdt: existing.dueAmountBdt > 0 ? existing.dueAmountBdt : incoming.dueAmountBdt,
+    billingCycle: pickNonEmpty(existing.billingCycle, incoming.billingCycle),
+    connectionStatus:
+      existing.connectionStatus !== "UNKNOWN" ? existing.connectionStatus : incoming.connectionStatus,
+    rawPanelStatus: pickNonEmpty(existing.rawPanelStatus, incoming.rawPanelStatus),
+    zoneArea: pickNonEmpty(existing.zoneArea, incoming.zoneArea),
+    subZoneBox: pickNonEmpty(existing.subZoneBox, incoming.subZoneBox),
+    connectionType: pickNonEmpty(existing.connectionType, incoming.connectionType),
+    ipAddress: pickNonEmpty(existing.ipAddress, incoming.ipAddress),
+    macAddress: pickNonEmpty(existing.macAddress, incoming.macAddress),
+    connectionDate: pickNonEmpty(existing.connectionDate, incoming.connectionDate),
+    address: pickNonEmpty(existing.address, incoming.address),
+  };
+}
+
+export function extractExpectedTotalEntries(html: string): number {
+  const plain = stripTags(html).replace(/\s+/g, " ");
+  const showingMatch = plain.match(
+    /\bshowing\s+[\d,]+\s+(?:to|-)\s+[\d,]+\s+of\s+([\d,]+)\s+(?:entries|records|results|clients|rows)\b/i
+  );
+  if (showingMatch?.[1]) {
+    const parsed = Number.parseInt(showingMatch[1].replace(/,/g, ""), 10);
+    if (Number.isFinite(parsed) && parsed >= 0) return parsed;
+  }
+  const filteredMatch = plain.match(/\bfiltered\s+from\s+([\d,]+)\s+total\s+entries\b/i);
+  if (filteredMatch?.[1]) {
+    const parsed = Number.parseInt(filteredMatch[1].replace(/,/g, ""), 10);
+    if (Number.isFinite(parsed) && parsed >= 0) return parsed;
+  }
+  return 0;
+}
+
+export function extractSubscribersFromHtmlWithDiagnostics(html: string): {
+  subscribers: PanelSubscriberRow[];
+  diagnostics: ClientListParseDiagnostics;
+} {
+  const expectedTotalEntries = extractExpectedTotalEntries(html);
+  const emptyDiag: ClientListParseDiagnostics = {
+    headerFound: false,
+    rowsParsed: 0,
+    uniqueSubscribers: 0,
+    rejectedRows: 0,
+    duplicateRows: 0,
+    rejectedBlankId: 0,
+    rejectedShortId: 0,
+    expectedTotalEntries,
+    matchedIdHeader: "",
+    matchedNameHeader: "",
+    matchedPhoneHeader: "",
   };
 
-  const idIdx = idx((h) => h.includes("id/ip") || h.includes("pppoe") || h.includes("username"), 1);
-  const nameIdx = idx((h) => h.includes("customer") || h.includes("client name") || h === "name", 2);
-  const phoneIdx = idx((h) => h.includes("phone") || h.includes("mobile") || h.includes("contact"), 3);
-  const pkgIdx = idx((h) => h.includes("package") || h.includes("plan"), 4);
-  const billIdx = idx((h) => h.includes("monthly") || h.includes("bill") || h.includes("fee"), 5);
-  const dueIdx = idx((h) => h.includes("due") || h.includes("balance"), 6);
-  const statusIdx = idx((h) => h.includes("status") || h.includes("state"), 7);
-  const zoneIdx = idx((h) => h === "zone" || h.includes("area"), -1);
+  const selectedTableHtml = selectPanelTableHtml(html, CLIENT_TABLE_IDS);
+  if (!selectedTableHtml) {
+    return { subscribers: [], diagnostics: emptyDiag };
+  }
+  const tableRows = parseTableRowsWithHtml(selectedTableHtml);
+  if (tableRows.length < 2) {
+    return { subscribers: [], diagnostics: emptyDiag };
+  }
 
-  const seen = new Set<string>();
-  const out: PanelSubscriberRow[] = [];
+  // Scan up to the first 5 rows so a group/banner row before headers does not silently break parsing.
+  // Still fail closed if no row exposes both a semantic ID column and a semantic Name column.
+  let headerRowIndex = -1;
+  let header: string[] = [];
+  let idIdx = -1;
+  let nameIdx = -1;
+  const maxHeaderScan = Math.min(5, tableRows.length - 1);
+  for (let i = 0; i < maxHeaderScan; i += 1) {
+    const candidateHeader = tableRows[i].cells.map(normalizeTableHeader);
+    const candidateIdIdx = findHeaderIndex(candidateHeader, CLIENT_ID_HEADER_ALIASES);
+    const candidateNameIdx = findHeaderIndex(candidateHeader, CLIENT_NAME_HEADER_ALIASES);
+    if (candidateIdIdx >= 0 && candidateNameIdx >= 0) {
+      headerRowIndex = i;
+      header = candidateHeader;
+      idIdx = candidateIdIdx;
+      nameIdx = candidateNameIdx;
+      break;
+    }
+  }
+  if (headerRowIndex < 0 || idIdx < 0 || nameIdx < 0) {
+    return { subscribers: [], diagnostics: emptyDiag };
+  }
 
-  for (const row of dataRows) {
-    const rawId = (row[idIdx] || row[0] || "").trim();
+  const clientCodeIdx = findHeaderIndex(header, ["ccode", "clientcode"]);
+  const phoneIdx = findHeaderIndex(header, CLIENT_PHONE_HEADER_ALIASES);
+  const pkgIdx = findHeaderIndex(header, ["package", "packagename", "packagespeed", "plan"]);
+  const billIdx = findHeaderIndex(header, ["monthlybill", "mbill", "bill", "fee"]);
+  const connectionTypeIdx = findHeaderIndex(header, ["connectiontype", "conntype"]);
+  const subZoneIdx = findHeaderIndex(header, ["subzone", "subarea"]);
+  const boxIdx = findHeaderIndex(header, ["box", "boxname"]);
+  const macAddressIdx = findHeaderIndex(header, ["macaddress", "macadrs", "mac"]);
+  const dueIdx = findHeaderIndex(header, ["due", "dueamount", "balance", "outstanding"]);
+  const statusIdx = findHeaderIndex(header, ["clientstatus", "bstatus", "status", "state"]);
+  const zoneIdx = findHeaderIndex(header, ["zone", "area"]);
+  const connectionDateIdx = findHeaderIndex(header, [
+    "connectiondate",
+    "joindate",
+    "registrationdate",
+    "installdate",
+    "createddate",
+  ]);
+  const addressIdx = findHeaderIndex(header, [
+    "streetaddress",
+    "fulladdress",
+    "customeraddress",
+    "installationaddress",
+    "address",
+  ]);
+
+  const byKey = new Map<string, PanelSubscriberRow>();
+  let rowsParsed = 0;
+  let rejectedRows = 0;
+  let duplicateRows = 0;
+  let rejectedBlankId = 0;
+  let rejectedShortId = 0;
+
+  for (let rowIndex = headerRowIndex + 1; rowIndex < tableRows.length; rowIndex += 1) {
+    const parsedRow = tableRows[rowIndex];
+    const row = parsedRow.cells;
+    rowsParsed += 1;
+
+    const rawId = (row[idIdx] || "").trim();
+    if (!rawId) {
+      rejectedRows += 1;
+      rejectedBlankId += 1;
+      continue;
+    }
     const key = normalizeSubscriberKey(rawId);
-    if (!key || key.length < 2 || seen.has(key)) continue;
-    seen.add(key);
+    if (!key || key.length < 2) {
+      rejectedRows += 1;
+      rejectedShortId += 1;
+      continue;
+    }
 
-    const rawStatus = (row[statusIdx] || "Active").trim();
+    const rawStatus = statusIdx >= 0 ? (row[statusIdx] || "").trim() : "";
     const statusLower = rawStatus.toLowerCase();
-    const dueBdt = parseMoneyBdt(row[dueIdx] || "0");
-    const connStatus: "ACTIVE" | "DUE" | "SUSPENDED" =
+    const dueBdt = dueIdx >= 0 ? parseMoneyBdt(row[dueIdx] || "0") : 0;
+    const connStatus: "ACTIVE" | "DUE" | "SUSPENDED" | "UNKNOWN" =
       statusLower.includes("suspend") ||
       statusLower.includes("inactive") ||
       statusLower.includes("disable") ||
@@ -271,78 +962,597 @@ export function extractSubscribersFromHtml(html: string): PanelSubscriberRow[] {
         ? "SUSPENDED"
         : dueBdt > 0
         ? "DUE"
-        : "ACTIVE";
+        : /^(active|enabled|connected)$/i.test(rawStatus)
+        ? "ACTIVE"
+        : "UNKNOWN";
 
-    out.push({
+    // Use the exact raw HTML paired with this parsed row so skipped <3-cell <tr> rows never shift IDs.
+    const detailsHref = parsedRow.rawHtml.match(
+      /href\s*=\s*["']([^"']*\/MACResellerClient\/Details\/(\d+)[^"']*)["']/i
+    );
+    const record: PanelSubscriberRow = {
       subscriberKey: key,
       subscriberId: rawId.slice(0, 40),
+      clientCode: clientCodeIdx >= 0 ? (row[clientCodeIdx] || "").trim().slice(0, 40) : "",
+      ...(detailsHref?.[2] ? { panelCustomerId: detailsHref[2] } : {}),
       customerName: (row[nameIdx] || rawId).slice(0, 80) || rawId,
-      phoneNumber: (row[phoneIdx] || "").replace(/[^0-9+]/g, "").slice(0, 20),
-      packageName: (row[pkgIdx] || "Rocket Fiber Broadband").slice(0, 60) || "Rocket Fiber Broadband",
-      monthlyFeeBdt: parseMoneyBdt(row[billIdx] || "0"),
+      phoneNumber: phoneIdx >= 0 ? (row[phoneIdx] || "").replace(/[^0-9+]/g, "").slice(0, 20) : "",
+      packageName: pkgIdx >= 0 ? (row[pkgIdx] || "").slice(0, 60) : "",
+      monthlyFeeBdt: billIdx >= 0 ? parseMoneyBdt(row[billIdx] || "0") : 0,
       dueAmountBdt: dueBdt,
-      billingCycle: "Monthly • Due 10th",
+      billingCycle: "",
       connectionStatus: connStatus,
       rawPanelStatus: rawStatus.slice(0, 40),
       zoneArea: zoneIdx >= 0 ? (row[zoneIdx] || "").slice(0, 60) : "",
-      subZoneBox: "",
-      connectionType: "PPPoE",
+      subZoneBox: [
+        subZoneIdx >= 0 ? (row[subZoneIdx] || "").trim() : "",
+        boxIdx >= 0 ? (row[boxIdx] || "").trim() : "",
+      ]
+        .filter(Boolean)
+        .join(" / ")
+        .slice(0, 60),
+      connectionType: connectionTypeIdx >= 0 ? (row[connectionTypeIdx] || "").slice(0, 30) : "",
       ipAddress: "",
-      macAddress: "",
-    });
+      macAddress: macAddressIdx >= 0 ? (row[macAddressIdx] || "").slice(0, 32) : "",
+      connectionDate: connectionDateIdx >= 0 ? (row[connectionDateIdx] || "").trim().slice(0, 48) : "",
+      address: addressIdx >= 0 ? (row[addressIdx] || "").trim().slice(0, 180) : "",
+    };
+
+    const existing = byKey.get(key);
+    if (existing) {
+      duplicateRows += 1;
+      byKey.set(key, mergeSubscriberRow(existing, record));
+    } else {
+      byKey.set(key, record);
+    }
   }
 
-  return out;
+  return {
+    subscribers: Array.from(byKey.values()),
+    diagnostics: {
+      headerFound: true,
+      rowsParsed,
+      uniqueSubscribers: byKey.size,
+      rejectedRows,
+      duplicateRows,
+      rejectedBlankId,
+      rejectedShortId,
+      expectedTotalEntries,
+      matchedIdHeader: header[idIdx] || "",
+      matchedNameHeader: header[nameIdx] || "",
+      matchedPhoneHeader: phoneIdx >= 0 ? header[phoneIdx] || "" : "",
+    },
+  };
+}
+
+export function extractSubscribersFromHtml(html: string): PanelSubscriberRow[] {
+  return extractSubscribersFromHtmlWithDiagnostics(html).subscribers;
+}
+
+export function extractSubscribersFromJsonWithDiagnostics(
+  rawJson: string,
+  fallbackHeaders: string[] = []
+): {
+  subscribers: PanelSubscriberRow[];
+  diagnostics: ClientListParseDiagnostics;
+} {
+  const emptyDiag: ClientListParseDiagnostics = {
+    headerFound: false,
+    rowsParsed: 0,
+    uniqueSubscribers: 0,
+    rejectedRows: 0,
+    duplicateRows: 0,
+    rejectedBlankId: 0,
+    rejectedShortId: 0,
+    expectedTotalEntries: 0,
+    matchedIdHeader: "",
+    matchedNameHeader: "",
+    matchedPhoneHeader: "",
+  };
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawJson);
+  } catch {
+    return { subscribers: [], diagnostics: emptyDiag };
+  }
+  let rows: unknown[] | null = null;
+  let expectedTotalEntries = 0;
+  let rootObj: Record<string, unknown> | null = null;
+  if (Array.isArray(parsed)) {
+    rows = parsed;
+    expectedTotalEntries = parsed.length;
+  } else if (parsed && typeof parsed === "object") {
+    const obj = parsed as Record<string, unknown>;
+    rootObj = obj;
+    const candidate = obj.data ?? obj.aaData ?? obj.rows ?? obj.clients ?? obj.subscribers;
+    if (Array.isArray(candidate)) {
+      rows = candidate;
+    }
+    const totalCandidates = [
+      obj.recordsTotal,
+      obj.iTotalRecords,
+      obj.iTotalDisplayRecords,
+      obj.recordsFiltered,
+      obj.total,
+      obj.totalCount,
+    ];
+    let resolvedTotal = 0;
+    for (const candidate of totalCandidates) {
+      const num = Number(candidate);
+      if (Number.isFinite(num) && num > 0) {
+        resolvedTotal = Math.trunc(num);
+        break;
+      }
+    }
+    expectedTotalEntries = resolvedTotal;
+  }
+  if (!rows) {
+    return { subscribers: [], diagnostics: { ...emptyDiag, expectedTotalEntries } };
+  }
+
+  const pickStr = (obj: Record<string, unknown>, keys: string[]): string => {
+    for (const k of keys) {
+      const val = obj[k];
+      if (typeof val === "string" && val.trim()) return stripTags(val).trim();
+      if (typeof val === "number" && Number.isFinite(val)) return String(val);
+    }
+    return "";
+  };
+
+  const hasArrayRows = rows.some((item) => Array.isArray(item));
+  const hasObjectRows = rows.some((item) => item && typeof item === "object" && !Array.isArray(item));
+  const colHeaders = hasArrayRows
+    ? extractJsonColumnHeaders(rootObj || {}, fallbackHeaders)
+    : [];
+  const arrIdIdx = hasArrayRows ? findHeaderIndex(colHeaders, CLIENT_ID_HEADER_ALIASES) : -1;
+  const arrNameIdx = hasArrayRows ? findHeaderIndex(colHeaders, CLIENT_NAME_HEADER_ALIASES) : -1;
+  const arrPhoneIdx = hasArrayRows ? findHeaderIndex(colHeaders, CLIENT_PHONE_HEADER_ALIASES) : -1;
+  const arrCodeIdx = hasArrayRows ? findHeaderIndex(colHeaders, ["ccode", "clientcode"]) : -1;
+  const arrPkgIdx = hasArrayRows ? findHeaderIndex(colHeaders, ["package", "packagename", "packagespeed", "plan"]) : -1;
+  const arrBillIdx = hasArrayRows ? findHeaderIndex(colHeaders, ["monthlybill", "mbill", "bill", "fee"]) : -1;
+  const arrDueIdx = hasArrayRows ? findHeaderIndex(colHeaders, ["due", "dueamount", "balance", "outstanding"]) : -1;
+  const arrStatusIdx = hasArrayRows ? findHeaderIndex(colHeaders, ["clientstatus", "bstatus", "status", "state"]) : -1;
+  const arrZoneIdx = hasArrayRows ? findHeaderIndex(colHeaders, ["zone", "area"]) : -1;
+  const arrSubZoneIdx = hasArrayRows ? findHeaderIndex(colHeaders, ["subzone", "subarea"]) : -1;
+  const arrBoxIdx = hasArrayRows ? findHeaderIndex(colHeaders, ["box", "boxname"]) : -1;
+  const arrConnTypeIdx = hasArrayRows ? findHeaderIndex(colHeaders, ["connectiontype", "conntype"]) : -1;
+  const arrMacIdx = hasArrayRows ? findHeaderIndex(colHeaders, ["macaddress", "macadrs", "mac"]) : -1;
+  const arrConnDateIdx = hasArrayRows
+    ? findHeaderIndex(colHeaders, ["connectiondate", "joindate", "registrationdate", "installdate", "createddate"])
+    : -1;
+  const arrAddressIdx = hasArrayRows
+    ? findHeaderIndex(colHeaders, ["streetaddress", "fulladdress", "customeraddress", "installationaddress", "address"])
+    : -1;
+
+  // Fail closed on array-of-arrays when semantic column positions cannot be verified.
+  if (hasArrayRows && !hasObjectRows && (arrIdIdx < 0 || arrNameIdx < 0)) {
+    return {
+      subscribers: [],
+      diagnostics: {
+        ...emptyDiag,
+        rowsParsed: rows.length,
+        expectedTotalEntries,
+      },
+    };
+  }
+
+  const byKey = new Map<string, PanelSubscriberRow>();
+  let rowsParsed = 0;
+  let rejectedRows = 0;
+  let duplicateRows = 0;
+  let rejectedBlankId = 0;
+  let rejectedShortId = 0;
+  let matchedObjectSchema = false;
+
+  const cellText = (arr: unknown[], idx: number): string =>
+    idx >= 0 && idx < arr.length && arr[idx] !== null && arr[idx] !== undefined
+      ? stripTags(String(arr[idx])).trim()
+      : "";
+
+  for (const item of rows) {
+    if (Array.isArray(item)) {
+      if (arrIdIdx < 0 || arrNameIdx < 0) continue;
+      rowsParsed += 1;
+      const rawId = cellText(item, arrIdIdx);
+      if (!rawId) {
+        rejectedRows += 1;
+        rejectedBlankId += 1;
+        continue;
+      }
+      const key = normalizeSubscriberKey(rawId);
+      if (!key || key.length < 2) {
+        rejectedRows += 1;
+        rejectedShortId += 1;
+        continue;
+      }
+      const rawStatus = cellText(item, arrStatusIdx);
+      const statusLower = rawStatus.toLowerCase();
+      const dueBdt = arrDueIdx >= 0 ? parseMoneyBdt(cellText(item, arrDueIdx) || "0") : 0;
+      const connStatus: "ACTIVE" | "DUE" | "SUSPENDED" | "UNKNOWN" =
+        statusLower.includes("suspend") ||
+        statusLower.includes("inactive") ||
+        statusLower.includes("disable") ||
+        statusLower.includes("expire")
+          ? "SUSPENDED"
+          : dueBdt > 0
+          ? "DUE"
+          : /^(active|enabled|connected)$/i.test(rawStatus)
+          ? "ACTIVE"
+          : "UNKNOWN";
+      const rawRowJoined = item.map((v) => String(v ?? "")).join(" ");
+      const detailsHref = rawRowJoined.match(/\/MACResellerClient\/Details\/(\d+)/i);
+      const record: PanelSubscriberRow = {
+        subscriberKey: key,
+        subscriberId: rawId.slice(0, 40),
+        clientCode: cellText(item, arrCodeIdx).slice(0, 40),
+        ...(detailsHref?.[1] ? { panelCustomerId: detailsHref[1] } : {}),
+        customerName: cellText(item, arrNameIdx).slice(0, 80) || rawId,
+        phoneNumber: cellText(item, arrPhoneIdx).replace(/[^0-9+]/g, "").slice(0, 20),
+        packageName: cellText(item, arrPkgIdx).slice(0, 60),
+        monthlyFeeBdt: arrBillIdx >= 0 ? parseMoneyBdt(cellText(item, arrBillIdx) || "0") : 0,
+        dueAmountBdt: dueBdt,
+        billingCycle: "",
+        connectionStatus: connStatus,
+        rawPanelStatus: rawStatus.slice(0, 40),
+        zoneArea: cellText(item, arrZoneIdx).slice(0, 60),
+        subZoneBox: [cellText(item, arrSubZoneIdx), cellText(item, arrBoxIdx)]
+          .filter(Boolean)
+          .join(" / ")
+          .slice(0, 60),
+        connectionType: cellText(item, arrConnTypeIdx).slice(0, 30),
+        ipAddress: "",
+        macAddress: cellText(item, arrMacIdx).slice(0, 32),
+        connectionDate: cellText(item, arrConnDateIdx).slice(0, 48),
+        address: cellText(item, arrAddressIdx).slice(0, 180),
+      };
+      const existing = byKey.get(key);
+      if (existing) {
+        duplicateRows += 1;
+        byKey.set(key, mergeSubscriberRow(existing, record));
+      } else {
+        byKey.set(key, record);
+      }
+      continue;
+    }
+
+    if (!item || typeof item !== "object") continue;
+    const obj = item as Record<string, unknown>;
+    rowsParsed += 1;
+
+    const rawId = pickStr(obj, [
+      "subscriberId",
+      "subscriber_id",
+      "pppoeUsername",
+      "pppoe_username",
+      "pppoe_user",
+      "username_ip",
+      "userid_ip",
+      "username",
+      "userName",
+      "user_name",
+      "UserName",
+      "UserId",
+      "userId",
+      "user_id",
+      "UserIdIp",
+      "idIp",
+      "ID_IP",
+      "ClientID",
+      "clientId",
+      "client_id",
+    ]);
+    if (rawId) matchedObjectSchema = true;
+    if (!rawId) {
+      rejectedRows += 1;
+      rejectedBlankId += 1;
+      continue;
+    }
+    const key = normalizeSubscriberKey(rawId);
+    if (!key || key.length < 2) {
+      rejectedRows += 1;
+      rejectedShortId += 1;
+      continue;
+    }
+
+    const rawStatus = pickStr(obj, ["rawPanelStatus", "clientStatus", "ClientStatus", "status", "Status", "connectionStatus", "ConnectionStatus"]);
+    const statusLower = rawStatus.toLowerCase();
+    const dueBdt = parseMoneyBdt(
+      pickStr(obj, ["dueAmountBdt", "dueAmount", "DueAmount", "due", "Due", "balanceDue", "BalanceDue", "balance", "Balance"]) || "0"
+    );
+    const connStatus: "ACTIVE" | "DUE" | "SUSPENDED" | "UNKNOWN" =
+      statusLower.includes("suspend") ||
+      statusLower.includes("inactive") ||
+      statusLower.includes("disable") ||
+      statusLower.includes("expire")
+        ? "SUSPENDED"
+        : dueBdt > 0
+        ? "DUE"
+        : /^(active|enabled|connected)$/i.test(rawStatus)
+        ? "ACTIVE"
+        : "UNKNOWN";
+
+    const record: PanelSubscriberRow = {
+      subscriberKey: key,
+      subscriberId: rawId.slice(0, 40),
+      clientCode: pickStr(obj, ["clientCode", "ClientCode", "cCode", "CCode"]).slice(0, 40),
+      customerName: pickStr(obj, ["customerName", "customer_name", "CustomerName", "clientName", "client_name", "ClientName", "fullName", "full_name", "FullName", "name", "Name", "client"]).slice(0, 80) || rawId,
+      phoneNumber: pickStr(obj, ["phoneNumber", "phone_number", "PhoneNumber", "mobileNumber", "mobile_number", "MobileNumber", "mobileNo", "mobile_no", "MobileNo", "mobile", "Mobile", "phone", "Phone", "contact", "contact_no", "contactNo", "ContactNumber"]).replace(/[^0-9+]/g, "").slice(0, 20),
+      packageName: pickStr(obj, ["packageName", "package_name", "PackageName", "package", "Package", "profile", "Profile", "plan"]).slice(0, 60),
+      monthlyFeeBdt: parseMoneyBdt(
+        pickStr(obj, ["monthlyFeeBdt", "monthlyFee", "monthly_fee", "monthly_bill", "MonthlyBill", "PayabaleBill", "PayableBill", "payableBill", "payable_bill", "bill", "Bill", "fee"]) || "0"
+      ),
+      dueAmountBdt: dueBdt,
+      billingCycle: pickStr(obj, ["billingCycle", "expiryDate", "ExpireDate"]).slice(0, 40),
+      connectionStatus: connStatus,
+      rawPanelStatus: rawStatus.slice(0, 40),
+      zoneArea: pickStr(obj, ["zoneArea", "zone", "Zone", "ZoneName"]).slice(0, 60),
+      subZoneBox: pickStr(obj, ["subZoneBox", "subZone", "SubZone", "box", "Box"]).slice(0, 60),
+      connectionType: pickStr(obj, ["connectionType", "ConnectionType", "connType"]).slice(0, 30),
+      ipAddress: pickStr(obj, ["ipAddress", "IpAddress", "ip"]).slice(0, 64),
+      macAddress: pickStr(obj, ["macAddress", "MacAddress", "mac"]).slice(0, 32),
+      connectionDate: pickStr(obj, ["connectionDate", "ConnectionDate", "joinDate", "createdDate"]).slice(0, 48),
+      address: pickStr(obj, ["address", "Address", "customerAddress", "CustomerAddress"]).slice(0, 180),
+    };
+
+    const existing = byKey.get(key);
+    if (existing) {
+      duplicateRows += 1;
+      byKey.set(key, mergeSubscriberRow(existing, record));
+    } else {
+      byKey.set(key, record);
+    }
+  }
+
+  const headerFound =
+    (hasArrayRows && arrIdIdx >= 0 && arrNameIdx >= 0) ||
+    matchedObjectSchema ||
+    rows.length === 0;
+
+  return {
+    subscribers: Array.from(byKey.values()),
+    diagnostics: {
+      headerFound,
+      rowsParsed,
+      uniqueSubscribers: byKey.size,
+      rejectedRows,
+      duplicateRows,
+      rejectedBlankId,
+      rejectedShortId,
+      expectedTotalEntries,
+      matchedIdHeader: hasArrayRows && arrIdIdx >= 0 ? colHeaders[arrIdIdx] || "array" : matchedObjectSchema ? "json" : "",
+      matchedNameHeader: hasArrayRows && arrNameIdx >= 0 ? colHeaders[arrNameIdx] || "array" : matchedObjectSchema ? "json" : "",
+      matchedPhoneHeader: hasArrayRows && arrPhoneIdx >= 0 ? colHeaders[arrPhoneIdx] || "array" : matchedObjectSchema ? "json" : "",
+    },
+  };
 }
 
 export function extractMonitoringFromHtml(
   html: string,
   observedAtMs: number = Date.now()
 ): Record<string, PanelMonitoringRow> {
-  const tableRows = parseTableRows(html);
-  if (tableRows.length === 0) return {};
+  const tableRows = parseTableRows(selectPanelTableHtml(html, MONITORING_TABLE_IDS));
+  if (tableRows.length < 2) return {};
 
-  const header = tableRows[0].map((h) => h.toLowerCase());
-  const hasHeader =
-    header.some((h) => h.includes("user") || h.includes("pppoe") || h.includes("client") || h.includes("id")) &&
-    header.some((h) => h.includes("uptime") || h.includes("rx") || h.includes("traffic") || h.includes("ip"));
+  // Scan up to the first 5 rows so a group/banner row before headers does not break parsing.
+  // Fail closed if no semantic ID column is found.
+  let headerRowIndex = -1;
+  let header: string[] = [];
+  let idIdx = -1;
+  const maxHeaderScan = Math.min(5, tableRows.length - 1);
+  for (let i = 0; i < maxHeaderScan; i += 1) {
+    const candidateHeader = tableRows[i].map(normalizeTableHeader);
+    const candidateIdIdx = findHeaderIndex(candidateHeader, MONITORING_ID_HEADER_ALIASES);
+    if (candidateIdIdx >= 0) {
+      headerRowIndex = i;
+      header = candidateHeader;
+      idIdx = candidateIdIdx;
+      break;
+    }
+  }
+  if (headerRowIndex < 0 || idIdx < 0) return {};
 
-  const dataRows = hasHeader ? tableRows.slice(1) : tableRows;
-  const idx = (pred: (h: string) => boolean, fallback: number): number => {
-    if (!hasHeader) return fallback;
-    const found = header.findIndex(pred);
-    return found >= 0 ? found : fallback;
-  };
-
-  const idIdx = idx((h) => h.includes("id/ip") || h.includes("pppoe") || h.includes("username") || h.includes("name"), 1);
-  const ipIdx = idx((h) => h.includes("ip address") || h === "ip" || h.includes("address"), 2);
-  const macIdx = idx((h) => h.includes("caller") || h.includes("mac"), 3);
-  const uptimeIdx = idx((h) => h.includes("uptime") || h.includes("duration"), 4);
-  const rxIdx = idx((h) => h.includes("rx rate") || h.includes("download"), 5);
-  const txIdx = idx((h) => h.includes("tx rate") || h.includes("upload"), 6);
-  const rxTotalIdx = idx((h) => h.includes("rx total") || h.includes("down total"), -1);
-  const txTotalIdx = idx((h) => h.includes("tx total") || h.includes("up total"), -1);
-  const pingIdx = idx((h) => h.includes("ping") || h.includes("latency"), -1);
+  const ipIdx = findHeaderIndex(header, ["ipaddress", "ip", "address", "liveip"]);
+  const macIdx = findHeaderIndex(header, ["callerid", "mac", "macaddress"]);
+  const uptimeIdx = findHeaderIndex(header, ["uptime", "duration"]);
+  const rxIdx = findHeaderIndex(header, ["rxrate", "download", "downloadrate"]);
+  const txIdx = findHeaderIndex(header, ["txrate", "upload", "uploadrate"]);
+  const rxTotalIdx = findHeaderIndex(header, ["rxtotal", "downtotal"]);
+  const txTotalIdx = findHeaderIndex(header, ["txtotal", "uptotal"]);
+  const pingIdx = findHeaderIndex(header, ["ping", "latency"]);
+  const statusIdx = findHeaderIndex(header, MONITORING_STATUS_HEADER_ALIASES);
+  const serverIdx = findHeaderIndex(header, ["servername", "server", "nas"]);
 
   const out: Record<string, PanelMonitoringRow> = {};
-  for (const row of dataRows) {
+  for (const row of tableRows.slice(headerRowIndex + 1)) {
     const rawId = (row[idIdx] || "").trim();
     const key = normalizeSubscriberKey(rawId);
     if (!key || key.length < 2) continue;
 
+    const statusRaw = statusIdx >= 0 && row[statusIdx] ? row[statusIdx].trim() : "";
+    const classification = classifyMonitoringStatus(statusRaw);
+
     out[key] = {
       subscriberKey: key,
       subscriberId: rawId.slice(0, 40),
-      activeOnline: true,
-      liveIp: (row[ipIdx] || "").slice(0, 64),
-      uptime: (row[uptimeIdx] || "").slice(0, 40),
-      callerIdMac: (row[macIdx] || "").slice(0, 40),
-      rxRate: (row[rxIdx] || "").slice(0, 32),
-      txRate: (row[txIdx] || "").slice(0, 32),
+      activeOnline: classification === "ONLINE",
+      monitoringStatus: statusRaw,
+      liveIp: ipIdx >= 0 ? (row[ipIdx] || "").slice(0, 64) : "",
+      uptime: uptimeIdx >= 0 ? (row[uptimeIdx] || "").slice(0, 40) : "",
+      callerIdMac: macIdx >= 0 ? (row[macIdx] || "").slice(0, 40) : "",
+      rxRate: rxIdx >= 0 ? (row[rxIdx] || "").slice(0, 32) : "",
+      txRate: txIdx >= 0 ? (row[txIdx] || "").slice(0, 32) : "",
       rxTotal: rxTotalIdx >= 0 ? (row[rxTotalIdx] || "").slice(0, 32) : "",
       txTotal: txTotalIdx >= 0 ? (row[txTotalIdx] || "").slice(0, 32) : "",
-      nasInterface: "",
+      nasInterface: serverIdx >= 0 ? (row[serverIdx] || "").slice(0, 60) : "",
       pingDetails: pingIdx >= 0 ? (row[pingIdx] || "").slice(0, 120) : "",
+      observedAtMs,
+    };
+  }
+  return out;
+}
+
+export function extractMonitoringFromJson(
+  rawJson: string,
+  observedAtMs: number = Date.now(),
+  fallbackHeaders: string[] = []
+): Record<string, PanelMonitoringRow> {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawJson);
+  } catch {
+    return {};
+  }
+  let rows: unknown[] | null = null;
+  let rootObj: Record<string, unknown> | null = null;
+  if (Array.isArray(parsed)) {
+    rows = parsed;
+  } else if (parsed && typeof parsed === "object") {
+    rootObj = parsed as Record<string, unknown>;
+    const candidate =
+      rootObj.data ?? rootObj.aaData ?? rootObj.rows ?? rootObj.monitoring ?? rootObj.active;
+    if (Array.isArray(candidate)) {
+      rows = candidate;
+    }
+  }
+  if (!rows || rows.length === 0) return {};
+
+  const pickStr = (obj: Record<string, unknown>, keys: string[]): string => {
+    for (const k of keys) {
+      const val = obj[k];
+      if (typeof val === "string" && val.trim()) return stripTags(val).trim();
+      if (typeof val === "number" && Number.isFinite(val)) return String(val);
+    }
+    return "";
+  };
+
+  const hasArrayRows = rows.some((r) => Array.isArray(r));
+  const colHeaders = hasArrayRows ? extractJsonColumnHeaders(rootObj || {}, fallbackHeaders) : [];
+  const arrIdIdx = hasArrayRows ? findHeaderIndex(colHeaders, MONITORING_ID_HEADER_ALIASES) : -1;
+  const arrStatusIdx = hasArrayRows ? findHeaderIndex(colHeaders, MONITORING_STATUS_HEADER_ALIASES) : -1;
+  const arrIpIdx = hasArrayRows ? findHeaderIndex(colHeaders, ["ipaddress", "ip", "address", "liveip"]) : -1;
+  const arrMacIdx = hasArrayRows ? findHeaderIndex(colHeaders, ["callerid", "mac", "macaddress"]) : -1;
+  const arrUptimeIdx = hasArrayRows ? findHeaderIndex(colHeaders, ["uptime", "duration"]) : -1;
+  const arrRxIdx = hasArrayRows ? findHeaderIndex(colHeaders, ["rxrate", "download", "downloadrate"]) : -1;
+  const arrTxIdx = hasArrayRows ? findHeaderIndex(colHeaders, ["txrate", "upload", "uploadrate"]) : -1;
+  const arrRxTotalIdx = hasArrayRows ? findHeaderIndex(colHeaders, ["rxtotal", "downtotal"]) : -1;
+  const arrTxTotalIdx = hasArrayRows ? findHeaderIndex(colHeaders, ["txtotal", "uptotal"]) : -1;
+  const arrPingIdx = hasArrayRows ? findHeaderIndex(colHeaders, ["ping", "latency"]) : -1;
+  const arrServerIdx = hasArrayRows ? findHeaderIndex(colHeaders, ["servername", "server", "nas"]) : -1;
+
+  const cellText = (arr: unknown[], idx: number): string =>
+    idx >= 0 && idx < arr.length && arr[idx] !== null && arr[idx] !== undefined
+      ? stripTags(String(arr[idx])).trim()
+      : "";
+
+  const out: Record<string, PanelMonitoringRow> = {};
+  for (const item of rows) {
+    if (Array.isArray(item)) {
+      if (arrIdIdx < 0) continue;
+      const rawId = cellText(item, arrIdIdx);
+      const key = normalizeSubscriberKey(rawId);
+      if (!key || key.length < 2) continue;
+      const statusRaw = cellText(item, arrStatusIdx);
+      const classification = classifyMonitoringStatus(statusRaw);
+      out[key] = {
+        subscriberKey: key,
+        subscriberId: rawId.slice(0, 40),
+        activeOnline: classification === "ONLINE",
+        monitoringStatus: statusRaw,
+        liveIp: cellText(item, arrIpIdx).slice(0, 64),
+        uptime: cellText(item, arrUptimeIdx).slice(0, 40),
+        callerIdMac: cellText(item, arrMacIdx).slice(0, 40),
+        rxRate: cellText(item, arrRxIdx).slice(0, 32),
+        txRate: cellText(item, arrTxIdx).slice(0, 32),
+        rxTotal: cellText(item, arrRxTotalIdx).slice(0, 32),
+        txTotal: cellText(item, arrTxTotalIdx).slice(0, 32),
+        nasInterface: cellText(item, arrServerIdx).slice(0, 60),
+        pingDetails: cellText(item, arrPingIdx).slice(0, 120),
+        observedAtMs,
+      };
+      continue;
+    }
+
+    if (!item || typeof item !== "object") continue;
+    const obj = item as Record<string, unknown>;
+    const rawId = pickStr(obj, [
+      "subscriberId",
+      "subscriber_id",
+      "userId",
+      "user_id",
+      "UserId",
+      "userName",
+      "user_name",
+      "UserName",
+      "username",
+      "username_ip",
+      "pppoeUsername",
+      "pppoe_username",
+      "idIp",
+      "ID_IP",
+      "clientCode",
+      "ClientCode",
+      "clientName",
+      "ClientName",
+      "name",
+    ]);
+    const key = normalizeSubscriberKey(rawId);
+    if (!key || key.length < 2) continue;
+    // The live ISP Panel XAPI exposes ConnectivityStatus as a boolean and
+    // IsActive as an HTML badge. Prefer the explicit boolean when present;
+    // otherwise fall back to the textual/HTML status fields.
+    const connectivityStatus =
+      typeof obj.ConnectivityStatus === "boolean"
+        ? (obj.ConnectivityStatus ? "Connected" : "Disconnected")
+        : "";
+    const statusRaw =
+      connectivityStatus ||
+      pickStr(obj, [
+        "monitoringStatus",
+        "monitoring_status",
+        "MonitoringStatus",
+        "connectionStatus",
+        "connection_status",
+        "ConnectionStatus",
+        "onlineStatus",
+        "online_status",
+        "OnlineStatus",
+        "connStatus",
+        "conn_status",
+        "liveStatus",
+        "live_status",
+        "IsActive",
+        "isActive",
+        "status",
+        "Status",
+        "state",
+      ]);
+    const classification = classifyMonitoringStatus(statusRaw);
+    out[key] = {
+      subscriberKey: key,
+      subscriberId: rawId.slice(0, 40),
+      activeOnline: classification === "ONLINE",
+      monitoringStatus: statusRaw,
+      liveIp: pickStr(obj, ["liveIp", "live_ip", "ipAddress", "ip_address", "IpAddress", "ip"]).slice(0, 64),
+      uptime: pickStr(obj, ["uptime", "Uptime", "duration"]).slice(0, 40),
+      callerIdMac: pickStr(obj, ["callerIdMac", "callerId", "CallerId", "CalledId", "calledId", "mac", "macAddress"]).slice(0, 40),
+      rxRate: pickStr(obj, ["rxRate", "RxRate", "download", "downloadRate"]).slice(0, 32),
+      txRate: pickStr(obj, ["txRate", "TxRate", "upload", "uploadRate"]).slice(0, 32),
+      rxTotal: pickStr(obj, ["rxTotal", "RxTotal", "downTotal"]).slice(0, 32),
+      txTotal: pickStr(obj, ["txTotal", "TxTotal", "upTotal"]).slice(0, 32),
+      nasInterface: pickStr(obj, ["nasInterface", "serverName", "ServerName", "server", "nas"]).slice(0, 60),
+      pingDetails: pickStr(obj, ["pingDetails", "ping", "latency"]).slice(0, 120),
+      lastLinkUpOrDownTime: pickStr(obj, ["LastLinkUpOrDownTime", "lastLinkUpOrDownTime"]).slice(0, 80) || undefined,
+      lastLinkUpOrDownTimeMs: parsePanelDateMs(
+        obj.LastLinkUpOrDownTimeDate ??
+          obj.lastLinkUpOrDownTimeDate ??
+          obj.LastLinkUpOrDownTime ??
+          obj.lastLinkUpOrDownTime
+      ),
+      lastLogOutTime: pickStr(obj, ["LastLogOutTime", "lastLogOutTime"]).slice(0, 80) || undefined,
+      lastLogOutTimeMs: parsePanelDateMs(obj.LastLogOutTimeDate ?? obj.lastLogOutTimeDate ?? obj.LastLogOutTime ?? obj.lastLogOutTime),
+      serverId: pickStr(obj, ["ServerId", "serverId"]).slice(0, 40) || undefined,
+      service: pickStr(obj, ["Service", "service"]).slice(0, 60) || undefined,
+      profile: pickStr(obj, ["Profile", "profile"]).slice(0, 60) || undefined,
       observedAtMs,
     };
   }
@@ -353,27 +1563,133 @@ export class IspPanelClient {
   private async authenticateJar(creds: PanelCredentials): Promise<{
     baseUrl: string;
     jar: SimpleCookieJar;
+    diagnostics: Partial<PanelVerificationDiagnostics>;
   }> {
     const parsed = assertSafePanelUrl(creds.panelUrl);
     const baseUrl = `${parsed.protocol}//${parsed.host}`;
     const jar = new SimpleCookieJar();
-    const loginUrl = `${baseUrl}/Account/Login`;
 
-    const loginPage = await fetchWithCookies(loginUrl, jar);
-    const verificationToken = extractRequestVerificationToken(loginPage.body);
-    const formAction = extractFormAction(loginPage.body);
-    const postUrl = formAction
-      ? new URL(formAction, loginPage.finalUrl).toString()
+    const preferredLoginPath =
+      parsed.pathname && parsed.pathname !== "/" && parsed.pathname.toLowerCase().includes("login")
+        ? parsed.pathname
+        : "/Account/Login";
+    let loginUrl = `${baseUrl}${preferredLoginPath}`;
+
+    let loginPage = await fetchWithCookies(loginUrl, jar, "LOGIN_PAGE_FETCH");
+    if (loginPage.status === 404 && preferredLoginPath !== "/") {
+      loginUrl = `${baseUrl}/`;
+      loginPage = await fetchWithCookies(loginUrl, jar, "LOGIN_PAGE_FETCH");
+    }
+
+    const diagnostics: Partial<PanelVerificationDiagnostics> = {
+      loginPagePath: safePath(loginPage.finalUrl),
+      loginPageStatus: loginPage.status,
+      cookieNamesReceived: jar.getCookieNames(),
+    };
+
+    if (loginPage.status >= 400) {
+      throw new PanelDiagnosticError(
+        "BACKEND_API_ERROR",
+        "Backend/API Error",
+        "LOGIN_PAGE_FETCH",
+        `ISP Panel login page (${safePath(loginPage.finalUrl)}) returned HTTP ${loginPage.status}.`,
+        diagnostics
+      );
+    }
+
+    const parsedForm = parseLoginForm(loginPage.body);
+    if (!parsedForm) {
+      throw new PanelDiagnosticError(
+        "LOGIN_FORM_MISMATCH",
+        "Login Form Mismatch",
+        "LOGIN_FORM_PARSE",
+        `Could not locate expected login form on ${safePath(loginPage.finalUrl)}.`,
+        diagnostics
+      );
+    }
+
+    diagnostics.formAction = parsedForm.action || safePath(loginPage.finalUrl);
+    diagnostics.csrfTokenPresent = Boolean(parsedForm.csrfToken);
+
+    // Detect CSRF requirement when cookie sets __RequestVerificationToken yet HTML lacks matching hidden input
+    const hasCsrfCookie = jar
+      .getCookieNames()
+      .some((n) => n.toLowerCase() === "__requestverificationtoken");
+    if (hasCsrfCookie && !parsedForm.csrfToken) {
+      throw new PanelDiagnosticError(
+        "CSRF_VALIDATION_FAILED",
+        "CSRF Validation Failed",
+        "CSRF_TOKEN_EXTRACTION",
+        "ISP Panel issued anti-forgery cookie without matching __RequestVerificationToken form field.",
+        diagnostics
+      );
+    }
+
+    // SoftifyBD / ispdigital panels perform a live pre-check at /Account/UserCredentialsCheck before LoginChecker submit
+    let preCheckStatus: "SKIPPED" | "PASSED" | "FAILED" = "SKIPPED";
+    if (loginPage.body.includes("UserCredentialsCheck")) {
+      const checkRes = await fetchWithCookies(
+        `${baseUrl}/Account/UserCredentialsCheck`,
+        jar,
+        "CREDENTIALS_CHECK",
+        {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
+            "X-Requested-With": "XMLHttpRequest",
+            Referer: loginPage.finalUrl,
+            Origin: baseUrl,
+          },
+          body: new URLSearchParams({
+            usrName: creds.username.trim(),
+            usrPassword: creds.password,
+          }).toString(),
+        }
+      );
+
+      if (checkRes.status >= 200 && checkRes.status < 300) {
+        try {
+          const chkJson = JSON.parse(checkRes.body) as { CHKStatus?: boolean; MSG?: string };
+          if (typeof chkJson.CHKStatus === "boolean") {
+            if (!chkJson.CHKStatus) {
+              preCheckStatus = "FAILED";
+              diagnostics.credentialsPreCheck = "FAILED";
+              const cleanMsg = String(chkJson.MSG || "Invalid username or password.").trim();
+              throw new PanelDiagnosticError(
+                "INVALID_CREDENTIALS",
+                "Invalid Credentials",
+                "CREDENTIALS_CHECK",
+                cleanMsg,
+                diagnostics
+              );
+            }
+            preCheckStatus = "PASSED";
+          }
+        } catch (err) {
+          if (err instanceof PanelDiagnosticError) throw err;
+          // Non-JSON response -> fall through cleanly to standard form submission
+        }
+      }
+    }
+    diagnostics.credentialsPreCheck = preCheckStatus;
+
+    const postUrl = parsedForm.action
+      ? new URL(parsedForm.action, loginPage.finalUrl).toString()
       : loginUrl;
 
     const form = new URLSearchParams();
-    if (verificationToken) {
-      form.set("__RequestVerificationToken", verificationToken);
+    if (parsedForm.csrfToken && parsedForm.csrfField) {
+      form.set(parsedForm.csrfField, parsedForm.csrfToken);
     }
-    form.set("Username", creds.username.trim());
-    form.set("UserName", creds.username.trim());
-    form.set("Password", creds.password);
-    form.set("RememberMe", "true");
+    for (const [k, v] of parsedForm.hiddenFields) {
+      form.set(k, v);
+    }
+    // Use the exact field names parsed from the form (never duplicate case variants of Username)
+    form.set(parsedForm.usernameField, creds.username.trim());
+    form.set(parsedForm.passwordField, creds.password);
+    if (parsedForm.hasRememberMe) {
+      form.set("RememberMe", "true");
+    }
     if (creds.apiKey) {
       form.set("ApiKey", creds.apiKey.trim());
     }
@@ -387,75 +1703,1100 @@ export class IspPanelClient {
       headers["Authorization"] = `Bearer ${creds.apiKey.trim()}`;
     }
 
-    const postRes = await fetchWithCookies(postUrl, jar, {
+    const postRes = await fetchWithCookies(postUrl, jar, "LOGIN_POST", {
       method: "POST",
       headers,
       body: form.toString(),
     });
 
-    if (
-      postRes.status >= 400 ||
-      isLoginPageLocation(postRes.finalUrl) ||
-      looksLikeLoginHtml(postRes.body)
-    ) {
-      throw new Error(
-        "ISP Panel rejected credentials (authentication did not reach dashboard)."
+    diagnostics.loginPostStatus = postRes.status;
+    diagnostics.postLandingPath = safePath(postRes.finalUrl);
+    diagnostics.cookieNamesReceived = jar.getCookieNames();
+
+    const lowerBody = postRes.body.toLowerCase();
+    const isAntiForgeryFailure =
+      lowerBody.includes("anti-forgery") ||
+      lowerBody.includes("antiforgery") ||
+      lowerBody.includes("__requestverificationtoken") &&
+        (postRes.status === 400 || postRes.status === 500 || lowerBody.includes("exception"));
+
+    if (isAntiForgeryFailure) {
+      throw new PanelDiagnosticError(
+        "CSRF_VALIDATION_FAILED",
+        "CSRF Validation Failed",
+        "LOGIN_POST",
+        "ISP Panel rejected the anti-forgery verification token on login submission.",
+        diagnostics
       );
     }
 
-    return { baseUrl, jar };
+    if (postRes.status >= 500) {
+      throw new PanelDiagnosticError(
+        "BACKEND_API_ERROR",
+        "Backend/API Error",
+        "LOGIN_POST",
+        `ISP Panel login handler (${safePath(postUrl)}) returned HTTP ${postRes.status}.`,
+        diagnostics
+      );
+    }
+
+    const postStillOnLogin =
+      postRes.status >= 400 ||
+      isLoginOrLogoffLocation(postRes.finalUrl) ||
+      looksLikeLoginHtml(postRes.body);
+
+    if (postStillOnLogin) {
+      const panelErr = extractLoginErrorBanner(postRes.body);
+      if (preCheckStatus === "PASSED") {
+        throw new PanelDiagnosticError(
+          "SESSION_COOKIE_FAILED",
+          "Session/Cookie Failed",
+          "LOGIN_POST",
+          panelErr ||
+            "Credentials pre-check passed, but panel login submission returned to the login page without establishing an active session.",
+          diagnostics
+        );
+      }
+      throw new PanelDiagnosticError(
+        "INVALID_CREDENTIALS",
+        "Invalid Credentials",
+        "LOGIN_POST",
+        panelErr || "ISP Panel rejected credentials (authentication did not reach dashboard).",
+        diagnostics
+      );
+    }
+
+    if (!jar.hasNonCsrfSessionCookie()) {
+      throw new PanelDiagnosticError(
+        "SESSION_COOKIE_FAILED",
+        "Session/Cookie Failed",
+        "SESSION_COOKIE_CHECK",
+        "ISP Panel login did not issue any session cookie.",
+        diagnostics
+      );
+    }
+
+    return { baseUrl, jar, diagnostics };
+  }
+
+  private async fetchClientAndMonitoringPages(
+    baseUrl: string,
+    jar: SimpleCookieJar,
+    diagnostics: Partial<PanelVerificationDiagnostics>
+  ): Promise<{
+    clientsHtml: string;
+    clientSubscribers: PanelSubscriberRow[];
+    clientDiagnostics: ClientListSnapshotDiagnostics;
+    monitoringHtml: string;
+    monitoringHtmlPages: string[];
+    monitoringJsonPages: string[];
+    monitoringHeaderHints: string[];
+    monitoringComplete: boolean;
+    monitoringError: string;
+    diagnostics: PanelVerificationDiagnostics;
+  }> {
+    // Primary client endpoint (MAC Reseller) with standard admin fallback if 404
+    let clientPath = "/MACResellerClient/Index";
+    let clientsPage = await fetchWithCookies(
+      `${baseUrl}${clientPath}`,
+      jar,
+      "DASHBOARD_PROBE"
+    );
+
+    if (clientsPage.status === 404) {
+      clientPath = "/Client/Index";
+      clientsPage = await fetchWithCookies(`${baseUrl}${clientPath}`, jar, "DASHBOARD_PROBE");
+    }
+
+    diagnostics.dashboardProbePath = clientPath;
+    diagnostics.dashboardProbeStatus = clientsPage.status;
+
+    if (
+      isLoginOrLogoffLocation(clientsPage.finalUrl) ||
+      looksLikeLoginHtml(clientsPage.body)
+    ) {
+      throw new PanelDiagnosticError(
+        "SESSION_COOKIE_FAILED",
+        "Session/Cookie Failed",
+        "DASHBOARD_PROBE",
+        `ISP Panel session cookie was rejected when opening ${clientPath} (redirected to ${safePath(
+          clientsPage.finalUrl
+        )}).`,
+        diagnostics
+      );
+    }
+
+    if (clientsPage.status >= 400) {
+      throw new PanelDiagnosticError(
+        "DASHBOARD_ACCESS_FAILED",
+        "Dashboard Access Failed",
+        "DASHBOARD_PROBE",
+        `Authentication succeeded, but accessing ${clientPath} returned HTTP ${clientsPage.status}.`,
+        diagnostics
+      );
+    }
+
+    const fetchDataTableAjaxPage = async (opts: {
+      baseUrl: string;
+      url: string;
+      method: "GET" | "POST";
+      refererUrl: string;
+      csrfToken: string;
+      draw: number;
+      start: number;
+      length: number;
+      stepName: string;
+      isMonitoring: boolean;
+      sendParams: boolean;
+    }): Promise<{
+      res: { finalUrl: string; status: number; body: string; redirectHops: string[] };
+      usedMethod: "GET" | "POST";
+      sessionExpired: boolean;
+    }> => {
+      const targetUrlObj = new URL(opts.url);
+      const baseOrigin = new URL(opts.baseUrl).origin;
+      if (targetUrlObj.protocol !== "https:" || targetUrlObj.origin !== baseOrigin) {
+        throw new Error(`Blocked cross-origin DataTables AJAX target: ${safePath(opts.url)}`);
+      }
+      const isSafePath = opts.isMonitoring
+        ? isSafeReadOnlyMonitoringPath(targetUrlObj.pathname)
+        : isSafeReadOnlyClientPath(targetUrlObj.pathname);
+      if (!isSafePath) {
+        throw new Error(`Blocked non-read-only DataTables AJAX path: ${safePath(opts.url)}`);
+      }
+
+      const buildParams = (includeCsrf: boolean): URLSearchParams => {
+        const params = new URLSearchParams();
+        params.set("draw", String(opts.draw));
+        params.set("start", String(opts.start));
+        params.set("length", String(opts.length));
+        params.set("search[value]", "");
+        params.set("search[regex]", "false");
+        params.set("sEcho", String(opts.draw));
+        params.set("iDisplayStart", String(opts.start));
+        params.set("iDisplayLength", String(opts.length));
+        params.set("sSearch", "");
+        if (includeCsrf && opts.csrfToken) {
+          params.set("__RequestVerificationToken", opts.csrfToken);
+        }
+        return params;
+      };
+
+      const buildCommonHeaders = (): Record<string, string> => ({
+        "X-Requested-With": "XMLHttpRequest",
+        Referer: opts.refererUrl,
+        Origin: baseOrigin,
+        Accept: "application/json, text/javascript, text/html;q=0.8, */*;q=0.1",
+        ...(opts.csrfToken ? { RequestVerificationToken: opts.csrfToken } : {}),
+      });
+
+      const runGetWithParams = async () => {
+        const u = new URL(opts.url);
+        const dtParams = buildParams(false);
+        dtParams.forEach((value, key) => {
+          if (!u.searchParams.has(key)) {
+            u.searchParams.set(key, value);
+          }
+        });
+        const res = await fetchWithCookies(u.toString(), jar, opts.stepName, {
+          headers: buildCommonHeaders(),
+        });
+        return { res, usedMethod: "GET" as const };
+      };
+
+      const runPostWithParams = async () => {
+        const headers: Record<string, string> = {
+          ...buildCommonHeaders(),
+          "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
+        };
+        const res = await fetchWithCookies(opts.url, jar, opts.stepName, {
+          method: "POST",
+          headers,
+          body: buildParams(true).toString(),
+        });
+        return { res, usedMethod: "POST" as const };
+      };
+
+      const runBareGet = async () => {
+        const res = await fetchWithCookies(opts.url, jar, opts.stepName, {
+          headers: buildCommonHeaders(),
+        });
+        return { res, usedMethod: "GET" as const };
+      };
+
+      const attemptRunners: Array<() => Promise<{
+        res: { finalUrl: string; status: number; body: string; redirectHops: string[] };
+        usedMethod: "GET" | "POST";
+      }>> = !opts.sendParams
+        ? [runBareGet]
+        : opts.method === "POST"
+        ? [runPostWithParams, runGetWithParams, ...(opts.start === 0 ? [runBareGet] : [])]
+        : [runGetWithParams, runPostWithParams, ...(opts.start === 0 ? [runBareGet] : [])];
+
+      let lastAttempt: {
+        res: { finalUrl: string; status: number; body: string; redirectHops: string[] };
+        usedMethod: "GET" | "POST";
+      } | null = null;
+
+      for (const runner of attemptRunners) {
+        const attempt = await runner();
+        lastAttempt = attempt;
+        const { res } = attempt;
+        if (isLoginOrLogoffLocation(res.finalUrl) || looksLikeLoginHtml(res.body)) {
+          return { res, usedMethod: attempt.usedMethod, sessionExpired: true };
+        }
+        if (res.status >= 200 && res.status < 400 && res.body.trim()) {
+          return { res, usedMethod: attempt.usedMethod, sessionExpired: false };
+        }
+      }
+
+      return {
+        res: lastAttempt!.res,
+        usedMethod: lastAttempt!.usedMethod,
+        sessionExpired: false,
+      };
+    };
+
+    // Crawl all paginated Client List pages (BFS, same-origin HTTPS only) and optional DataTables AJAX fallback.
+    const MAX_CLIENT_PAGES = 25;
+    interface ClientQueueItem {
+      url: string;
+      isAjax: boolean;
+      method: "GET" | "POST";
+      refererUrl: string;
+      csrfToken: string;
+      draw: number;
+      start: number;
+      length: number;
+      cumulativeRawRows: number;
+      visitedKey: string;
+    }
+
+    const baseClientUrl = `${baseUrl}${clientPath}`;
+    const visitedClientKeys = new Set<string>();
+    const queuedClientKeys = new Set<string>([baseClientUrl]);
+    const clientQueue: ClientQueueItem[] = [];
+    const combinedByKey = new Map<string, PanelSubscriberRow>();
+
+    let pagesFetched = 0;
+    let expectedLogicalPages = 1;
+    let totalRowsParsed = 0;
+    let totalRejectedRows = 0;
+    let totalDuplicateRows = 0;
+    let totalRejectedBlankId = 0;
+    let totalRejectedShortId = 0;
+    let expectedTotalEntries = 0;
+    let anyHeaderFound = false;
+    let clientListComplete = true;
+    let completenessReason = "";
+    let usedAjaxFallback = false;
+    let sessionExpiredOnPage = false;
+    let truncatedAtPageLimit = false;
+    let lastPageError = "";
+
+    const ingestClientParseResult = (res: {
+      subscribers: PanelSubscriberRow[];
+      diagnostics: ClientListParseDiagnostics;
+    }): number => {
+      if (res.diagnostics.headerFound) anyHeaderFound = true;
+      totalRowsParsed += res.diagnostics.rowsParsed;
+      totalRejectedRows += res.diagnostics.rejectedRows;
+      totalRejectedBlankId += res.diagnostics.rejectedBlankId;
+      totalRejectedShortId += res.diagnostics.rejectedShortId;
+      totalDuplicateRows += res.diagnostics.duplicateRows;
+      if (res.diagnostics.expectedTotalEntries > expectedTotalEntries) {
+        expectedTotalEntries = res.diagnostics.expectedTotalEntries;
+      }
+      let newUniqueAdded = 0;
+      for (const sub of res.subscribers) {
+        const existing = combinedByKey.get(sub.subscriberKey);
+        if (existing) {
+          totalDuplicateRows += 1;
+          combinedByKey.set(sub.subscriberKey, mergeSubscriberRow(existing, sub));
+        } else {
+          combinedByKey.set(sub.subscriberKey, sub);
+          newUniqueAdded += 1;
+        }
+      }
+      return newUniqueAdded;
+    };
+
+    const enqueueHtmlUrls = (urls: string[]) => {
+      for (const u of urls) {
+        if (!queuedClientKeys.has(u) && !visitedClientKeys.has(u)) {
+          queuedClientKeys.add(u);
+          expectedLogicalPages += 1;
+          clientQueue.push({
+            url: u,
+            isAjax: false,
+            method: "GET",
+            refererUrl: baseClientUrl,
+            csrfToken: "",
+            draw: 1,
+            start: 0,
+            length: 100,
+            cumulativeRawRows: 0,
+            visitedKey: u,
+          });
+        }
+      }
+    };
+
+    const enqueueAjaxRequests = (
+      requests: DataTableAjaxRequestSpec[],
+      refererUrl: string,
+      csrfToken: string
+    ) => {
+      for (const reqSpec of requests) {
+        const key = `${reqSpec.url}#start=0`;
+        if (!queuedClientKeys.has(key) && !visitedClientKeys.has(key)) {
+          queuedClientKeys.add(key);
+          expectedLogicalPages += 1;
+          clientQueue.push({
+            url: reqSpec.url,
+            isAjax: true,
+            method: reqSpec.method,
+            refererUrl,
+            csrfToken,
+            draw: 1,
+            start: 0,
+            length: 100,
+            cumulativeRawRows: 0,
+            visitedKey: key,
+          });
+        }
+      }
+    };
+
+    const page1ClientHeaders = extractTableHeaderLabels(clientsPage.body, CLIENT_TABLE_IDS);
+    const page1CsrfToken = extractRequestVerificationToken(clientsPage.body);
+
+    // Process page 1 (already fetched above)
+    visitedClientKeys.add(baseClientUrl);
+    pagesFetched += 1;
+    const page1Trimmed = clientsPage.body.trimStart();
+    if (page1Trimmed.startsWith("[") || page1Trimmed.startsWith("{")) {
+      ingestClientParseResult(
+        extractSubscribersFromJsonWithDiagnostics(clientsPage.body, page1ClientHeaders)
+      );
+    } else {
+      const page1Parsed = extractSubscribersFromHtmlWithDiagnostics(clientsPage.body);
+      ingestClientParseResult(page1Parsed);
+      const htmlPageUrls = extractClientListPaginationUrls(clientsPage.body, baseUrl, clientPath);
+      enqueueHtmlUrls(htmlPageUrls);
+      if (
+        page1Parsed.subscribers.length === 0 ||
+        (page1Parsed.diagnostics.expectedTotalEntries > page1Parsed.subscribers.length &&
+          htmlPageUrls.length === 0)
+      ) {
+        const ajaxReqs = extractClientDataTableAjaxRequests(clientsPage.body, baseClientUrl);
+        if (ajaxReqs.length > 0) {
+          usedAjaxFallback = true;
+          enqueueAjaxRequests(ajaxReqs, baseClientUrl, page1CsrfToken);
+        }
+      }
+    }
+
+    while (clientQueue.length > 0) {
+      if (visitedClientKeys.size >= MAX_CLIENT_PAGES) {
+        clientListComplete = false;
+        truncatedAtPageLimit = true;
+        completenessReason = "CLIENT_PAGINATION_TRUNCATED";
+        lastPageError = `Client list pagination truncated at ${MAX_CLIENT_PAGES} pages.`;
+        break;
+      }
+      const item = clientQueue.shift()!;
+      if (visitedClientKeys.has(item.visitedKey)) continue;
+      visitedClientKeys.add(item.visitedKey);
+
+      try {
+        let extraPage: { finalUrl: string; status: number; body: string; redirectHops: string[] };
+        let resolvedAjaxMethod: "GET" | "POST" = item.method;
+        if (item.isAjax) {
+          const ajaxOutcome = await fetchDataTableAjaxPage({
+            baseUrl,
+            url: item.url,
+            method: item.method,
+            refererUrl: item.refererUrl,
+            csrfToken: item.csrfToken,
+            draw: item.draw,
+            start: item.start,
+            length: item.length,
+            stepName: "DASHBOARD_PROBE",
+            isMonitoring: false,
+            sendParams: true,
+          });
+          extraPage = ajaxOutcome.res;
+          resolvedAjaxMethod = ajaxOutcome.usedMethod;
+          pagesFetched += 1;
+          if (ajaxOutcome.sessionExpired) {
+            clientListComplete = false;
+            sessionExpiredOnPage = true;
+            completenessReason = "SESSION_EXPIRED_MID_PAGINATION";
+            lastPageError = `ISP Panel session expired while reading client list page ${pagesFetched}.`;
+            break;
+          }
+        } else {
+          extraPage = await fetchWithCookies(item.url, jar, "DASHBOARD_PROBE");
+          pagesFetched += 1;
+          if (
+            isLoginOrLogoffLocation(extraPage.finalUrl) ||
+            looksLikeLoginHtml(extraPage.body)
+          ) {
+            clientListComplete = false;
+            sessionExpiredOnPage = true;
+            completenessReason = "SESSION_EXPIRED_MID_PAGINATION";
+            lastPageError = `ISP Panel session expired while reading client list page ${pagesFetched}.`;
+            break;
+          }
+        }
+
+        if (extraPage.status < 200 || extraPage.status >= 400 || !extraPage.body.trim()) {
+          clientListComplete = false;
+          completenessReason = completenessReason || "CLIENT_PAGE_FETCH_ERROR";
+          lastPageError = `Client list page ${safePath(item.url)} returned HTTP ${extraPage.status}.`;
+          continue;
+        }
+        const extraTrimmed = extraPage.body.trimStart();
+        if (extraTrimmed.startsWith("[") || extraTrimmed.startsWith("{")) {
+          const jsonRes = extractSubscribersFromJsonWithDiagnostics(extraPage.body, page1ClientHeaders);
+          const newUniqueAdded = ingestClientParseResult(jsonRes);
+          if (item.isAjax) {
+            const pageRowCount = jsonRes.diagnostics.rowsParsed;
+            const nextCumulativeRows = item.cumulativeRawRows + pageRowCount;
+            const endpointExpected = Math.max(
+              jsonRes.diagnostics.expectedTotalEntries,
+              expectedTotalEntries
+            );
+            const shouldFetchNextOffset =
+              pageRowCount > 0 &&
+              endpointExpected > nextCumulativeRows &&
+              (item.start === 0 || newUniqueAdded > 0);
+            if (shouldFetchNextOffset) {
+              const nextStart = item.start + pageRowCount;
+              const nextKey = `${item.url}#start=${nextStart}`;
+              if (!queuedClientKeys.has(nextKey) && !visitedClientKeys.has(nextKey)) {
+                queuedClientKeys.add(nextKey);
+                expectedLogicalPages += 1;
+                clientQueue.push({
+                  url: item.url,
+                  isAjax: true,
+                  method: resolvedAjaxMethod,
+                  refererUrl: item.refererUrl,
+                  csrfToken: item.csrfToken,
+                  draw: item.draw + 1,
+                  start: nextStart,
+                  length: pageRowCount,
+                  cumulativeRawRows: nextCumulativeRows,
+                  visitedKey: nextKey,
+                });
+              }
+            }
+          }
+        } else {
+          const extraParsed = extractSubscribersFromHtmlWithDiagnostics(extraPage.body);
+          ingestClientParseResult(extraParsed);
+          enqueueHtmlUrls(extractClientListPaginationUrls(extraPage.body, baseUrl, clientPath));
+          if (extraParsed.subscribers.length === 0) {
+            const ajaxReqs = extractClientDataTableAjaxRequests(extraPage.body, item.url);
+            if (ajaxReqs.length > 0) {
+              usedAjaxFallback = true;
+              enqueueAjaxRequests(
+                ajaxReqs,
+                item.url,
+                extractRequestVerificationToken(extraPage.body) || page1CsrfToken
+              );
+            }
+          }
+        }
+      } catch (err) {
+        clientListComplete = false;
+        completenessReason = completenessReason || "CLIENT_PAGE_FETCH_ERROR";
+        lastPageError =
+          err instanceof Error ? err.message : "Failed to fetch paginated client list page.";
+      }
+    }
+
+    const uniqueSubscribers = combinedByKey.size;
+    if (clientListComplete) {
+      if (uniqueSubscribers === 0) {
+        clientListComplete = false;
+        completenessReason = anyHeaderFound ? "EMPTY_CLIENT_LIST" : "SCHEMA_HEADER_MISMATCH";
+        lastPageError = anyHeaderFound
+          ? "ISP Panel returned an empty client list snapshot."
+          : "Could not locate expected subscriber table headers in ISP Panel HTML.";
+      } else if (expectedTotalEntries > uniqueSubscribers) {
+        clientListComplete = false;
+        completenessReason = "ENTRY_COUNT_BELOW_EXPECTED";
+        lastPageError = `Parsed ${uniqueSubscribers} unique subscribers, fewer than panel total ${expectedTotalEntries}.`;
+      } else {
+        completenessReason = "COMPLETE";
+      }
+    }
+
+    const clientDiagnostics: ClientListSnapshotDiagnostics = {
+      expectedPages: expectedLogicalPages,
+      pagesFetched,
+      expectedTotalEntries,
+      rowsParsed: totalRowsParsed,
+      uniqueSubscribers,
+      rejectedRows: totalRejectedRows,
+      duplicateRows: totalDuplicateRows,
+      rejectedBlankId: totalRejectedBlankId,
+      rejectedShortId: totalRejectedShortId,
+      headerFound: anyHeaderFound,
+      clientListComplete,
+      completenessReason,
+      usedAjaxFallback,
+      sessionExpiredOnPage,
+      truncatedAtPageLimit,
+      lastPageError,
+    };
+
+    const monitoringHtmlPages: string[] = [];
+    const monitoringJsonPages: string[] = [];
+    let monitoringHeaderHints: string[] = [];
+    let monitoringComplete = true;
+    let monitoringError = "";
+    const monitoringPath = "/MACResellerMonitoring/Index";
+    const visitedMonitoringUrls = new Set<string>();
+    const baseMonitoringUrl = `${baseUrl}${monitoringPath}`;
+    visitedMonitoringUrls.add(baseMonitoringUrl);
+
+    const monitoringPage = await fetchWithCookies(
+      baseMonitoringUrl,
+      jar,
+      "MONITORING_PROBE"
+    );
+    if (
+      isLoginOrLogoffLocation(monitoringPage.finalUrl) ||
+      looksLikeLoginHtml(monitoringPage.body)
+    ) {
+      throw new PanelDiagnosticError(
+        "SESSION_COOKIE_FAILED",
+        "Session/Cookie Failed",
+        "MONITORING_PROBE",
+        "ISP Panel session expired before reading active monitoring directory.",
+        diagnostics
+      );
+    }
+    if (monitoringPage.status >= 200 && monitoringPage.status < 400) {
+      monitoringHeaderHints = extractTableHeaderLabels(monitoringPage.body, MONITORING_TABLE_IDS);
+      const monTrimmed = monitoringPage.body.trimStart();
+      if (monTrimmed.startsWith("[") || monTrimmed.startsWith("{")) {
+        monitoringJsonPages.push(monitoringPage.body);
+      } else {
+        monitoringHtmlPages.push(monitoringPage.body);
+      }
+      const nextPageUrls = extractMonitoringPaginationUrls(
+        monitoringPage.body,
+        baseUrl,
+        monitoringPath
+      );
+      const MAX_MONITORING_PAGES = 20;
+      for (const nextUrl of nextPageUrls) {
+        if (visitedMonitoringUrls.size >= MAX_MONITORING_PAGES) {
+          monitoringComplete = false;
+          monitoringError = `Monitoring pagination truncated at ${MAX_MONITORING_PAGES} pages.`;
+          break;
+        }
+        if (visitedMonitoringUrls.has(nextUrl)) continue;
+        visitedMonitoringUrls.add(nextUrl);
+        try {
+          const extraPage = await fetchWithCookies(nextUrl, jar, "MONITORING_PROBE");
+          if (
+            isLoginOrLogoffLocation(extraPage.finalUrl) ||
+            looksLikeLoginHtml(extraPage.body)
+          ) {
+            throw new PanelDiagnosticError(
+              "SESSION_COOKIE_FAILED",
+              "Session/Cookie Failed",
+              "MONITORING_PROBE",
+              "ISP Panel session expired while reading paginated monitoring data.",
+              diagnostics
+            );
+          }
+          if (extraPage.status >= 200 && extraPage.status < 400) {
+            const extraTrimmed = extraPage.body.trimStart();
+            if (extraTrimmed.startsWith("[") || extraTrimmed.startsWith("{")) {
+              monitoringJsonPages.push(extraPage.body);
+            } else {
+              monitoringHtmlPages.push(extraPage.body);
+            }
+          } else {
+            monitoringComplete = false;
+            monitoringError = `Monitoring page ${safePath(nextUrl)} returned HTTP ${extraPage.status}.`;
+          }
+        } catch (err) {
+          if (err instanceof PanelDiagnosticError && err.code === "SESSION_COOKIE_FAILED") {
+            throw err;
+          }
+          monitoringComplete = false;
+          monitoringError = err instanceof Error ? err.message : "Failed to fetch paginated monitoring page.";
+        }
+      }
+
+      // Same-origin AJAX fallback when monitoring HTML pages contain zero parsed rows.
+      const probeMonCount =
+        monitoringHtmlPages.reduce(
+          (acc, html) => acc + Object.keys(extractMonitoringFromHtml(html, 0)).length,
+          0
+        ) +
+        monitoringJsonPages.reduce(
+          (acc, raw) => acc + Object.keys(extractMonitoringFromJson(raw, 0, monitoringHeaderHints)).length,
+          0
+        );
+      if (probeMonCount === 0) {
+        const monAjaxReqs = extractMonitoringDataTableAjaxRequests(monitoringPage.body, baseMonitoringUrl);
+        const monCsrfToken = extractRequestVerificationToken(monitoringPage.body);
+        const monQueue: Array<{
+          url: string;
+          method: "GET" | "POST";
+          draw: number;
+          start: number;
+          length: number;
+          cumulativeRows: number;
+        }> = monAjaxReqs.map((r) => ({
+          url: r.url,
+          method: r.method,
+          draw: 1,
+          start: 0,
+          length: 200,
+          cumulativeRows: 0,
+        }));
+        const visitedMonAjaxKeys = new Set<string>();
+        while (monQueue.length > 0) {
+          if (visitedMonitoringUrls.size >= MAX_MONITORING_PAGES) {
+            monitoringComplete = false;
+            monitoringError = monitoringError || `Monitoring pagination truncated at ${MAX_MONITORING_PAGES} pages.`;
+            break;
+          }
+          const reqItem = monQueue.shift()!;
+          const visitKey = `${reqItem.url}#start=${reqItem.start}`;
+          if (visitedMonAjaxKeys.has(visitKey)) continue;
+          visitedMonAjaxKeys.add(visitKey);
+          visitedMonitoringUrls.add(visitKey);
+          try {
+            const ajaxOutcome = await fetchDataTableAjaxPage({
+              baseUrl,
+              url: reqItem.url,
+              method: reqItem.method,
+              refererUrl: baseMonitoringUrl,
+              csrfToken: monCsrfToken,
+              draw: reqItem.draw,
+              start: reqItem.start,
+              length: reqItem.length,
+              stepName: "MONITORING_PROBE",
+              isMonitoring: true,
+              sendParams: true,
+            });
+            const ajaxRes = ajaxOutcome.res;
+            if (ajaxOutcome.sessionExpired) {
+              throw new PanelDiagnosticError(
+                "SESSION_COOKIE_FAILED",
+                "Session/Cookie Failed",
+                "MONITORING_PROBE",
+                "ISP Panel session expired while reading monitoring AJAX data.",
+                diagnostics
+              );
+            }
+            if (ajaxRes.status >= 200 && ajaxRes.status < 400 && ajaxRes.body.trim()) {
+              const ajaxTrimmed = ajaxRes.body.trimStart();
+              if (ajaxTrimmed.startsWith("[") || ajaxTrimmed.startsWith("{")) {
+                monitoringJsonPages.push(ajaxRes.body);
+                const parsedPageObj = (() => {
+                  try {
+                    const obj = JSON.parse(ajaxRes.body) as Record<string, unknown>;
+                    const arr = obj?.data ?? obj?.aaData ?? obj?.rows ?? obj?.monitoring ?? obj?.active;
+                    const rowLen = Array.isArray(arr) ? arr.length : 0;
+                    const totalRec = Number(
+                      obj?.recordsTotal ??
+                        obj?.iTotalRecords ??
+                        obj?.iTotalDisplayRecords ??
+                        obj?.recordsFiltered ??
+                        0
+                    );
+                    return { rowLen, totalRec: Number.isFinite(totalRec) ? Math.trunc(totalRec) : 0 };
+                  } catch {
+                    return { rowLen: 0, totalRec: 0 };
+                  }
+                })();
+                const nextCumul = reqItem.cumulativeRows + parsedPageObj.rowLen;
+                if (parsedPageObj.rowLen > 0 && parsedPageObj.totalRec > nextCumul) {
+                  monQueue.push({
+                    url: reqItem.url,
+                    method: ajaxOutcome.usedMethod,
+                    draw: reqItem.draw + 1,
+                    start: reqItem.start + parsedPageObj.rowLen,
+                    length: parsedPageObj.rowLen,
+                    cumulativeRows: nextCumul,
+                  });
+                }
+              } else {
+                monitoringHtmlPages.push(ajaxRes.body);
+              }
+            } else {
+              monitoringComplete = false;
+              monitoringError = `Monitoring AJAX ${safePath(reqItem.url)} returned HTTP ${ajaxRes.status}.`;
+            }
+          } catch (err) {
+            if (err instanceof PanelDiagnosticError && err.code === "SESSION_COOKIE_FAILED") {
+              throw err;
+            }
+            monitoringComplete = false;
+            monitoringError = err instanceof Error ? err.message : "Failed to fetch monitoring AJAX page.";
+          }
+        }
+      }
+    } else {
+      monitoringComplete = false;
+      monitoringError = `Monitoring endpoint ${monitoringPath} returned HTTP ${monitoringPage.status}.`;
+    }
+
+    const fullDiagnostics: PanelVerificationDiagnostics = {
+      loginPagePath: diagnostics.loginPagePath || "/Account/Login",
+      loginPageStatus: diagnostics.loginPageStatus || 200,
+      formAction: diagnostics.formAction || "/Account/LoginChecker",
+      csrfTokenPresent: Boolean(diagnostics.csrfTokenPresent),
+      credentialsPreCheck: diagnostics.credentialsPreCheck || "SKIPPED",
+      loginPostStatus: diagnostics.loginPostStatus || 200,
+      postLandingPath: diagnostics.postLandingPath || "/",
+      cookieNamesReceived: diagnostics.cookieNamesReceived || jar.getCookieNames(),
+      dashboardProbePath: clientPath,
+      dashboardProbeStatus: clientsPage.status,
+    };
+
+    return {
+      clientsHtml: clientsPage.body,
+      clientSubscribers: Array.from(combinedByKey.values()),
+      clientDiagnostics,
+      monitoringHtml: monitoringHtmlPages[0] || "",
+      monitoringHtmlPages,
+      monitoringJsonPages,
+      monitoringHeaderHints,
+      monitoringComplete,
+      monitoringError,
+      diagnostics: fullDiagnostics,
+    };
   }
 
   async verifyAndProbe(creds: PanelCredentials): Promise<PanelVerificationResult> {
-    const { baseUrl, jar } = await this.authenticateJar(creds);
-    const clientsPage = await fetchWithCookies(
-      `${baseUrl}/MACResellerClient/Index`,
-      jar
-    );
-    if (
-      isLoginPageLocation(clientsPage.finalUrl) ||
-      looksLikeLoginHtml(clientsPage.body)
-    ) {
-      throw new Error("ISP Panel session expired before reading client directory.");
+    const { baseUrl, jar, diagnostics } = await this.authenticateJar(creds);
+    const {
+      clientSubscribers,
+      monitoringHtmlPages,
+      monitoringJsonPages,
+      monitoringHeaderHints,
+      monitoringComplete,
+      diagnostics: fullDiag,
+    } = await this.fetchClientAndMonitoringPages(baseUrl, jar, diagnostics);
+
+    const subscribers = clientSubscribers;
+    const now = Date.now();
+    const monitoring: Record<string, PanelMonitoringRow> = {};
+    for (const pageHtml of monitoringHtmlPages) {
+      Object.assign(monitoring, extractMonitoringFromHtml(pageHtml, now));
     }
-    const monitoringPage = await fetchWithCookies(
-      `${baseUrl}/MACResellerMonitoring/Index`,
-      jar
-    );
-    const subscribers = extractSubscribersFromHtml(clientsPage.body);
-    const monitoring = extractMonitoringFromHtml(monitoringPage.body);
+    for (const pageJson of monitoringJsonPages) {
+      Object.assign(monitoring, extractMonitoringFromJson(pageJson, now, monitoringHeaderHints));
+    }
+    const monRows = Object.values(monitoring);
+    const onlineCount = monRows.filter(
+      (r) => classifyMonitoringStatus(r.monitoringStatus) === "ONLINE"
+    ).length;
+    const offlineCount = monRows.filter(
+      (r) => classifyMonitoringStatus(r.monitoringStatus) === "OFFLINE"
+    ).length;
+    const unknownCount = monRows.filter(
+      (r) => classifyMonitoringStatus(r.monitoringStatus) === "UNKNOWN"
+    ).length;
+    const totalMonitored = onlineCount + offlineCount + unknownCount;
 
     return {
       authenticated: true,
+      code: "AUTH_SUCCESS",
+      statusLabel: "Authentication Successful",
       normalizedBaseUrl: baseUrl,
       clientCount: subscribers.length,
-      onlineCount: Object.keys(monitoring).length,
-      message: `Authenticated to ${baseUrl} (${subscribers.length} subscribers, ${Object.keys(monitoring).length} online).`,
+      onlineCount,
+      offlineCount,
+      unknownCount,
+      totalMonitored,
+      monitoringComplete,
+      message: `Authentication Successful for ${baseUrl} (${subscribers.length} subscribers detected, ${onlineCount} online, ${offlineCount} offline, ${unknownCount} unknown in monitoring).`,
+      diagnostics: fullDiag,
     };
   }
 
   async fetchFullSnapshot(creds: PanelCredentials): Promise<PanelSyncSnapshot> {
-    const { baseUrl, jar } = await this.authenticateJar(creds);
-    const clientsPage = await fetchWithCookies(
-      `${baseUrl}/MACResellerClient/Index`,
-      jar
-    );
-    if (
-      isLoginPageLocation(clientsPage.finalUrl) ||
-      looksLikeLoginHtml(clientsPage.body)
-    ) {
-      throw new Error("ISP Panel authentication required.");
-    }
-    const monitoringPage = await fetchWithCookies(
-      `${baseUrl}/MACResellerMonitoring/Index`,
-      jar
-    );
+    const { baseUrl, jar, diagnostics } = await this.authenticateJar(creds);
+    const {
+      clientSubscribers,
+      clientDiagnostics,
+      monitoringHtmlPages,
+      monitoringJsonPages,
+      monitoringHeaderHints,
+      monitoringComplete,
+      monitoringError,
+    } = await this.fetchClientAndMonitoringPages(baseUrl, jar, diagnostics);
+
     const now = Date.now();
+    const monitoringByKey: Record<string, PanelMonitoringRow> = {};
+    for (const pageHtml of monitoringHtmlPages) {
+      Object.assign(monitoringByKey, extractMonitoringFromHtml(pageHtml, now));
+    }
+    for (const pageJson of monitoringJsonPages) {
+      Object.assign(monitoringByKey, extractMonitoringFromJson(pageJson, now, monitoringHeaderHints));
+    }
     return {
       normalizedBaseUrl: baseUrl,
       fetchedAtMs: now,
-      subscribers: extractSubscribersFromHtml(clientsPage.body),
-      monitoringByKey: extractMonitoringFromHtml(monitoringPage.body, now),
+      subscribers: clientSubscribers,
+      monitoringByKey,
+      monitoringComplete,
+      monitoringError: monitoringError || undefined,
+      monitoringPagesFetched: monitoringHtmlPages.length + monitoringJsonPages.length,
+      clientListComplete: clientDiagnostics.clientListComplete,
+      clientListError: clientDiagnostics.lastPageError || undefined,
+      clientDiagnostics,
     };
   }
+}
+
+const BLOCKED_PANEL_ACTION_RE =
+  /(?:^|\/)(?:individualmacaddresscheck|macaddresscheck|maccheck|details|edit|update|delete|remove|create|add|reset|disable|enable|suspend|activate|changepackage|packagechange|sendsms|scheduler|monthlybill(?:generation(?:async)?)?|fixer|export|print|invoice|checkduplicate|validation|verify|kick|disconnect|login|logout|logoff|logon)(?:\/|$)/i;
+
+export function isSafeReadOnlyClientPath(pathname: string): boolean {
+  const lower = pathname.trim().toLowerCase();
+  if (!lower || BLOCKED_PANEL_ACTION_RE.test(lower)) return false;
+  if (lower.includes("login") || lower.includes("logout") || lower.includes("logoff")) {
+    return false;
+  }
+  return (
+    lower === "/macresellerclient" ||
+    lower === "/macresellerclient/" ||
+    lower === "/client" ||
+    lower === "/client/" ||
+    /^\/(?:macresellerclient|client)\/(?:index|list|clientlist|clients|allclients|getclient[a-z0-9_-]*|loadclient[a-z0-9_-]*|getlegacyclients[a-z0-9_-]*|fetchclient[a-z0-9_-]*|ajax[a-z0-9_-]*|data[a-z0-9_-]*)\/?$/i.test(
+      lower
+    ) ||
+    /(?:^|\/)(?:getclient[a-z0-9_-]*|loadclient[a-z0-9_-]*|clientlist|getlegacyclients[a-z0-9_-]*|ajaxcustomer[a-z0-9_-]*|ajaxclient[a-z0-9_-]*)\/?$/i.test(
+      lower
+    )
+  );
+}
+
+export function isSafeReadOnlyMonitoringPath(pathname: string): boolean {
+  const lower = pathname.trim().toLowerCase();
+  if (!lower || BLOCKED_PANEL_ACTION_RE.test(lower)) return false;
+  if (lower.includes("login") || lower.includes("logout") || lower.includes("logoff")) {
+    return false;
+  }
+  return (
+    lower === "/macresellermonitoring" ||
+    lower === "/macresellermonitoring/" ||
+    lower === "/macresellermonitoring/macresellermonitorajax" ||
+    lower === "/macresellermonitoring/macresellermonitorajax/" ||
+    /^\/macresellermonitoring\/(?:index|list|monitoring|active|online|getonline[a-z0-9_-]*|getactive[a-z0-9_-]*|loadmonitoring[a-z0-9_-]*|getmonitoring[a-z0-9_-]*|ajax[a-z0-9_-]*|data[a-z0-9_-]*)\/?$/i.test(
+      lower
+    ) ||
+    /(?:^|\/)(?:getonline[a-z0-9_-]*|getactive[a-z0-9_-]*|loadmonitoring[a-z0-9_-]*|getmonitoring[a-z0-9_-]*|ajaxmonitoring[a-z0-9_-]*|ajaxonline[a-z0-9_-]*)\/?$/i.test(
+      lower
+    )
+  );
+}
+
+export interface DataTableAjaxRequestSpec {
+  url: string;
+  method: "GET" | "POST";
+}
+
+function detectDataTableMethodNearIndex(rawHtml: string, matchIndex: number, matchedText: string): "GET" | "POST" {
+  const start = Math.max(0, matchIndex - 260);
+  const end = Math.min(rawHtml.length, matchIndex + matchedText.length + 260);
+  const window = rawHtml.slice(start, end);
+  if (/["']?(?:type|method|sServerMethod)["']?\s*:\s*["']POST["']/i.test(window) || /\$\.post\s*\(/i.test(matchedText)) {
+    return "POST";
+  }
+  return "GET";
+}
+
+export function extractClientListPaginationUrls(
+  html: string,
+  baseUrl: string,
+  basePath: string
+): string[] {
+  const urls = new Set<string>();
+  const baseOrigin = new URL(baseUrl).origin;
+  const hrefMatches = html.matchAll(/<a\b([^>]*)\bhref\s*=\s*["']([^"']+)["']([^>]*)>/gi);
+  for (const match of hrefMatches) {
+    const attrs = `${match[1] || ""} ${match[3] || ""}`.toLowerCase();
+    const rawHref = (match[2] || "").trim().replace(/&amp;/gi, "&");
+    if (!rawHref || rawHref.startsWith("#") || rawHref.toLowerCase().startsWith("javascript:")) {
+      continue;
+    }
+    try {
+      const resolved = new URL(rawHref, `${baseUrl}${basePath}`);
+      if (resolved.origin !== baseOrigin) continue;
+      if (resolved.protocol !== "https:") continue;
+      if (!isSafeReadOnlyClientPath(resolved.pathname)) {
+        continue;
+      }
+      const hasPaginationParam =
+        attrs.includes("page-link") ||
+        resolved.searchParams.has("page") ||
+        resolved.searchParams.has("Page") ||
+        resolved.searchParams.has("p") ||
+        resolved.searchParams.has("start") ||
+        resolved.searchParams.has("offset") ||
+        resolved.searchParams.has("pageIndex") ||
+        resolved.searchParams.has("pageindex");
+      if (!hasPaginationParam) continue;
+      resolved.hash = "";
+      urls.add(resolved.toString());
+    } catch {
+      // Ignore malformed hrefs
+    }
+  }
+  return Array.from(urls);
+}
+
+export function extractClientDataTableAjaxRequests(
+  rawHtml: string,
+  baseUrl: string
+): DataTableAjaxRequestSpec[] {
+  const byUrl = new Map<string, DataTableAjaxRequestSpec>();
+  let base: URL;
+  try {
+    base = new URL(baseUrl);
+  } catch {
+    return [];
+  }
+  const patterns = [
+    /["']?(?:ajax|url|sAjaxSource)["']?\s*:\s*["']([^"']*(?:macresellerclient|getclient|loadclient|clientlist|getlegacyclients|ajax[a-z0-9_-]*|client\/index|client\/list)[^"']*)["']/gi,
+    /["']sAjaxSource["']\s*:\s*["']([^"']+)["']/gi,
+    /["']?ajax["']?\s*:\s*\{[^}]{0,400}?["']?url["']?\s*:\s*["']([^"']+)["']/gi,
+    /\$\.post\(\s*["']([^"']+)["']/gi,
+  ];
+  for (const regex of patterns) {
+    for (const match of rawHtml.matchAll(regex)) {
+      const rawPath = (match[1] || "").trim().replace(/&amp;/gi, "&");
+      if (!rawPath || rawPath.startsWith("#")) continue;
+      try {
+        const resolved = new URL(rawPath, base);
+        if (resolved.protocol !== "https:") continue;
+        if (resolved.origin !== base.origin) continue;
+        if (!isSafeReadOnlyClientPath(resolved.pathname)) {
+          continue;
+        }
+        const finalUrl = resolved.toString();
+        const detectedMethod = detectDataTableMethodNearIndex(
+          rawHtml,
+          match.index ?? 0,
+          match[0] || ""
+        );
+        const existing = byUrl.get(finalUrl);
+        if (!existing || detectedMethod === "POST") {
+          byUrl.set(finalUrl, { url: finalUrl, method: detectedMethod });
+        }
+      } catch {
+        // Ignore malformed URLs
+      }
+    }
+  }
+  return Array.from(byUrl.values()).slice(0, 3);
+}
+
+export function extractClientDataTableAjaxUrls(
+  rawHtml: string,
+  baseUrl: string
+): string[] {
+  return extractClientDataTableAjaxRequests(rawHtml, baseUrl).map((spec) => spec.url);
+}
+
+export function extractMonitoringDataTableAjaxRequests(
+  rawHtml: string,
+  baseUrl: string
+): DataTableAjaxRequestSpec[] {
+  const byUrl = new Map<string, DataTableAjaxRequestSpec>();
+  let base: URL;
+  try {
+    base = new URL(baseUrl);
+  } catch {
+    return [];
+  }
+  const patterns = [
+    /["']?(?:ajax|url|sAjaxSource)["']?\s*:\s*["']([^"']*(?:macresellermonitoring|monitoring|getactive|getonline|onlineclient|loadmonitoring|ajax[a-z0-9_-]*)[^"']*)["']/gi,
+    /["']sAjaxSource["']\s*:\s*["']([^"']+)["']/gi,
+    /["']?ajax["']?\s*:\s*\{[^}]{0,400}?["']?url["']?\s*:\s*["']([^"']+)["']/gi,
+    /\$\.post\(\s*["']([^"']+)["']/gi,
+  ];
+  for (const regex of patterns) {
+    for (const match of rawHtml.matchAll(regex)) {
+      const rawPath = (match[1] || "").trim().replace(/&amp;/gi, "&");
+      if (!rawPath || rawPath.startsWith("#")) continue;
+      try {
+        const resolved = new URL(rawPath, base);
+        if (resolved.protocol !== "https:") continue;
+        if (resolved.origin !== base.origin) continue;
+        if (!isSafeReadOnlyMonitoringPath(resolved.pathname)) {
+          continue;
+        }
+        const finalUrl = resolved.toString();
+        const detectedMethod = detectDataTableMethodNearIndex(
+          rawHtml,
+          match.index ?? 0,
+          match[0] || ""
+        );
+        const existing = byUrl.get(finalUrl);
+        if (!existing || detectedMethod === "POST") {
+          byUrl.set(finalUrl, { url: finalUrl, method: detectedMethod });
+        }
+      } catch {
+        // Ignore malformed URLs
+      }
+    }
+  }
+  return Array.from(byUrl.values()).slice(0, 3);
+}
+
+export function extractMonitoringDataTableAjaxUrls(
+  rawHtml: string,
+  baseUrl: string
+): string[] {
+  return extractMonitoringDataTableAjaxRequests(rawHtml, baseUrl).map((spec) => spec.url);
+}
+
+export function extractMonitoringPaginationUrls(
+  html: string,
+  baseUrl: string,
+  basePath: string
+): string[] {
+  const urls = new Set<string>();
+  const baseOrigin = new URL(baseUrl).origin;
+  const hrefMatches = html.matchAll(/<a\b[^>]*\bhref\s*=\s*["']([^"']+)["'][^>]*>/gi);
+  for (const match of hrefMatches) {
+    const rawHref = (match[1] || "").trim().replace(/&amp;/gi, "&");
+    if (!rawHref || rawHref.startsWith("#") || rawHref.toLowerCase().startsWith("javascript:")) {
+      continue;
+    }
+    try {
+      const resolved = new URL(rawHref, `${baseUrl}${basePath}`);
+      if (resolved.origin !== baseOrigin) continue;
+      if (resolved.protocol !== "https:") continue;
+      if (!isSafeReadOnlyMonitoringPath(resolved.pathname)) continue;
+      const hasPaginationParam =
+        resolved.searchParams.has("page") ||
+        resolved.searchParams.has("Page") ||
+        resolved.searchParams.has("p") ||
+        resolved.searchParams.has("start") ||
+        resolved.searchParams.has("offset");
+      if (!hasPaginationParam) continue;
+      resolved.hash = "";
+      urls.add(resolved.toString());
+    } catch {
+      // Ignore malformed hrefs
+    }
+  }
+  return Array.from(urls);
 }

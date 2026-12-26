@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
@@ -27,6 +28,8 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
@@ -52,8 +55,10 @@ import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -89,6 +94,8 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
@@ -128,6 +135,7 @@ fun PppoeDashboardScreen(
     lastActiveMonitoringUrl: String = "",
     onOpenCloudPanel: () -> Unit,
     onOpenCloudPanelUrl: (String?) -> Unit = { onOpenCloudPanel() },
+    onOpenRouterUrl: (String) -> Unit = { onOpenCloudPanelUrl(it) },
     onOpenAdminSync: () -> Unit,
     onOpenPaymentInbox: () -> Unit = onOpenAdminSync,
     onOpenNotices: () -> Unit = onOpenAdminSync,
@@ -169,6 +177,7 @@ fun PppoeDashboardScreen(
     val showDefaultPinGloballyState = rememberSaveable { mutableStateOf(true) }
     val perCardPinVisibility = remember { mutableStateMapOf<String, Boolean>() }
     var editingSubscriber by remember { mutableStateOf<SyncedSubscriber?>(null) }
+    var selectedCustomerDetails by remember { mutableStateOf<SyncedSubscriber?>(null) }
     var showCreateSubscriberDialog by remember { mutableStateOf(false) }
     val listState = rememberLazyListState()
     val triggerPanelRefresh = {
@@ -249,12 +258,14 @@ fun PppoeDashboardScreen(
                 lastActiveMonitoringUrl = lastActiveMonitoringUrl,
                 showDefaultPinGloballyState = showDefaultPinGloballyState,
                 perCardPinVisibility = perCardPinVisibility,
+                onOpenDetails = { selectedCustomerDetails = it },
                 onClearAllFilters = {
                     focusManager.clearFocus(force = true)
                     viewModel.clearAllFilters()
                 },
                 onOpenCloudPanel = onOpenCloudPanel,
                 onOpenCloudPanelUrl = onOpenCloudPanelUrl,
+                onOpenRouterUrl = onOpenRouterUrl,
                 onOpenAdminSync = onOpenAdminSync,
                 onOpenPaymentInbox = onOpenPaymentInbox,
                 onMarkPaid = viewModel::markBillPaid,
@@ -271,6 +282,13 @@ fun PppoeDashboardScreen(
                 onShowMessage = onShowMessage
             )
         }
+    }
+
+    selectedCustomerDetails?.let { subscriber ->
+        CustomerDetailsDialog(
+            subscriber = subscriber,
+            onDismiss = { selectedCustomerDetails = null }
+        )
     }
 
     if (showCreateSubscriberDialog) {
@@ -409,9 +427,11 @@ private fun DashboardUserListContent(
     lastActiveMonitoringUrl: String,
     showDefaultPinGloballyState: androidx.compose.runtime.MutableState<Boolean>,
     perCardPinVisibility: SnapshotStateMap<String, Boolean>,
+    onOpenDetails: (SyncedSubscriber) -> Unit,
     onClearAllFilters: () -> Unit,
     onOpenCloudPanel: () -> Unit,
     onOpenCloudPanelUrl: (String?) -> Unit,
+    onOpenRouterUrl: (String) -> Unit,
     onOpenAdminSync: () -> Unit,
     onOpenPaymentInbox: () -> Unit,
     onMarkPaid: (SyncedSubscriber) -> Unit,
@@ -671,12 +691,19 @@ private fun DashboardUserListContent(
                     else -> "Suspended Clients (${uiState.suspendedCount})"
                 }
                 val sectionSubtitle = when (filter) {
-                    PppoeAccountFilter.ACTIVE ->
-                        "Connected from MACResellerMonitoring • Tap to open Monitoring in Panel"
-                    PppoeAccountFilter.OFFLINE -> if (uiState.hasMonitoringData) {
-                        "Disconnected on MACResellerMonitoring • Tap to open Monitoring in Panel"
+                    PppoeAccountFilter.ACTIVE -> if (uiState.hasMonitoringData && !uiState.isMonitoringStale) {
+                        "Verified Online/Connected in MACResellerMonitoring • Tap to open Monitoring"
+                    } else if (uiState.isMonitoringStale) {
+                        "Monitoring snapshot is stale (>12h) • Tap to refresh in Panel"
                     } else {
-                        "Active package awaiting live Monitoring check • Tap to open Monitoring"
+                        "Monitoring data unavailable • Tap to sync from Active Client Monitoring"
+                    }
+                    PppoeAccountFilter.OFFLINE -> if (uiState.hasMonitoringData && !uiState.isMonitoringStale) {
+                        "Verified Offline/Disconnected in MACResellerMonitoring • Unknown/Stale excluded"
+                    } else if (uiState.isMonitoringStale) {
+                        "Monitoring snapshot is stale (>12h) • Tap to refresh in Panel"
+                    } else {
+                        "Monitoring data unavailable • Tap to sync from Active Client Monitoring"
                     }
                     else ->
                         "Synced from Client List M. Status / State • Tap to open Client List in Panel"
@@ -742,14 +769,17 @@ private fun DashboardUserListContent(
                     .padding(top = 4.dp)
             ) {
                 Text(
-                    text = if (uiState.searchQuery.isBlank() && uiState.selectedFilter == PppoeAccountFilter.ALL) {
-                        stringResource(R.string.dashboard_all_accounts_count, uiState.filteredSubscribers.size)
-                    } else {
-                        stringResource(
-                            R.string.dashboard_filtered_accounts_count,
-                            uiState.filteredSubscribers.size,
-                            uiState.totalCount
-                        )
+                    text = when {
+                        !uiState.hasSubscriberSnapshot ->
+                            stringResource(R.string.dashboard_snapshot_awaiting_subtitle)
+                        uiState.searchQuery.isBlank() && uiState.selectedFilter == PppoeAccountFilter.ALL ->
+                            stringResource(R.string.dashboard_all_accounts_count, uiState.filteredSubscribers.size)
+                        else ->
+                            stringResource(
+                                R.string.dashboard_filtered_accounts_count,
+                                uiState.filteredSubscribers.size,
+                                uiState.totalCount
+                            )
                     },
                     style = MaterialTheme.typography.titleMedium,
                     color = MaterialTheme.colorScheme.onSurface,
@@ -775,7 +805,24 @@ private fun DashboardUserListContent(
             item(key = "empty_state") {
                 DashboardEmptyState(
                     onOpenCloudPanel = onOpenCloudPanel,
-                    onOpenAdminSync = onOpenAdminSync
+                    onOpenAdminSync = onOpenAdminSync,
+                    titleOverride = if (uiState.isSnapshotAwaitingData || uiState.isSnapshotPartialOrStale) {
+                        stringResource(R.string.dashboard_snapshot_empty_title)
+                    } else {
+                        null
+                    },
+                    subtitleOverride = if (uiState.isSnapshotAwaitingData || uiState.isSnapshotPartialOrStale) {
+                        if (uiState.panelReportedSubscriberCount > 0) {
+                            stringResource(
+                                R.string.dashboard_snapshot_awaiting_reported_fmt,
+                                uiState.panelReportedSubscriberCount
+                            )
+                        } else {
+                            stringResource(R.string.dashboard_snapshot_empty_subtitle)
+                        }
+                    } else {
+                        null
+                    }
                 )
             }
         } else if (uiState.filteredSubscribers.isEmpty()) {
@@ -906,6 +953,15 @@ private fun DashboardUserListContent(
                             else -> lastClientListUrl.ifBlank { lastActiveMonitoringUrl }.ifBlank { null }
                         }
                         onOpenCloudPanelUrl(targetUrl)
+                    },
+                    onOpenDetails = { onOpenDetails(subscriber) },
+                    onOpenRouter = { ipAddress ->
+                        val cleanIp = ipAddress.trim().removePrefix("http://").removePrefix("https://").substringBefore("/")
+                        if (cleanIp.isNotBlank() && cleanIp.none { it.isWhitespace() }) {
+                            onOpenRouterUrl("http://$cleanIp:8080")
+                        } else {
+                            onShowMessage("Router IP address is invalid.")
+                        }
                     }
                 )
             }
@@ -974,9 +1030,16 @@ private fun DashboardHeaderWithSearch(
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        text = stringResource(R.string.dashboard_subtitle, uiState.totalCount),
+                        text = when {
+                            !uiState.hasSubscriberSnapshot ->
+                                stringResource(R.string.dashboard_snapshot_awaiting_subtitle)
+                            uiState.isSnapshotPartialOrStale ->
+                                stringResource(R.string.dashboard_snapshot_stale_subtitle, uiState.totalCount)
+                            else ->
+                                stringResource(R.string.dashboard_subtitle, uiState.totalCount)
+                        },
                         style = MaterialTheme.typography.labelSmall,
-                        color = CyanAccent,
+                        color = if (uiState.isSnapshotPartialOrStale) StatusWarning else CyanAccent,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -1367,13 +1430,14 @@ private fun DashboardMetricsStrip(
         verticalArrangement = Arrangement.spacedBy(10.dp),
         modifier = Modifier.fillMaxWidth()
     ) {
+        val showConfirmedTotals = uiState.hasSubscriberSnapshot
         Row(
             horizontalArrangement = Arrangement.spacedBy(10.dp),
             modifier = Modifier.fillMaxWidth()
         ) {
             DashboardKpiTile(
                 label = stringResource(R.string.dashboard_kpi_total),
-                value = uiState.totalCount.toString(),
+                value = if (showConfirmedTotals) uiState.totalCount.toString() else "—",
                 accentColor = RoyalBlue,
                 selected = uiState.selectedFilter == PppoeAccountFilter.ALL,
                 onClick = { onSelectFilter(PppoeAccountFilter.ALL) },
@@ -1382,7 +1446,7 @@ private fun DashboardMetricsStrip(
             )
             DashboardKpiTile(
                 label = stringResource(R.string.dashboard_kpi_active),
-                value = uiState.activeCount.toString(),
+                value = if (uiState.hasMonitoringData) uiState.activeCount.toString() else "—",
                 accentColor = StatusSuccess,
                 selected = uiState.selectedFilter == PppoeAccountFilter.ACTIVE,
                 onClick = { onSelectFilter(PppoeAccountFilter.ACTIVE) },
@@ -1391,7 +1455,7 @@ private fun DashboardMetricsStrip(
             )
             DashboardKpiTile(
                 label = stringResource(R.string.dashboard_kpi_offline),
-                value = uiState.offlineCount.toString(),
+                value = if (uiState.hasMonitoringData) uiState.offlineCount.toString() else "—",
                 accentColor = if (uiState.offlineCount > 0) StatusWarning else StatusSuccess,
                 selected = uiState.selectedFilter == PppoeAccountFilter.OFFLINE,
                 onClick = { onSelectFilter(PppoeAccountFilter.OFFLINE) },
@@ -1405,7 +1469,7 @@ private fun DashboardMetricsStrip(
         ) {
             DashboardKpiTile(
                 label = stringResource(R.string.dashboard_kpi_suspended),
-                value = uiState.suspendedCount.toString(),
+                value = if (showConfirmedTotals) uiState.suspendedCount.toString() else "—",
                 accentColor = if (uiState.suspendedCount > 0) StatusError else StatusSuccess,
                 selected = uiState.selectedFilter == PppoeAccountFilter.SUSPENDED,
                 onClick = { onSelectFilter(PppoeAccountFilter.SUSPENDED) },
@@ -1414,7 +1478,7 @@ private fun DashboardMetricsStrip(
             )
             DashboardKpiTile(
                 label = stringResource(R.string.dashboard_kpi_expired),
-                value = uiState.expiredCount.toString(),
+                value = if (showConfirmedTotals) uiState.expiredCount.toString() else "—",
                 accentColor = if (uiState.expiredCount > 0) StatusWarning else StatusSuccess,
                 selected = uiState.selectedFilter == PppoeAccountFilter.EXPIRED,
                 onClick = { onSelectFilter(PppoeAccountFilter.EXPIRED) },
@@ -1423,7 +1487,7 @@ private fun DashboardMetricsStrip(
             )
             DashboardKpiTile(
                 label = stringResource(R.string.dashboard_kpi_total_due),
-                value = "৳${uiState.totalDueBdt}",
+                value = if (showConfirmedTotals) "৳${uiState.totalDueBdt}" else "—",
                 accentColor = if (uiState.totalDueBdt > 0L) StatusWarning else StatusSuccess,
                 selected = uiState.selectedFilter == PppoeAccountFilter.DUE,
                 onClick = { onSelectFilter(PppoeAccountFilter.DUE) },
@@ -1436,8 +1500,40 @@ private fun DashboardMetricsStrip(
             modifier = Modifier.fillMaxWidth()
         ) {
             DashboardKpiTile(
+                label = stringResource(R.string.dashboard_kpi_unknown),
+                value = if (uiState.hasMonitoringData) uiState.unknownCount.toString() else "—",
+                accentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                selected = false,
+                onClick = null,
+                testTag = "dashboard_kpi_unknown_tile",
+                modifier = Modifier.weight(1f)
+            )
+            DashboardKpiTile(
+                label = stringResource(R.string.dashboard_kpi_total_monitored),
+                value = if (uiState.hasMonitoringData) uiState.totalMonitoredCount.toString() else "—",
+                accentColor = RoyalBlue,
+                selected = false,
+                onClick = null,
+                testTag = "dashboard_kpi_total_monitored_tile",
+                modifier = Modifier.weight(1f)
+            )
+            DashboardKpiTile(
+                label = stringResource(R.string.dashboard_kpi_unmonitored),
+                value = if (showConfirmedTotals) (uiState.unmonitoredCount + uiState.staleCount).toString() else "—",
+                accentColor = if (uiState.staleCount > 0) StatusWarning else MaterialTheme.colorScheme.onSurfaceVariant,
+                selected = false,
+                onClick = null,
+                testTag = "dashboard_kpi_unmonitored_tile",
+                modifier = Modifier.weight(1f)
+            )
+        }
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            DashboardKpiTile(
                 label = stringResource(R.string.dashboard_kpi_monthly_billing),
-                value = "৳${uiState.monthlyRecurringTotalBdt}",
+                value = if (showConfirmedTotals) "৳${uiState.monthlyRecurringTotalBdt}" else "—",
                 accentColor = RoyalBlue,
                 selected = false,
                 onClick = null,
@@ -1445,7 +1541,126 @@ private fun DashboardMetricsStrip(
                 modifier = Modifier.weight(1f)
             )
         }
+        if (!showConfirmedTotals || uiState.isSnapshotPartialOrStale) {
+            val bannerText = when {
+                !showConfirmedTotals && uiState.panelReportedSubscriberCount > 0 ->
+                    stringResource(
+                        R.string.dashboard_snapshot_awaiting_reported_fmt,
+                        uiState.panelReportedSubscriberCount
+                    )
+                !showConfirmedTotals ->
+                    stringResource(R.string.dashboard_snapshot_awaiting_banner)
+                else -> {
+                    val effectiveTs = uiState.lastSuccessfulSnapshotAtMs
+                    val lastSyncSuffix = buildString {
+                        if (uiState.snapshotAgeLabel.isNotBlank() || effectiveTs > 0L) {
+                            append(" (")
+                            if (uiState.snapshotAgeLabel.isNotBlank()) {
+                                append(uiState.snapshotAgeLabel)
+                            }
+                            if (effectiveTs > 0L) {
+                                if (uiState.snapshotAgeLabel.isNotBlank()) append(" • ")
+                                append(formatMonitoringTimestamp(effectiveTs))
+                            }
+                            append(")")
+                        }
+                    }
+                    stringResource(
+                        R.string.dashboard_snapshot_partial_banner_fmt,
+                        uiState.totalCount,
+                        lastSyncSuffix
+                    )
+                }
+            }
+            val bannerColor = if (uiState.isSnapshotPartialOrStale) StatusWarning else MaterialTheme.colorScheme.onSurfaceVariant
+            Column(
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(bannerColor.copy(alpha = 0.08f), RoundedCornerShape(10.dp))
+                    .border(1.dp, bannerColor.copy(alpha = 0.30f), RoundedCornerShape(10.dp))
+                    .padding(horizontal = 10.dp, vertical = 7.dp)
+                    .testTag("dashboard_snapshot_status_banner")
+            ) {
+                Text(
+                    text = bannerText,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = bannerColor,
+                    fontWeight = FontWeight.Medium
+                )
+                if (uiState.snapshotStatusNote.isNotBlank()) {
+                    Text(
+                        text = uiState.snapshotStatusNote,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                if (uiState.diagnosticsSummary.isNotBlank()) {
+                    Text(
+                        text = uiState.diagnosticsSummary,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 3,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+        val freshnessLabel = when {
+            !uiState.hasMonitoringData || uiState.lastMonitoringSyncAtMs <= 0L ->
+                stringResource(R.string.dashboard_monitoring_unavailable)
+            uiState.isMonitoringStale ->
+                stringResource(
+                    R.string.dashboard_monitoring_stale_fmt,
+                    formatMonitoringTimestamp(uiState.lastMonitoringSyncAtMs),
+                    uiState.staleCount
+                )
+            else ->
+                stringResource(
+                    R.string.dashboard_monitoring_fresh_fmt,
+                    formatMonitoringTimestamp(uiState.lastMonitoringSyncAtMs)
+                )
+        }
+        val freshnessColor = when {
+            !uiState.hasMonitoringData || uiState.lastMonitoringSyncAtMs <= 0L ->
+                MaterialTheme.colorScheme.onSurfaceVariant
+            uiState.isMonitoringStale -> StatusWarning
+            else -> StatusSuccess
+        }
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(freshnessColor.copy(alpha = 0.08f), RoundedCornerShape(10.dp))
+                .border(1.dp, freshnessColor.copy(alpha = 0.25f), RoundedCornerShape(10.dp))
+                .padding(horizontal = 10.dp, vertical = 6.dp)
+                .testTag("dashboard_monitoring_freshness_bar")
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Schedule,
+                contentDescription = null,
+                tint = freshnessColor,
+                modifier = Modifier.size(14.dp)
+            )
+            Text(
+                text = freshnessLabel,
+                style = MaterialTheme.typography.labelSmall,
+                color = freshnessColor,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
     }
+}
+
+private fun formatMonitoringTimestamp(timeMs: Long): String {
+    if (timeMs <= 0L) return "—"
+    return runCatching {
+        java.text.SimpleDateFormat("dd MMM HH:mm", java.util.Locale.US).format(java.util.Date(timeMs))
+    }.getOrDefault("—")
 }
 
 @Composable
@@ -1493,3 +1708,140 @@ private fun DashboardKpiTile(
         }
     }
 }
+
+
+@Composable
+private fun CustomerDetailsDialog(
+    subscriber: SyncedSubscriber,
+    onDismiss: () -> Unit
+) {
+    val monitoringState = PppoeDashboardViewModel.resolveCardMonitoringState(subscriber)
+    val statusText = when (monitoringState) {
+        PppoeDashboardViewModel.CardMonitoringState.ONLINE -> "Online"
+        PppoeDashboardViewModel.CardMonitoringState.OFFLINE -> "Offline"
+        PppoeDashboardViewModel.CardMonitoringState.STALE -> "Stale"
+        PppoeDashboardViewModel.CardMonitoringState.UNKNOWN -> "Unknown"
+        PppoeDashboardViewModel.CardMonitoringState.UNMONITORED -> "Not monitored"
+    }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Surface(
+            shape = RoundedCornerShape(0.dp),
+            color = MaterialTheme.colorScheme.surface,
+            tonalElevation = 6.dp,
+            modifier = Modifier.fillMaxSize()
+        ) {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 640.dp)
+                    .verticalScroll(rememberScrollState())
+                    .padding(18.dp)
+                    .testTag("customer_details_dialog")
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = subscriber.customerName.ifBlank { subscriber.subscriberId },
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = subscriber.subscriberId,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                    IconButton(onClick = onDismiss) {
+                        Icon(Icons.Rounded.Close, contentDescription = "Close customer details")
+                    }
+                }
+
+                Text("Customer Information", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                CustomerDetailRow("Full Name", subscriber.customerName, showWhenBlank = true)
+                CustomerDetailRow("Mobile", subscriber.phoneNumber, showWhenBlank = true)
+                CustomerDetailRow("Address", subscriber.address, showWhenBlank = true)
+                CustomerDetailRow("Zone", subscriber.zoneArea)
+                CustomerDetailRow("Sub Zone / Box", subscriber.subZoneBox)
+
+                HorizontalDivider()
+                Text("Connection Information", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                CustomerDetailRow("PPPoE Username", subscriber.subscriberId)
+                CustomerDetailRow("Connection Status", statusText)
+                CustomerDetailRow("Connection Date", subscriber.connectionDate.takeIf { it.isNotBlank() }?.let(::formatConnectionDate).orEmpty())
+                CustomerDetailRow("Package", subscriber.packageName)
+                CustomerDetailRow("Connection Type", subscriber.connectionType)
+                CustomerDetailRow("IP Address", subscriber.liveIp.ifBlank { subscriber.ipAddress })
+                CustomerDetailRow("MAC Address", subscriber.macAddress.ifBlank { subscriber.callerIdMac })
+                CustomerDetailRow("Router / NAS Interface", subscriber.nasInterface)
+                CustomerDetailRow("Uptime", subscriber.uptime)
+
+                HorizontalDivider()
+                Text("Billing Information", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                CustomerDetailRow("Monthly Fee", "৳${subscriber.monthlyFeeBdt}")
+                CustomerDetailRow("Due Amount", "৳${subscriber.dueAmountBdt}")
+                CustomerDetailRow("Billing Cycle", subscriber.billingCycle)
+
+                HorizontalDivider()
+                Text("Live Monitoring", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                CustomerDetailRow("Download Rate", subscriber.rxRate)
+                CustomerDetailRow("Upload Rate", subscriber.txRate)
+                CustomerDetailRow("Download Total", subscriber.rxTotal)
+                CustomerDetailRow("Upload Total", subscriber.txTotal)
+                CustomerDetailRow("Ping Details", subscriber.pingDetails)
+                CustomerDetailRow("Peak Download", subscriber.peakRxRate)
+                CustomerDetailRow("Peak Upload", subscriber.peakTxRate)
+
+                Text(
+                    text = "Fields not provided by the ISP Panel are marked \"Not available in panel\" and are never invented.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun CustomerDetailRow(
+    label: String,
+    value: String,
+    showWhenBlank: Boolean = false
+) {
+    val isMissing = value.isBlank()
+    if (!isMissing || showWhenBlank) {
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.Top,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text(
+                text = "$label:",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.widthIn(min = 112.dp)
+            )
+            Text(
+                text = if (isMissing) "Not available in panel" else value,
+                style = MaterialTheme.typography.bodySmall,
+                color = if (isMissing) {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                } else {
+                    MaterialTheme.colorScheme.onSurface
+                },
+                fontWeight = if (isMissing) FontWeight.Normal else FontWeight.Medium,
+                modifier = Modifier.weight(1f)
+            )
+        }
+    }
+}
+

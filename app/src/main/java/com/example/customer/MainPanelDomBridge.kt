@@ -267,7 +267,7 @@ object MainPanelDomBridge {
 
             var idxId = -1, bestIdScore = -1, idxName = -1, idxPhone = -1, idxPkg = -1;
             var idxFee = -1, idxDue = -1, idxStatus = -1, bestStatusScore = -1, idxPass = -1, idxExpiry = -1, bestExpiryScore = -1;
-            var idxZone = -1, idxBox = -1, idxConnType = -1, idxIp = -1, idxMac = -1;
+            var idxZone = -1, idxBox = -1, idxConnType = -1, idxIp = -1, idxMac = -1, idxConnectionDate = -1, idxAddress = -1;
             for (var i = 0; i < headers.length; i++) {
               var col = headers[i];
               if (idxPass < 0 && (col.includes('pass') || col.includes('secret') || col.includes('pwd'))) {
@@ -303,6 +303,8 @@ object MainPanelDomBridge {
               if (idxConnType < 0 && (hCol.includes('conn') || hCol.includes('service type') || hCol === 'type')) idxConnType = j;
               if (idxIp < 0 && (hCol === 'ip' || hCol.includes('ip address') || hCol.includes('remote address'))) idxIp = j;
               if (idxMac < 0 && (hCol.includes('mac') || hCol.includes('caller'))) idxMac = j;
+              if (idxConnectionDate < 0 && (hCol.includes('connection date') || hCol.includes('join date') || hCol.includes('registration date') || hCol.includes('install date') || hCol.includes('created date'))) idxConnectionDate = j;
+              if (idxAddress < 0 && hCol.includes('address') && !hCol.includes('ip address') && !hCol.includes('remote address')) idxAddress = j;
             }
             if (idxId < 0 && idxName < 0) continue;
             var bodyRows = getAllTableRows(doc, table);
@@ -328,6 +330,8 @@ object MainPanelDomBridge {
               idxConnType: idxConnType,
               idxIp: idxIp,
               idxMac: idxMac,
+              idxConnectionDate: idxConnectionDate,
+              idxAddress: idxAddress,
               bodyRows: bodyRows
             });
           }
@@ -341,6 +345,7 @@ object MainPanelDomBridge {
             var idxFee = cand.idxFee, idxDue = cand.idxDue, idxStatus = cand.idxStatus, idxPass = cand.idxPass;
             var idxExpiry = cand.idxExpiry, idxZone = cand.idxZone, idxBox = cand.idxBox, idxConnType = cand.idxConnType;
             var idxIp = cand.idxIp, idxMac = cand.idxMac;
+            var idxConnectionDate = cand.idxConnectionDate, idxAddress = cand.idxAddress;
             var bodyRows = cand.bodyRows;
             for (var r = 0; r < bodyRows.length; r++) {
               var row = bodyRows[r];
@@ -459,6 +464,8 @@ object MainPanelDomBridge {
               var connType = idxConnType >= 0 && cells[idxConnType] ? clean(cells[idxConnType].innerText || cells[idxConnType].textContent) : '';
               var ipAddr = idxIp >= 0 && cells[idxIp] ? extractIpFromText(cells[idxIp].innerText || cells[idxIp].textContent) : extractIpFromText(rawIdCell);
               var macAddr = idxMac >= 0 && cells[idxMac] ? extractMacFromText(cells[idxMac].innerText || cells[idxMac].textContent) : '';
+              var connectionDate = idxConnectionDate >= 0 && cells[idxConnectionDate] ? clean(cells[idxConnectionDate].innerText || cells[idxConnectionDate].textContent).slice(0, 48) : '';
+              var address = idxAddress >= 0 && cells[idxAddress] ? clean(cells[idxAddress].innerText || cells[idxAddress].textContent).slice(0, 180) : '';
 
               var rowPass = '';
               if (idxPass >= 0 && cells[idxPass]) {
@@ -503,7 +510,9 @@ object MainPanelDomBridge {
                 subZoneBox: subZoneBox.slice(0, 60),
                 connectionType: connType.slice(0, 30),
                 ipAddress: ipAddr.slice(0, 64),
-                macAddress: macAddr.slice(0, 32)
+                macAddress: macAddr.slice(0, 32),
+                connectionDate: connectionDate,
+                address: address
               });
               if (results.length >= 600) break;
             }
@@ -693,20 +702,9 @@ object MainPanelDomBridge {
                 }
               }
               var pingDetails = idxPing >= 0 && cells[idxPing] ? clean(cells[idxPing].innerText || cells[idxPing].textContent) : '';
-              var isConnected = false;
-              if (idxStatus >= 0) {
-                if (/not\s*connect|dis[\s-]*connect|offline|inactive|suspend|disable|expire|badge-danger|label-danger|text-danger|btn-danger|badge-warning|text-red|fa-times|fa-close|fa-ban|toggle-off|switch-off|\b(?:down|off|false|no)\b/.test(monStatusCombined)) {
-                  isConnected = false;
-                  if (!monStatusTxt) monStatusTxt = 'Disconnected';
-                } else if (/\b(?:connected|online|active|up|running|true|yes)\b|badge-success|label-success|text-success|btn-success|fa-check|fa-plug|fa-wifi|toggle-on|switch-on/.test(monStatusCombined)) {
-                  isConnected = true;
-                  if (!monStatusTxt) monStatusTxt = 'Connected';
-                } else {
-                  isConnected = false;
-                }
-              } else {
-                isConnected = !!(liveIp || uptime || rxRate || txRate);
-              }
+              var resolvedMonTxt = clean(monStatusTxt || monStatusAttr);
+              var normalizedMonStatus = resolvedMonTxt.toLowerCase().replace(/\s+/g, ' ');
+              var isConnected = (normalizedMonStatus === 'online' || normalizedMonStatus === 'connected');
               var rxTotal = idxRxTotal >= 0 && cells[idxRxTotal] ? clean(cells[idxRxTotal].innerText || cells[idxRxTotal].textContent) : '';
               var txTotal = idxTxTotal >= 0 && cells[idxTxTotal] ? clean(cells[idxTxTotal].innerText || cells[idxTxTotal].textContent) : '';
               var nas = idxNas >= 0 && cells[idxNas] ? clean(cells[idxNas].innerText || cells[idxNas].textContent) : '';
@@ -766,7 +764,7 @@ object MainPanelDomBridge {
                 txTotal: txTotal.slice(0, 32),
                 nasInterface: nas.slice(0, 60),
                 isConnected: isConnected,
-                monitoringStatus: (monStatusTxt || (isConnected ? 'Connected' : 'Disconnected')).slice(0, 32),
+                monitoringStatus: resolvedMonTxt.slice(0, 32),
                 pingDetails: pingDetails.slice(0, 120),
                 _pingUrl: rowPingUrl,
                 _trafficUrl: rowTrafficUrl
@@ -871,7 +869,9 @@ object MainPanelDomBridge {
                         subZoneBox: r.subZoneBox || prev.subZoneBox || '',
                         connectionType: r.connectionType || prev.connectionType || '',
                         ipAddress: r.ipAddress || prev.ipAddress || '',
-                        macAddress: r.macAddress || prev.macAddress || ''
+                        macAddress: r.macAddress || prev.macAddress || '',
+                        connectionDate: r.connectionDate || prev.connectionDate || '',
+                        address: r.address || prev.address || ''
                       };
                     }
                   }
@@ -1462,7 +1462,9 @@ object MainPanelDomBridge {
                 subZoneBox = obj.optString("subZoneBox").trim().take(60),
                 connectionType = obj.optString("connectionType").trim().take(30),
                 ipAddress = obj.optString("ipAddress").trim().take(64),
-                macAddress = obj.optString("macAddress").trim().take(32)
+                macAddress = obj.optString("macAddress").trim().take(32),
+                connectionDate = obj.optString("connectionDate").trim().take(48),
+                address = obj.optString("address").trim().take(180)
             )
         }
         return list.distinctBy { normalizeSubscriberKey(it.subscriberId) }
@@ -1475,6 +1477,10 @@ object MainPanelDomBridge {
             val subscriberId = extractCleanIdIpToken(obj.optString("subscriberId"))
             val key = normalizeSubscriberKey(subscriberId)
             if (subscriberId.length < 2 || key.length < 2 || isJunkSubscriberIdentifier(subscriberId)) continue
+            val monStatus = obj.optString("monitoringStatus").trim().take(32)
+            val resolvedConnected =
+                com.example.admin.PppoeDashboardViewModel.classifyMonitoringStatus(monStatus) ==
+                    com.example.admin.PppoeDashboardViewModel.MonitoringClassification.ONLINE
             list += ActiveMonitoringEntry(
                 subscriberId = subscriberId.take(40),
                 customerName = obj.optString("customerName").trim().take(80),
@@ -1487,8 +1493,8 @@ object MainPanelDomBridge {
                 rxTotal = obj.optString("rxTotal").trim().take(32),
                 txTotal = obj.optString("txTotal").trim().take(32),
                 nasInterface = obj.optString("nasInterface").trim().take(60),
-                isConnected = obj.optBoolean("isConnected", true),
-                monitoringStatus = obj.optString("monitoringStatus").trim().take(32),
+                isConnected = resolvedConnected,
+                monitoringStatus = monStatus,
                 pingDetails = obj.optString("pingDetails").trim().take(120)
             )
         }

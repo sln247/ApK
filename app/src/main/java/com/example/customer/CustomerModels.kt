@@ -202,6 +202,11 @@ data class IspPublicConfig(
 data class SyncedSubscriber(
     val subscriberKey: String = "",
     val subscriberId: String = "",
+    // Panel identity fields are distinct from the PPPoE ID/IP.
+    val clientCode: String = "",
+    val panelCustomerId: String = "",
+    val connectionDate: String = "",
+    val address: String = "",
     val customerName: String = "",
     val phoneNumber: String = "",
     val packageName: String = "",
@@ -220,6 +225,7 @@ data class SyncedSubscriber(
     val macAddress: String = "",
     val activeOnline: Boolean = false,
     val hasMonitoringSnapshot: Boolean = false,
+    val monitoringStatus: String = "",
     val liveIp: String = "",
     val uptime: String = "",
     val callerIdMac: String = "",
@@ -233,6 +239,10 @@ data class SyncedSubscriber(
     val peakTxRate: String = "",
     val monitoringUpdatedAtMs: Long = 0L,
     val trafficSamplesCsv: String = "",
+    val panelId: String = "",
+    val syncBatchId: String = "",
+    val previousSyncBatchId: String = "",
+    val isMonitoringOnly: Boolean = false,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 )
@@ -310,7 +320,9 @@ data class ExtractedMainPanelSubscriber(
     val subZoneBox: String = "",
     val connectionType: String = "",
     val ipAddress: String = "",
-    val macAddress: String = ""
+    val macAddress: String = "",
+    val connectionDate: String = "",
+    val address: String = ""
 )
 
 data class ActiveMonitoringEntry(

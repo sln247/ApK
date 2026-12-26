@@ -119,6 +119,7 @@ class CustomerRedesignAndTelemetryTest {
             subscriberId = "JT_102",
             activeOnline = true,
             hasMonitoringSnapshot = true,
+            monitoringStatus = "Online",
             liveIp = "10.20.30.102",
             uptime = "01:15:00",
             rxRate = "48.2 Mbps",
@@ -143,6 +144,15 @@ class CustomerRedesignAndTelemetryTest {
         assertEquals("4 ms • 0% loss", liveResolved.ispPing)
         assertEquals(1, liveResolved.graphSamples.size)
 
+        // 2b. Extra whitespace & case normalization for Connected -> LIVE_ISP_PANEL
+        val wsConnected = IspTelemetryResolver.resolve(
+            synced = liveSub.copy(monitoringStatus = "  Connected  ", activeOnline = false),
+            cached = cached,
+            nowMs = nowMs
+        )
+        assertEquals(IspTelemetrySourceStatus.LIVE_ISP_PANEL, wsConnected.status)
+        assertTrue(wsConnected.isPppoeOnline)
+
         // 3. Aged snapshot (> 45s) -> STALE_DATA preserving last valid timestamp & cached speeds
         val staleResolved = IspTelemetryResolver.resolve(
             synced = liveSub,
@@ -151,12 +161,14 @@ class CustomerRedesignAndTelemetryTest {
         )
         assertEquals(IspTelemetrySourceStatus.STALE_DATA, staleResolved.status)
         assertTrue(staleResolved.isRatesStale)
+        assertFalse(staleResolved.isPppoeOnline)
         assertEquals(nowMs - 5_000L, staleResolved.lastValidRateTimestampMs)
         assertEquals("48.2 Mbps", staleResolved.liveRxRate)
 
         // 4. Panel offline -> DISCONNECTED (never falls back to online) & ISP Ping cleared
         val offlineSub = liveSub.copy(
             activeOnline = false,
+            monitoringStatus = "Offline",
             rxRate = "",
             txRate = "",
             pingDetails = "",
@@ -166,6 +178,36 @@ class CustomerRedesignAndTelemetryTest {
         assertEquals(IspTelemetrySourceStatus.DISCONNECTED, offlineResolved.status)
         assertFalse(offlineResolved.isPppoeOnline)
         assertEquals("", offlineResolved.ispPing)
+
+        // 4b. Stale offline snapshot -> STALE_DATA (NOT DISCONNECTED)
+        val staleOffline = IspTelemetryResolver.resolve(
+            synced = offlineSub.copy(monitoringUpdatedAtMs = nowMs - IspTelemetryResolver.STALE_THRESHOLD_MS - 5_000L),
+            cached = cached,
+            nowMs = nowMs
+        )
+        assertEquals(IspTelemetrySourceStatus.STALE_DATA, staleOffline.status)
+        assertFalse(staleOffline.isPppoeOnline)
+
+        // 4c. Unknown / empty / excluded statuses must NEVER map to LIVE_ISP_PANEL or DISCONNECTED even if activeOnline=true
+        for (rawStatus in listOf("", "Active", "Suspended", "Inactive", "Up", "Down", "Running", "true", "false", "yes", "no", "Not Connected")) {
+            val unknownRes = IspTelemetryResolver.resolve(
+                synced = liveSub.copy(monitoringStatus = rawStatus, activeOnline = true, monitoringUpdatedAtMs = nowMs),
+                cached = null,
+                nowMs = nowMs + 1_000L
+            )
+            assertEquals("Expected UNKNOWN for '$rawStatus'", IspTelemetrySourceStatus.UNKNOWN, unknownRes.status)
+            assertFalse("Expected offline flag false for '$rawStatus'", unknownRes.isPppoeOnline)
+        }
+
+        // 4d. Missing monitoringUpdatedAtMs must NOT fall back to general updatedAt
+        val missingTsSub = liveSub.copy(
+            monitoringUpdatedAtMs = 0L,
+            updatedAt = com.google.firebase.Timestamp(java.util.Date(nowMs))
+        )
+        val missingTsResolved = IspTelemetryResolver.resolve(missingTsSub, null, nowMs)
+        assertEquals(IspTelemetrySourceStatus.STALE_DATA, missingTsResolved.status)
+        assertEquals(0L, missingTsResolved.measurementTimestampMs)
+        assertFalse(missingTsResolved.isPppoeOnline)
 
         // 5. Cross-customer cache mismatch must be ignored
         val otherCustomerCache = CachedIspTelemetrySnapshot(

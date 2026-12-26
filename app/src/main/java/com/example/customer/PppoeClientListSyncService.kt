@@ -14,12 +14,19 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
+import java.net.URLEncoder
 import java.util.Locale
 
 data class ParsedClientListPage(
     val subscribers: List<ExtractedMainPanelSubscriber> = emptyList(),
     val paginationUrls: List<String> = emptyList(),
-    val isLoginPage: Boolean = false
+    val isLoginPage: Boolean = false,
+    val expectedTotalEntries: Int = 0
+)
+
+data class DataTableAjaxSpec(
+    val url: String,
+    val method: String = "GET"
 )
 
 data class HttpFetchOutcome(
@@ -68,7 +75,8 @@ class PppoeClientListSyncService(
     private val cacheClearer: suspend () -> Result<Unit> = { Result.success(Unit) },
     private val cookieProvider: (String) -> String? = ::defaultWebViewCookieProvider,
     private val htmlFetcher: suspend (String, String?) -> HttpFetchOutcome = ::defaultHttpsFetcher,
-    private val monitoringEndpointUrl: String = ""
+    private val monitoringEndpointUrl: String = "",
+    private val httpRequester: (suspend (method: String, url: String, cookieHeader: String?, formBody: String?, headers: Map<String, String>) -> HttpFetchOutcome)? = null
 ) {
     constructor(
         context: Context,
@@ -92,7 +100,23 @@ class PppoeClientListSyncService(
                 cookieSaver = ::defaultWebViewCookieSaver
             )
         },
-        monitoringEndpointUrl = UrlPolicy.ACTIVE_MONITORING_URL
+        monitoringEndpointUrl = UrlPolicy.ACTIVE_MONITORING_URL,
+        httpRequester = { method, targetUrl, cookieHeader, formBody, extraHeaders ->
+            val webUa = runCatching { WebSettings.getDefaultUserAgent(context.applicationContext) }
+                .getOrNull()
+                .orEmpty()
+                .ifBlank { DEFAULT_BROWSER_USER_AGENT }
+            executeHttpsRequestWithRedirects(
+                method = method,
+                url = targetUrl,
+                initialCookieHeader = cookieHeader,
+                formBody = formBody,
+                extraHeaders = extraHeaders,
+                userAgent = webUa,
+                cookieProvider = ::defaultWebViewCookieProvider,
+                cookieSaver = ::defaultWebViewCookieSaver
+            )
+        }
     )
 
     private val syncMutex = Mutex()
@@ -110,6 +134,21 @@ class PppoeClientListSyncService(
         }
 
         if (fetchOutcome.subscribers.isNotEmpty()) {
+            val incompleteReason = resolveIncompleteEndpointSnapshotReason(
+                isComplete = fetchOutcome.isComplete,
+                completenessReason = fetchOutcome.completenessReason,
+                subscriberCount = fetchOutcome.subscribers.size
+            )
+            if (incompleteReason != null) {
+                val combinedErr = fetchOutcome.errorMessage
+                    ?.takeIf { it.isNotBlank() && !it.equals(incompleteReason, ignoreCase = true) }
+                    ?.let { "$incompleteReason ($it)" }
+                    ?: incompleteReason
+                return EndpointFetchResult(
+                    needsPanelLogin = fetchOutcome.sessionExpiredMidPagination,
+                    errorMessage = combinedErr
+                )
+            }
             return EndpointFetchResult(
                 subscribers = fetchOutcome.subscribers,
                 usedWebViewFallback = false
@@ -198,14 +237,14 @@ class PppoeClientListSyncService(
             fallbackSnapshot != null &&
             fallbackSnapshot.hasActiveMonitoringSnapshot &&
             fallbackSnapshot.activeMonitoringEntries.isNotEmpty()
-        if (result.success && hasUsableFallbackMonitoring && fallbackSnapshot != null) {
+        if (result.syncedCount > 0 && hasUsableFallbackMonitoring && fallbackSnapshot != null) {
             val monOnly = fallbackSnapshot.copy(
                 subscribers = emptyList(),
                 isAuthoritativeClientList = false
             )
             localStore.applyAutoSyncSnapshot(monOnly, fallbackPortalPassword)
             adminSyncRepository?.syncAutoCapturedSnapshotToCloud(monOnly, fallbackPortalPassword)
-        } else if (result.success && monitoringEndpointUrl.isNotBlank()) {
+        } else if (result.syncedCount > 0 && monitoringEndpointUrl.isNotBlank()) {
             var monEntries = runCatching {
                 fetchMonitoringEntriesFromEndpoint(monitoringEndpointUrl)
             }.getOrElse { err ->
@@ -213,7 +252,11 @@ class PppoeClientListSyncService(
                 emptyList()
             }
             val needsTelemetryEnrichment = monEntries.isEmpty() ||
-                monEntries.any { it.isConnected && (it.pingDetails.isBlank() || (it.rxRate.isBlank() && it.txRate.isBlank())) }
+                monEntries.any {
+                    com.example.admin.PppoeDashboardViewModel.classifyMonitoringStatus(it.monitoringStatus) ==
+                        com.example.admin.PppoeDashboardViewModel.MonitoringClassification.ONLINE &&
+                        (it.pingDetails.isBlank() || (it.rxRate.isBlank() && it.txRate.isBlank()))
+                }
             if (needsTelemetryEnrichment && monitoringWebViewFallback != null) {
                 val webEntries = runCatching {
                     monitoringWebViewFallback()
@@ -231,6 +274,10 @@ class PppoeClientListSyncService(
                         val merged = monEntries.map { httpEntry ->
                             val k = MainPanelDomBridge.normalizeSubscriberKey(httpEntry.subscriberId)
                             val w = webByKey[k] ?: return@map httpEntry
+                            val mergedStatus = w.monitoringStatus.ifBlank { httpEntry.monitoringStatus }
+                            val mergedConnected =
+                                com.example.admin.PppoeDashboardViewModel.classifyMonitoringStatus(mergedStatus) ==
+                                    com.example.admin.PppoeDashboardViewModel.MonitoringClassification.ONLINE
                             httpEntry.copy(
                                 customerName = httpEntry.customerName.ifBlank { w.customerName },
                                 packageName = httpEntry.packageName.ifBlank { w.packageName },
@@ -242,8 +289,8 @@ class PppoeClientListSyncService(
                                 rxTotal = w.rxTotal.ifBlank { httpEntry.rxTotal },
                                 txTotal = w.txTotal.ifBlank { httpEntry.txTotal },
                                 nasInterface = w.nasInterface.ifBlank { httpEntry.nasInterface },
-                                isConnected = w.isConnected,
-                                monitoringStatus = w.monitoringStatus.ifBlank { httpEntry.monitoringStatus },
+                                isConnected = mergedConnected,
+                                monitoringStatus = mergedStatus,
                                 pingDetails = w.pingDetails.ifBlank { httpEntry.pingDetails }
                             )
                         }.toMutableList()
@@ -356,15 +403,20 @@ class PppoeClientListSyncService(
             includeAtomicPppoeUsers = syncPppoeUsersCollection
         )
 
+        val cloudError = resolveCustomerCloudSyncError(
+            adminSyncRepositoryPresent = adminSyncRepository != null,
+            cloudOutcome = cloudOutcome
+        )
+
         return PppoeEndpointSyncResult(
-            success = true,
+            success = cloudError == null,
             syncedCount = applyResult.totalSubscribersSynced,
             clearedFirestoreCache = firestoreClearResult.isSuccess,
             clearedLocalCache = true,
             cloudUploadedCount = cloudOutcome?.uploadedSubscribers ?: 0,
             needsAdminGoogleAuth = cloudOutcome?.needsAdminAuth ?: false,
             usedWebViewFallback = usedWebViewFallback,
-            errorMessage = cloudOutcome?.errorMessage
+            errorMessage = cloudError
         )
     }
 
@@ -372,46 +424,223 @@ class PppoeClientListSyncService(
         val subscribers: List<ExtractedMainPanelSubscriber> = emptyList(),
         val needsPanelLogin: Boolean = false,
         val hitRedirectLoop: Boolean = false,
-        val errorMessage: String? = null
+        val errorMessage: String? = null,
+        val isComplete: Boolean = true,
+        val completenessReason: String = "COMPLETE",
+        val pagesFetched: Int = 0,
+        val expectedPages: Int = 0,
+        val rowsParsed: Int = 0,
+        val uniqueSubscribers: Int = 0,
+        val truncatedAtPageLimit: Boolean = false,
+        val sessionExpiredMidPagination: Boolean = false
     )
+
+    private data class DataTableAjaxQueueItem(
+        val url: String,
+        val isAjax: Boolean = false,
+        val method: String = "GET",
+        val refererUrl: String = ENDPOINT_URL,
+        val csrfToken: String = "",
+        val draw: Int = 1,
+        val start: Int = 0,
+        val length: Int = 100,
+        val cumulativeRawRows: Int = 0,
+        val visitedKey: String = url
+    )
+
+    private data class DataTableAjaxFetchResult(
+        val outcome: HttpFetchOutcome,
+        val usedMethod: String
+    )
+
+    private suspend fun fetchDataTableAjaxPage(
+        url: String,
+        method: String,
+        refererUrl: String,
+        csrfToken: String,
+        draw: Int,
+        start: Int,
+        length: Int,
+        isMonitoring: Boolean
+    ): DataTableAjaxFetchResult {
+        val targetParsed = runCatching { URL(url) }.getOrNull()
+            ?: return DataTableAjaxFetchResult(
+                HttpFetchOutcome(finalUrl = url, statusCode = -1, errorMessage = "Invalid AJAX URL"),
+                "GET"
+            )
+        val refererParsed = runCatching { URL(refererUrl) }.getOrNull()
+        val sameHost = refererParsed != null && targetParsed.host.equals(refererParsed.host, ignoreCase = true)
+        if (!UrlPolicy.isAllowedHttpsUrl(url) || !UrlPolicy.isTrustedHost(targetParsed.host) || !sameHost) {
+            return DataTableAjaxFetchResult(
+                HttpFetchOutcome(finalUrl = url, statusCode = -1, errorMessage = "Blocked cross-origin AJAX URL"),
+                "GET"
+            )
+        }
+        val pathSafe = if (isMonitoring) {
+            isSafeReadOnlyMonitoringPath(targetParsed.path)
+        } else {
+            isSafeReadOnlyClientPath(targetParsed.path)
+        }
+        if (!pathSafe) {
+            return DataTableAjaxFetchResult(
+                HttpFetchOutcome(finalUrl = url, statusCode = -1, errorMessage = "Blocked non-read-only AJAX path"),
+                "GET"
+            )
+        }
+
+        val origin = "${refererParsed!!.protocol}://${refererParsed.authority}"
+        val pairs = mutableListOf(
+            "draw" to draw.toString(),
+            "start" to start.toString(),
+            "length" to length.toString(),
+            "search[value]" to "",
+            "search[regex]" to "false",
+            "sEcho" to draw.toString(),
+            "iDisplayStart" to start.toString(),
+            "iDisplayLength" to length.toString(),
+            "sSearch" to ""
+        )
+        fun encodePairs(extraPairs: List<Pair<String, String>>): String =
+            (pairs + extraPairs).joinToString("&") { (k, v) ->
+                "${URLEncoder.encode(k, "UTF-8")}=${URLEncoder.encode(v, "UTF-8")}"
+            }
+
+        val urlWithParams = buildString {
+            append(url)
+            append(if (url.contains("?")) "&" else "?")
+            append(encodePairs(emptyList()))
+        }
+        val postBody = encodePairs(
+            if (csrfToken.isNotBlank()) listOf("__RequestVerificationToken" to csrfToken) else emptyList()
+        )
+        val extraHeaders = buildMap {
+            put("X-Requested-With", "XMLHttpRequest")
+            put("Referer", refererUrl)
+            put("Origin", origin)
+            put("Accept", "application/json, text/javascript, text/html;q=0.8, */*;q=0.1")
+            if (csrfToken.isNotBlank()) {
+                put("RequestVerificationToken", csrfToken)
+            }
+        }
+
+        val dispatchRequest: suspend (String, String, String?) -> HttpFetchOutcome = { reqMethod, reqUrl, body ->
+            val cookies = runCatching { cookieProvider(reqUrl) }.getOrNull()
+            val requester = httpRequester
+            if (requester != null) {
+                requester(reqMethod, reqUrl, cookies, body, extraHeaders)
+            } else if (reqMethod.equals("GET", ignoreCase = true)) {
+                htmlFetcher(reqUrl, cookies)
+            } else {
+                // Unit tests that supply only htmlFetcher without httpRequester cannot execute POST;
+                // return 405 so fallback tries GET with DataTables params cleanly.
+                HttpFetchOutcome(finalUrl = reqUrl, statusCode = 405, errorMessage = "POST not handled by GET fetcher")
+            }
+        }
+
+        val attempts: List<Pair<String, suspend () -> HttpFetchOutcome>> = buildList {
+            if (method.equals("POST", ignoreCase = true)) {
+                add("POST" to suspend { dispatchRequest("POST", url, postBody) })
+                add("GET" to suspend { dispatchRequest("GET", urlWithParams, null) })
+            } else {
+                add("GET" to suspend { dispatchRequest("GET", urlWithParams, null) })
+                add("POST" to suspend { dispatchRequest("POST", url, postBody) })
+            }
+            if (start == 0) {
+                add("GET" to suspend { dispatchRequest("GET", url, null) })
+            }
+        }
+
+        var lastResult: DataTableAjaxFetchResult? = null
+        for ((usedMethod, runner) in attempts) {
+            val outcome = runner()
+            val cleaned = SCRIPT_STYLE_COMMENT_REGEX.replace(outcome.body, " ")
+            val isLoginHtml = !outcome.contentType.contains("json", ignoreCase = true) &&
+                PASSWORD_INPUT_REGEX.containsMatchIn(cleaned)
+            if (outcome.redirectedToLogin || isLoginHtml) {
+                return DataTableAjaxFetchResult(outcome.copy(redirectedToLogin = true), usedMethod)
+            }
+            lastResult = DataTableAjaxFetchResult(outcome, usedMethod)
+            if (outcome.errorMessage == null && outcome.statusCode in 200..299 && outcome.body.isNotBlank()) {
+                return lastResult
+            }
+        }
+        return lastResult ?: DataTableAjaxFetchResult(
+            HttpFetchOutcome(finalUrl = url, statusCode = -1, errorMessage = "AJAX request failed"),
+            method
+        )
+    }
 
     private suspend fun fetchAllPagesFromEndpoint(endpointUrl: String): EndpointFetchSummary {
         val visited = linkedSetOf<String>()
-        val queue = ArrayDeque<String>()
-        queue.add(endpointUrl)
+        val discovered = linkedSetOf<String>()
+        val queue = ArrayDeque<DataTableAjaxQueueItem>()
+        discovered.add(endpointUrl)
+        queue.add(DataTableAjaxQueueItem(url = endpointUrl, visitedKey = endpointUrl))
 
         val combinedByKey = linkedMapOf<String, ExtractedMainPanelSubscriber>()
         var anyLoginDetected = false
         var anyRedirectLoop = false
+        var anyPageError = false
+        var sessionExpiredMidPagination = false
+        var truncatedAtPageLimit = false
         var lastError: String? = null
         var pagesFetched = 0
+        var rowsParsed = 0
+        var expectedTotalEntries = 0
+        var fallbackClientHeaders: List<String> = emptyList()
+        var page1CsrfToken = ""
 
-        while (queue.isNotEmpty() && pagesFetched < MAX_PAGINATION_PAGES) {
-            val targetUrl = queue.removeFirst()
-            if (!visited.add(targetUrl)) continue
-            if (!UrlPolicy.isAllowedHttpsUrl(targetUrl)) continue
-            val host = runCatching { Uri.parse(targetUrl).host.orEmpty() }.getOrDefault("")
+        while (queue.isNotEmpty()) {
+            if (pagesFetched >= MAX_PAGINATION_PAGES) {
+                truncatedAtPageLimit = true
+                lastError = lastError ?: "Client list pagination truncated at $MAX_PAGINATION_PAGES pages."
+                break
+            }
+            val item = queue.removeFirst()
+            if (!visited.add(item.visitedKey)) continue
+            if (!UrlPolicy.isAllowedHttpsUrl(item.url)) continue
+            val host = runCatching { Uri.parse(item.url).host.orEmpty() }.getOrDefault("")
             if (!UrlPolicy.isTrustedHost(host)) continue
 
-            val cookies = runCatching { cookieProvider(targetUrl) }.getOrNull()
-            val outcome = htmlFetcher(targetUrl, cookies)
+            val (outcome, resolvedMethod) = if (item.isAjax) {
+                val ajaxRes = fetchDataTableAjaxPage(
+                    url = item.url,
+                    method = item.method,
+                    refererUrl = item.refererUrl,
+                    csrfToken = item.csrfToken,
+                    draw = item.draw,
+                    start = item.start,
+                    length = item.length,
+                    isMonitoring = false
+                )
+                ajaxRes.outcome to ajaxRes.usedMethod
+            } else {
+                val cookies = runCatching { cookieProvider(item.url) }.getOrNull()
+                htmlFetcher(item.url, cookies) to "GET"
+            }
             pagesFetched++
 
             if (outcome.redirectedToLogin) {
                 anyLoginDetected = true
-                continue
+                if (combinedByKey.isNotEmpty()) {
+                    sessionExpiredMidPagination = true
+                }
+                break
             }
             if (outcome.hitRedirectLoop) {
                 anyRedirectLoop = true
+                anyPageError = true
                 lastError = outcome.errorMessage
                 continue
             }
             if (outcome.errorMessage != null) {
+                anyPageError = true
                 lastError = outcome.errorMessage
                 continue
             }
             if (outcome.statusCode !in 200..299 || outcome.body.isBlank()) {
-                lastError = "HTTP ${outcome.statusCode} while fetching $targetUrl"
+                anyPageError = true
+                lastError = "HTTP ${outcome.statusCode} while fetching ${item.url}"
                 continue
             }
 
@@ -420,46 +649,132 @@ class PppoeClientListSyncService(
                 trimmed.startsWith("[") ||
                 trimmed.startsWith("{")
             ) {
-                val jsonRows = parseClientListJson(outcome.body)
-                jsonRows.forEach { row ->
+                val jsonRes = parseClientListJsonWithDiagnostics(outcome.body, fallbackClientHeaders)
+                rowsParsed += jsonRes.rowsParsed
+                if (jsonRes.expectedTotalEntries > expectedTotalEntries) {
+                    expectedTotalEntries = jsonRes.expectedTotalEntries
+                }
+                var newUniqueAdded = 0
+                jsonRes.subscribers.forEach { row ->
                     val key = MainPanelDomBridge.normalizeSubscriberKey(row.subscriberId)
                     if (key.length >= 2 && !combinedByKey.containsKey(key)) {
                         combinedByKey[key] = row
+                        newUniqueAdded++
+                    }
+                }
+                if (item.isAjax) {
+                    val nextCumulative = item.cumulativeRawRows + jsonRes.rowsParsed
+                    val endpointExpected = maxOf(jsonRes.expectedTotalEntries, expectedTotalEntries)
+                    if (jsonRes.rowsParsed > 0 &&
+                        endpointExpected > nextCumulative &&
+                        (item.start == 0 || newUniqueAdded > 0)
+                    ) {
+                        val nextStart = item.start + jsonRes.rowsParsed
+                        val nextKey = "${item.url}#start=$nextStart"
+                        if (nextKey !in visited && discovered.add(nextKey)) {
+                            queue.add(
+                                DataTableAjaxQueueItem(
+                                    url = item.url,
+                                    isAjax = true,
+                                    method = resolvedMethod,
+                                    refererUrl = item.refererUrl,
+                                    csrfToken = item.csrfToken,
+                                    draw = item.draw + 1,
+                                    start = nextStart,
+                                    length = jsonRes.rowsParsed,
+                                    cumulativeRawRows = nextCumulative,
+                                    visitedKey = nextKey
+                                )
+                            )
+                        }
                     }
                 }
                 continue
             }
 
-            val parsedPage = parseClientListHtml(outcome.body, outcome.finalUrl.ifBlank { targetUrl })
+            val resolvedBaseUrl = outcome.finalUrl.ifBlank { item.url }
+            if (fallbackClientHeaders.isEmpty()) {
+                fallbackClientHeaders = extractTableHeaderLabels(outcome.body, CLIENT_TABLE_IDS)
+            }
+            val pageCsrf = extractRequestVerificationToken(outcome.body)
+            if (pageCsrf.isNotBlank() && page1CsrfToken.isBlank()) {
+                page1CsrfToken = pageCsrf
+            }
+
+            val parsedPage = parseClientListHtml(outcome.body, resolvedBaseUrl)
             if (parsedPage.isLoginPage) {
                 anyLoginDetected = true
-                continue
+                if (combinedByKey.isNotEmpty()) {
+                    sessionExpiredMidPagination = true
+                }
+                break
             }
+            if (parsedPage.expectedTotalEntries > expectedTotalEntries) {
+                expectedTotalEntries = parsedPage.expectedTotalEntries
+            }
+            rowsParsed += parsedPage.subscribers.size
             parsedPage.subscribers.forEach { row ->
                 val key = MainPanelDomBridge.normalizeSubscriberKey(row.subscriberId)
                 if (key.length >= 2 && !combinedByKey.containsKey(key)) {
                     combinedByKey[key] = row
                 }
             }
-            if (parsedPage.subscribers.isEmpty()) {
-                extractDataTableAjaxUrls(outcome.body, outcome.finalUrl.ifBlank { targetUrl }).forEach { ajaxUrl ->
-                    if (ajaxUrl !in visited && queue.size < MAX_PAGINATION_PAGES) {
-                        queue.add(ajaxUrl)
+            if (parsedPage.subscribers.isEmpty() ||
+                (parsedPage.expectedTotalEntries > parsedPage.subscribers.size && parsedPage.paginationUrls.isEmpty())
+            ) {
+                extractDataTableAjaxRequests(outcome.body, resolvedBaseUrl, isMonitoring = false).forEach { spec ->
+                    val ajaxKey = "${spec.url}#start=0"
+                    if (ajaxKey !in visited && discovered.add(ajaxKey)) {
+                        queue.add(
+                            DataTableAjaxQueueItem(
+                                url = spec.url,
+                                isAjax = true,
+                                method = spec.method,
+                                refererUrl = resolvedBaseUrl,
+                                csrfToken = pageCsrf.ifBlank { page1CsrfToken },
+                                draw = 1,
+                                start = 0,
+                                length = 100,
+                                cumulativeRawRows = 0,
+                                visitedKey = ajaxKey
+                            )
+                        )
                     }
                 }
             }
             parsedPage.paginationUrls.forEach { nextUrl ->
-                if (nextUrl !in visited && queue.size < MAX_PAGINATION_PAGES) {
-                    queue.add(nextUrl)
+                if (nextUrl !in visited && discovered.add(nextUrl)) {
+                    queue.add(DataTableAjaxQueueItem(url = nextUrl, visitedKey = nextUrl))
                 }
             }
         }
+
+        val completenessReason = when {
+            sessionExpiredMidPagination -> "SESSION_EXPIRED_MID_PAGINATION"
+            anyLoginDetected && combinedByKey.isEmpty() -> "PANEL_LOGIN_REQUIRED"
+            truncatedAtPageLimit -> "CLIENT_PAGINATION_TRUNCATED"
+            anyPageError -> "CLIENT_PAGE_FETCH_ERROR"
+            combinedByKey.isEmpty() -> "EMPTY_CLIENT_LIST"
+            expectedTotalEntries > combinedByKey.size -> "ENTRY_COUNT_BELOW_EXPECTED"
+            else -> "COMPLETE"
+        }
+        val isComplete = completenessReason == "COMPLETE"
 
         return EndpointFetchSummary(
             subscribers = combinedByKey.values.toList(),
             needsPanelLogin = anyLoginDetected && combinedByKey.isEmpty(),
             hitRedirectLoop = anyRedirectLoop && combinedByKey.isEmpty(),
-            errorMessage = lastError
+            errorMessage = lastError ?: if (completenessReason == "ENTRY_COUNT_BELOW_EXPECTED") {
+                "Parsed ${combinedByKey.size} subscribers, fewer than panel total $expectedTotalEntries."
+            } else null,
+            isComplete = isComplete,
+            completenessReason = completenessReason,
+            pagesFetched = pagesFetched,
+            expectedPages = discovered.size,
+            rowsParsed = rowsParsed,
+            uniqueSubscribers = combinedByKey.size,
+            truncatedAtPageLimit = truncatedAtPageLimit,
+            sessionExpiredMidPagination = sessionExpiredMidPagination
         )
     }
 
@@ -472,20 +787,36 @@ class PppoeClientListSyncService(
         if (!UrlPolicy.isTrustedHost(host)) return emptyList()
 
         val visited = linkedSetOf<String>()
-        val queue = ArrayDeque<String>()
-        queue.add(targetUrl)
+        val queue = ArrayDeque<DataTableAjaxQueueItem>()
+        queue.add(DataTableAjaxQueueItem(url = targetUrl, refererUrl = targetUrl, visitedKey = targetUrl))
         val combinedByKey = linkedMapOf<String, ActiveMonitoringEntry>()
         var pages = 0
+        var monHeaders: List<String> = emptyList()
+        var monCsrfToken = ""
 
         while (queue.isNotEmpty() && pages < MAX_PAGINATION_PAGES) {
-            val url = queue.removeFirst()
-            if (!visited.add(url)) continue
-            if (!UrlPolicy.isAllowedHttpsUrl(url)) continue
-            val uHost = runCatching { Uri.parse(url).host.orEmpty() }.getOrDefault("")
+            val item = queue.removeFirst()
+            if (!visited.add(item.visitedKey)) continue
+            if (!UrlPolicy.isAllowedHttpsUrl(item.url)) continue
+            val uHost = runCatching { Uri.parse(item.url).host.orEmpty() }.getOrDefault("")
             if (!UrlPolicy.isTrustedHost(uHost)) continue
 
-            val cookies = runCatching { cookieProvider(url) }.getOrNull()
-            val outcome = htmlFetcher(url, cookies)
+            val (outcome, resolvedMethod) = if (item.isAjax) {
+                val res = fetchDataTableAjaxPage(
+                    url = item.url,
+                    method = item.method,
+                    refererUrl = item.refererUrl,
+                    csrfToken = item.csrfToken,
+                    draw = item.draw,
+                    start = item.start,
+                    length = item.length,
+                    isMonitoring = true
+                )
+                res.outcome to res.usedMethod
+            } else {
+                val cookies = runCatching { cookieProvider(item.url) }.getOrNull()
+                htmlFetcher(item.url, cookies) to "GET"
+            }
             pages++
             if (outcome.redirectedToLogin || outcome.errorMessage != null) continue
             if (outcome.statusCode !in 200..299 || outcome.body.isBlank()) continue
@@ -495,16 +826,55 @@ class PppoeClientListSyncService(
                 trimmed.startsWith("[") ||
                 trimmed.startsWith("{")
             ) {
-                parseMonitoringJson(outcome.body).forEach { entry ->
+                val monPage = parseMonitoringJsonPage(outcome.body, monHeaders)
+                var newAdded = 0
+                monPage.entries.forEach { entry ->
                     val key = MainPanelDomBridge.normalizeSubscriberKey(entry.subscriberId)
                     if (key.length >= 2 && !combinedByKey.containsKey(key)) {
                         combinedByKey[key] = entry
+                        newAdded++
+                    }
+                }
+                if (item.isAjax) {
+                    val nextCumul = item.cumulativeRawRows + monPage.rowsParsed
+                    if (monPage.rowsParsed > 0 &&
+                        monPage.expectedTotalEntries > nextCumul &&
+                        (item.start == 0 || newAdded > 0) &&
+                        queue.size < MAX_PAGINATION_PAGES
+                    ) {
+                        val nextStart = item.start + monPage.rowsParsed
+                        val nextKey = "${item.url}#start=$nextStart"
+                        if (nextKey !in visited) {
+                            queue.add(
+                                DataTableAjaxQueueItem(
+                                    url = item.url,
+                                    isAjax = true,
+                                    method = resolvedMethod,
+                                    refererUrl = item.refererUrl,
+                                    csrfToken = item.csrfToken,
+                                    draw = item.draw + 1,
+                                    start = nextStart,
+                                    length = monPage.rowsParsed,
+                                    cumulativeRawRows = nextCumul,
+                                    visitedKey = nextKey
+                                )
+                            )
+                        }
                     }
                 }
                 continue
             }
 
-            val parsedMon = parseMonitoringHtml(outcome.body, outcome.finalUrl.ifBlank { url })
+            val resolvedUrl = outcome.finalUrl.ifBlank { item.url }
+            if (monHeaders.isEmpty()) {
+                monHeaders = extractTableHeaderLabels(outcome.body, MONITORING_TABLE_IDS)
+            }
+            val csrf = extractRequestVerificationToken(outcome.body)
+            if (csrf.isNotBlank() && monCsrfToken.isBlank()) {
+                monCsrfToken = csrf
+            }
+
+            val parsedMon = parseMonitoringHtml(outcome.body, resolvedUrl)
             if (parsedMon.isLoginPage) continue
             parsedMon.entries.forEach { entry ->
                 val key = MainPanelDomBridge.normalizeSubscriberKey(entry.subscriberId)
@@ -513,15 +883,29 @@ class PppoeClientListSyncService(
                 }
             }
             if (parsedMon.entries.isEmpty()) {
-                extractDataTableAjaxUrls(outcome.body, outcome.finalUrl.ifBlank { url }).forEach { ajaxUrl ->
-                    if (ajaxUrl !in visited && queue.size < MAX_PAGINATION_PAGES) {
-                        queue.add(ajaxUrl)
+                extractDataTableAjaxRequests(outcome.body, resolvedUrl, isMonitoring = true).forEach { spec ->
+                    val ajaxKey = "${spec.url}#start=0"
+                    if (ajaxKey !in visited && queue.size < MAX_PAGINATION_PAGES) {
+                        queue.add(
+                            DataTableAjaxQueueItem(
+                                url = spec.url,
+                                isAjax = true,
+                                method = spec.method,
+                                refererUrl = resolvedUrl,
+                                csrfToken = csrf.ifBlank { monCsrfToken },
+                                draw = 1,
+                                start = 0,
+                                length = 200,
+                                cumulativeRawRows = 0,
+                                visitedKey = ajaxKey
+                            )
+                        )
                     }
                 }
             }
             parsedMon.paginationUrls.forEach { nextUrl ->
                 if (nextUrl !in visited && queue.size < MAX_PAGINATION_PAGES) {
-                    queue.add(nextUrl)
+                    queue.add(DataTableAjaxQueueItem(url = nextUrl, refererUrl = resolvedUrl, visitedKey = nextUrl))
                 }
             }
         }
@@ -553,7 +937,11 @@ class PppoeClientListSyncService(
         }
         var usedWebView = false
         val needsTelemetryEnrichment = entries.isEmpty() ||
-            entries.any { it.isConnected && (it.pingDetails.isBlank() || (it.rxRate.isBlank() && it.txRate.isBlank())) }
+            entries.any {
+                com.example.admin.PppoeDashboardViewModel.classifyMonitoringStatus(it.monitoringStatus) ==
+                    com.example.admin.PppoeDashboardViewModel.MonitoringClassification.ONLINE &&
+                    (it.pingDetails.isBlank() || (it.rxRate.isBlank() && it.txRate.isBlank()))
+            }
         if (needsTelemetryEnrichment && webViewMonitoringFetcher != null) {
             val webEntries = runCatching {
                 webViewMonitoringFetcher()
@@ -572,6 +960,10 @@ class PppoeClientListSyncService(
                     val merged = entries.map { httpEntry ->
                         val k = MainPanelDomBridge.normalizeSubscriberKey(httpEntry.subscriberId)
                         val w = webByKey[k] ?: return@map httpEntry
+                        val mergedStatus = w.monitoringStatus.ifBlank { httpEntry.monitoringStatus }
+                        val mergedConnected =
+                            com.example.admin.PppoeDashboardViewModel.classifyMonitoringStatus(mergedStatus) ==
+                                com.example.admin.PppoeDashboardViewModel.MonitoringClassification.ONLINE
                         httpEntry.copy(
                             customerName = httpEntry.customerName.ifBlank { w.customerName },
                             packageName = httpEntry.packageName.ifBlank { w.packageName },
@@ -583,8 +975,8 @@ class PppoeClientListSyncService(
                             rxTotal = w.rxTotal.ifBlank { httpEntry.rxTotal },
                             txTotal = w.txTotal.ifBlank { httpEntry.txTotal },
                             nasInterface = w.nasInterface.ifBlank { httpEntry.nasInterface },
-                            isConnected = w.isConnected,
-                            monitoringStatus = w.monitoringStatus.ifBlank { httpEntry.monitoringStatus },
+                            isConnected = mergedConnected,
+                            monitoringStatus = mergedStatus,
                             pingDetails = w.pingDetails.ifBlank { httpEntry.pingDetails }
                         )
                     }.toMutableList()
@@ -652,6 +1044,69 @@ class PppoeClientListSyncService(
             "^(total\\s|grand\\s*total|showing\\s+\\d+|no\\s+data\\s+available|no\\s+matching\\s+records)",
             RegexOption.IGNORE_CASE
         )
+        private val BLOCKED_PANEL_ACTION_REGEX = Regex(
+            "(?i)(?:^|/)(?:individualmacaddresscheck|macaddresscheck|maccheck|details|edit|update|delete|remove|create|add|reset|disable|enable|suspend|activate|changepackage|packagechange|sendsms|scheduler|monthlybill(?:generation(?:async)?)?|fixer|export|print|invoice|checkduplicate|validation|verify|kick|disconnect|login|logout|logoff|logon)(?:/|$)"
+        )
+
+        internal fun resolveIncompleteEndpointSnapshotReason(
+            isComplete: Boolean,
+            completenessReason: String,
+            subscriberCount: Int
+        ): String? {
+            if (subscriberCount <= 0 || isComplete) return null
+            return when (completenessReason.trim().uppercase(Locale.US)) {
+                "SESSION_EXPIRED_MID_PAGINATION" ->
+                    "ISP Panel session expired mid-pagination ($subscriberCount partial rows); previous valid snapshot preserved."
+                "CLIENT_PAGINATION_TRUNCATED" ->
+                    "ISP Panel client pagination exceeded limit ($subscriberCount partial rows); previous valid snapshot preserved."
+                "CLIENT_PAGE_FETCH_ERROR" ->
+                    "ISP Panel page fetch failed mid-pagination ($subscriberCount partial rows); previous valid snapshot preserved."
+                "ENTRY_COUNT_BELOW_EXPECTED" ->
+                    "ISP Panel returned fewer rows ($subscriberCount) than reported panel total; previous valid snapshot preserved."
+                else ->
+                    "Incomplete ISP Panel snapshot (${completenessReason.ifBlank { "PARTIAL" }}, $subscriberCount partial rows); previous valid snapshot preserved."
+            }
+        }
+
+        internal fun resolveCustomerCloudSyncError(
+            adminSyncRepositoryPresent: Boolean,
+            cloudOutcome: AdminSyncRepository.CloudAutoSyncOutcome?
+        ): String? = when {
+            !adminSyncRepositoryPresent || cloudOutcome == null ->
+                "Customer cloud sync repository is unavailable; records were not synced to Rocket Care."
+            cloudOutcome.needsAdminAuth ->
+                cloudOutcome.errorMessage?.takeIf { it.isNotBlank() }
+                    ?: "Admin Google Sign-In required before syncing subscribers to Rocket Care."
+            !cloudOutcome.errorMessage.isNullOrBlank() ->
+                cloudOutcome.errorMessage
+            else -> null
+        }
+
+        internal fun isSafeReadOnlyClientPath(pathname: String): Boolean {
+            val lower = pathname.trim().lowercase(Locale.US)
+            if (lower.isBlank() || BLOCKED_PANEL_ACTION_REGEX.containsMatchIn(lower)) return false
+            if (lower.contains("login") || lower.contains("logout") || lower.contains("logoff")) return false
+            return lower == "/macresellerclient" ||
+                lower == "/macresellerclient/" ||
+                lower == "/client" ||
+                lower == "/client/" ||
+                Regex("^/(?:macresellerclient|client)/(?:index|list|clientlist|clients|allclients|getclient[a-z0-9_-]*|loadclient[a-z0-9_-]*|getlegacyclients[a-z0-9_-]*|fetchclient[a-z0-9_-]*|ajax[a-z0-9_-]*|data[a-z0-9_-]*)/?$", RegexOption.IGNORE_CASE)
+                    .matches(lower) ||
+                Regex("(?:^|/)(?:getclient[a-z0-9_-]*|loadclient[a-z0-9_-]*|clientlist|getlegacyclients[a-z0-9_-]*|ajaxcustomer[a-z0-9_-]*|ajaxclient[a-z0-9_-]*)/?$", RegexOption.IGNORE_CASE)
+                    .containsMatchIn(lower)
+        }
+
+        internal fun isSafeReadOnlyMonitoringPath(pathname: String): Boolean {
+            val lower = pathname.trim().lowercase(Locale.US)
+            if (lower.isBlank() || BLOCKED_PANEL_ACTION_REGEX.containsMatchIn(lower)) return false
+            if (lower.contains("login") || lower.contains("logout") || lower.contains("logoff")) return false
+            return lower == "/macresellermonitoring" ||
+                lower == "/macresellermonitoring/" ||
+                Regex("^/macresellermonitoring/(?:index|list|monitoring|active|online|getonline[a-z0-9_-]*|getactive[a-z0-9_-]*|loadmonitoring[a-z0-9_-]*|getmonitoring[a-z0-9_-]*|ajax[a-z0-9_-]*|data[a-z0-9_-]*)/?$", RegexOption.IGNORE_CASE)
+                    .matches(lower) ||
+                Regex("(?:^|/)(?:getonline[a-z0-9_-]*|getactive[a-z0-9_-]*|loadmonitoring[a-z0-9_-]*|getmonitoring[a-z0-9_-]*|ajaxmonitoring[a-z0-9_-]*|ajaxonline[a-z0-9_-]*)/?$", RegexOption.IGNORE_CASE)
+                    .containsMatchIn(lower)
+        }
 
         private fun defaultWebViewCookieProvider(url: String): String? = runCatching {
             CookieManager.getInstance()?.getCookie(url)
@@ -720,11 +1175,35 @@ class PppoeClientListSyncService(
             cookieProvider: (String) -> String? = ::defaultWebViewCookieProvider,
             cookieSaver: (String, String) -> Unit = ::defaultWebViewCookieSaver,
             openConnection: (String) -> HttpURLConnection = { target -> URL(target).openConnection() as HttpURLConnection }
+        ): HttpFetchOutcome = executeHttpsRequestWithRedirects(
+            method = "GET",
+            url = url,
+            initialCookieHeader = initialCookieHeader,
+            formBody = null,
+            extraHeaders = emptyMap(),
+            userAgent = userAgent,
+            cookieProvider = cookieProvider,
+            cookieSaver = cookieSaver,
+            openConnection = openConnection
+        )
+
+        internal suspend fun executeHttpsRequestWithRedirects(
+            method: String,
+            url: String,
+            initialCookieHeader: String?,
+            formBody: String? = null,
+            extraHeaders: Map<String, String> = emptyMap(),
+            userAgent: String = DEFAULT_BROWSER_USER_AGENT,
+            cookieProvider: (String) -> String? = ::defaultWebViewCookieProvider,
+            cookieSaver: (String, String) -> Unit = ::defaultWebViewCookieSaver,
+            openConnection: (String) -> HttpURLConnection = { target -> URL(target).openConnection() as HttpURLConnection }
         ): HttpFetchOutcome = withContext(Dispatchers.IO) {
             val cookieJar = linkedMapOf<String, String>()
             parseCookieHeaderIntoMap(initialCookieHeader, cookieJar)
 
             var currentUrl = url
+            var currentMethod = method.uppercase(Locale.US).ifBlank { "GET" }
+            var currentBody = if (currentMethod == "POST") formBody else null
             var redirects = 0
             val visitedStates = hashSetOf<String>()
 
@@ -735,7 +1214,7 @@ class PppoeClientListSyncService(
                 hopCookies.putAll(cookieJar)
                 val effectiveCookieHeader = hopCookies.entries.joinToString("; ") { (k, v) -> "$k=$v" }
 
-                val hopSignature = "$currentUrl|$effectiveCookieHeader"
+                val hopSignature = "$currentMethod|$currentUrl|$effectiveCookieHeader"
                 if (!visitedStates.add(hopSignature)) {
                     return@withContext HttpFetchOutcome(
                         finalUrl = currentUrl,
@@ -753,7 +1232,7 @@ class PppoeClientListSyncService(
                     )
                 try {
                     conn.instanceFollowRedirects = false
-                    conn.requestMethod = "GET"
+                    conn.requestMethod = currentMethod
                     conn.connectTimeout = CONNECT_TIMEOUT_MS
                     conn.readTimeout = READ_TIMEOUT_MS
                     conn.useCaches = false
@@ -768,8 +1247,22 @@ class PppoeClientListSyncService(
                     ) {
                         conn.setRequestProperty("X-Requested-With", "XMLHttpRequest")
                     }
+                    extraHeaders.forEach { (key, value) ->
+                        if (key.isNotBlank() && value.isNotBlank()) {
+                            conn.setRequestProperty(key, value)
+                        }
+                    }
                     if (effectiveCookieHeader.isNotBlank()) {
                         conn.setRequestProperty("Cookie", effectiveCookieHeader)
+                    }
+                    if (currentMethod == "POST") {
+                        val payloadBytes = (currentBody ?: "").toByteArray(Charsets.UTF_8)
+                        conn.setRequestProperty("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8")
+                        conn.doOutput = true
+                        conn.outputStream.use { os ->
+                            os.write(payloadBytes)
+                            os.flush()
+                        }
                     }
 
                     val status = conn.responseCode
@@ -797,6 +1290,10 @@ class PppoeClientListSyncService(
                             )
                         }
                         currentUrl = resolved
+                        if (status != 307 && status != 308) {
+                            currentMethod = "GET"
+                            currentBody = null
+                        }
                         redirects++
                         continue
                     }
@@ -849,85 +1346,337 @@ class PppoeClientListSyncService(
                 cookieSaver = ::defaultWebViewCookieSaver
             )
 
-        fun parseClientListJson(rawJson: String): List<ExtractedMainPanelSubscriber> {
+        internal data class ClientListJsonParseOutcome(
+            val subscribers: List<ExtractedMainPanelSubscriber> = emptyList(),
+            val rowsParsed: Int = 0,
+            val expectedTotalEntries: Int = 0,
+            val headerFound: Boolean = false
+        )
+
+        internal data class MonitoringJsonParseOutcome(
+            val entries: List<ActiveMonitoringEntry> = emptyList(),
+            val rowsParsed: Int = 0,
+            val expectedTotalEntries: Int = 0
+        )
+
+        private val CLIENT_TABLE_IDS = listOf(
+            "tblMACResellerClients",
+            "tblClients",
+            "clientListTable",
+            "macResellerClientList",
+            "clientTable"
+        )
+
+        private val MONITORING_TABLE_IDS = listOf(
+            "adminOnlineClientMonitoringList",
+            "tblMACResellerMonitoring",
+            "macResellerMonitoringList",
+            "onlineClientMonitoringList",
+            "monitoringTable",
+            "example"
+        )
+
+        private fun normalizeHeaderKey(raw: String): String =
+            raw.lowercase(Locale.US).replace(Regex("[^a-z0-9]"), "")
+
+        internal fun extractRequestVerificationToken(html: String): String {
+            Regex("(?is)<input\\b([^>]*)>").findAll(html).forEach { match ->
+                val attrs = match.groupValues[1]
+                val name = Regex("(?is)\\bname\\s*=\\s*[\"']([^\"']+)[\"']").find(attrs)?.groupValues?.getOrNull(1).orEmpty()
+                if (name.equals("__RequestVerificationToken", ignoreCase = true)) {
+                    val value = Regex("(?is)\\bvalue\\s*=\\s*[\"']([^\"']*)[\"']").find(attrs)?.groupValues?.getOrNull(1).orEmpty()
+                    if (value.isNotBlank()) return value
+                }
+            }
+            return ""
+        }
+
+        internal fun extractExpectedTotalEntriesFromHtml(html: String): Int {
+            val showing = Regex("(?i)Showing\\s+\\d+\\s+to\\s+\\d+\\s+of\\s+([\\d,]+)\\s+entries")
+                .find(html)?.groupValues?.getOrNull(1)?.replace(",", "")?.toIntOrNull()
+            if (showing != null && showing > 0) return showing
+            val total = Regex("(?i)(?:Total\\s+Records|Total\\s+Clients|Total)\\s*[:=]\\s*([\\d,]+)")
+                .find(html)?.groupValues?.getOrNull(1)?.replace(",", "")?.toIntOrNull()
+            return total?.takeIf { it > 0 } ?: 0
+        }
+
+        internal fun extractTableHeaderLabels(
+            html: String,
+            expectedTableIds: List<String>
+        ): List<String> {
+            val tables = extractTopLevelTables(html)
+            val targetTable = tables.firstOrNull { tbl ->
+                val openTag = tbl.substringBefore('>')
+                val id = Regex("(?is)\\bid\\s*=\\s*[\"']([^\"']+)[\"']").find(openTag)?.groupValues?.getOrNull(1).orEmpty()
+                expectedTableIds.any { it.equals(id, ignoreCase = true) }
+            } ?: if (tables.any { Regex("(?is)\\bid\\s*=\\s*[\"'][^\"']+[\"']").containsMatchIn(it.substringBefore('>')) }) {
+                return emptyList()
+            } else {
+                tables.firstOrNull() ?: return emptyList()
+            }
+            val headers = extractHeaderCells(targetTable)
+            return headers.map { normalizeHeaderKey(it) }
+        }
+
+        private fun extractJsonColumnHeaders(
+            obj: JSONObject?,
+            fallbackHeaders: List<String>
+        ): List<String> {
+            val rawCols = obj?.optJSONArray("aoColumns") ?: obj?.optJSONArray("columns")
+            if (rawCols != null && rawCols.length() > 0) {
+                val labels = (0 until rawCols.length()).map { idx ->
+                    val col = rawCols.opt(idx)
+                    when (col) {
+                        is String -> normalizeHeaderKey(col)
+                        is JSONObject -> {
+                            val title = listOf("sTitle", "title", "header", "label", "mData", "data", "name")
+                                .firstNotNullOfOrNull { key -> col.optString(key).takeIf { it.isNotBlank() } }
+                                .orEmpty()
+                            normalizeHeaderKey(cleanHtmlText(title))
+                        }
+                        else -> ""
+                    }
+                }
+                if (labels.any { it.isNotBlank() }) return labels
+            }
+            return fallbackHeaders.map { normalizeHeaderKey(it) }
+        }
+
+        private fun extractExpectedTotalFromJson(obj: JSONObject?): Int {
+            if (obj == null) return 0
+            return listOf("recordsTotal", "iTotalRecords", "iTotalDisplayRecords", "recordsFiltered", "totalCount", "total")
+                .map { key -> obj.optInt(key, 0) }
+                .firstOrNull { it > 0 } ?: 0
+        }
+
+        private fun findNormalizedHeaderIndex(headers: List<String>, aliases: List<String>): Int {
+            for (alias in aliases) {
+                val idx = headers.indexOfFirst { it == alias }
+                if (idx >= 0) return idx
+            }
+            return -1
+        }
+
+        @JvmOverloads
+        fun parseClientListJson(
+            rawJson: String,
+            fallbackHeaders: List<String> = emptyList()
+        ): List<ExtractedMainPanelSubscriber> =
+            parseClientListJsonWithDiagnostics(rawJson, fallbackHeaders).subscribers
+
+        internal fun parseClientListJsonWithDiagnostics(
+            rawJson: String,
+            fallbackHeaders: List<String> = emptyList()
+        ): ClientListJsonParseOutcome {
             val trimmed = rawJson.trim()
+            val rootObj = if (trimmed.startsWith("{")) runCatching { JSONObject(trimmed) }.getOrNull() else null
             val arr = when {
                 trimmed.startsWith("[") -> runCatching { JSONArray(trimmed) }.getOrNull()
-                trimmed.startsWith("{") -> {
-                    val obj = runCatching { JSONObject(trimmed) }.getOrNull()
-                    obj?.optJSONArray("data")
-                        ?: obj?.optJSONArray("rows")
-                        ?: obj?.optJSONArray("clients")
-                        ?: obj?.optJSONArray("subscribers")
+                rootObj != null -> {
+                    rootObj.optJSONArray("data")
+                        ?: rootObj.optJSONArray("aaData")
+                        ?: rootObj.optJSONArray("rows")
+                        ?: rootObj.optJSONArray("clients")
+                        ?: rootObj.optJSONArray("subscribers")
                 }
                 else -> null
-            } ?: return emptyList()
+            } ?: return ClientListJsonParseOutcome(expectedTotalEntries = extractExpectedTotalFromJson(rootObj))
 
+            val expectedTotal = extractExpectedTotalFromJson(rootObj)
+            val resolvedHeaders = extractJsonColumnHeaders(rootObj, fallbackHeaders)
             val results = linkedMapOf<String, ExtractedMainPanelSubscriber>()
+            var headerFound = false
+            var rowsParsed = 0
+
+            val firstArrRow = (0 until arr.length()).firstNotNullOfOrNull { idx -> arr.optJSONArray(idx) }
+            if (firstArrRow != null) {
+                if (resolvedHeaders.isEmpty()) {
+                    return ClientListJsonParseOutcome(
+                        expectedTotalEntries = expectedTotal,
+                        headerFound = false
+                    )
+                }
+                val idxPass = resolvedHeaders.indexOfFirst {
+                    it.contains("pass") || it.contains("secret") || it == "pwd"
+                }
+                val idCandidates = resolvedHeaders.mapIndexed { idx, h -> if (idx == idxPass) "" else h }
+                val idxId = findNormalizedHeaderIndex(
+                    idCandidates,
+                    listOf("useridip", "usernameip", "useridandip", "pppoeidip", "pppoeid", "pppoeusername", "pppoeuser", "username", "userid", "idip", "loginid", "clientid", "id")
+                )
+                val idxName = findNormalizedHeaderIndex(
+                    resolvedHeaders,
+                    listOf("customername", "clientname", "fullname", "subscribername", "name", "customer", "client")
+                )
+                if (idxId < 0 && idxName < 0) {
+                    return ClientListJsonParseOutcome(expectedTotalEntries = expectedTotal, headerFound = false)
+                }
+                headerFound = true
+                val idxPhone = findNormalizedHeaderIndex(
+                    resolvedHeaders,
+                    listOf("phone", "mobile", "mobilenumber", "mobileno", "phonenumber", "contact", "contactnumber", "contactno", "cell", "cellno", "tel", "telephone")
+                )
+                val idxPkg = findNormalizedHeaderIndex(
+                    resolvedHeaders,
+                    listOf("package", "packagename", "plan", "bandwidth", "profile")
+                )
+                val idxFee = findNormalizedHeaderIndex(
+                    resolvedHeaders,
+                    listOf("monthlybill", "monthlyfee", "monthlyfeebdt", "mbill", "bill", "fee", "amount", "rate", "tariff")
+                )
+                val idxDue = findNormalizedHeaderIndex(
+                    resolvedHeaders,
+                    listOf("due", "dueamount", "dueamountbdt", "balance", "arrear")
+                )
+                val idxStatus = findNormalizedHeaderIndex(
+                    resolvedHeaders,
+                    listOf("mstatus", "mikrotikstatus", "status", "connectionstatus", "state")
+                )
+                val idxExpiry = findNormalizedHeaderIndex(
+                    resolvedHeaders,
+                    listOf("rdays", "rday", "remdays", "remainingday", "expirydate", "expiredate", "billingcycle", "validtill")
+                )
+                val idxZone = findNormalizedHeaderIndex(resolvedHeaders, listOf("zone", "zonearea", "area"))
+                val idxBox = findNormalizedHeaderIndex(resolvedHeaders, listOf("subzone", "subzonebox", "box", "tj", "olt"))
+                val idxConn = findNormalizedHeaderIndex(resolvedHeaders, listOf("connectiontype", "conntype", "servicetype", "type"))
+                val idxIp = findNormalizedHeaderIndex(resolvedHeaders, listOf("ipaddress", "ip", "remoteaddress"))
+                val idxMac = findNormalizedHeaderIndex(resolvedHeaders, listOf("macaddress", "mac", "callerid", "calleridmac"))
+                val idxDate = findNormalizedHeaderIndex(resolvedHeaders, listOf("connectiondate", "joindate", "registrationdate", "installdate", "createddate"))
+                val idxAddr = findNormalizedHeaderIndex(resolvedHeaders, listOf("address", "location"))
+
+                for (i in 0 until arr.length()) {
+                    val rowArr = arr.optJSONArray(i) ?: continue
+                    rowsParsed++
+                    fun cellAt(colIdx: Int): String =
+                        if (colIdx in 0 until rowArr.length()) cleanHtmlText(rowArr.optString(colIdx)) else ""
+                    val rawId = cellAt(if (idxId >= 0) idxId else idxName)
+                    val subscriberId = MainPanelDomBridge.extractCleanIdIpToken(rawId)
+                    val key = MainPanelDomBridge.normalizeSubscriberKey(subscriberId)
+                    if (subscriberId.length < 2 || key.length < 2 || MainPanelDomBridge.isJunkSubscriberIdentifier(subscriberId)) {
+                        continue
+                    }
+                    val nameRaw = cellAt(idxName)
+                    val customerName = if (nameRaw.isNotBlank() && !MainPanelDomBridge.isJunkSubscriberIdentifier(nameRaw)) {
+                        nameRaw.take(80)
+                    } else {
+                        subscriberId
+                    }
+                    val phone = cellAt(idxPhone).take(20)
+                    val pkg = cellAt(idxPkg).ifBlank { "Rocket Fiber Broadband" }.take(60)
+                    val fee = parseNumber(cellAt(idxFee))
+                    val due = parseNumber(cellAt(idxDue))
+                    val rawStatus = cellAt(idxStatus).take(40)
+                    val status = resolveConnectionStatus(rawStatus, due)
+                    val passRaw = cellAt(idxPass)
+                    val cleanPass = if (
+                        passRaw.length in 4..64 &&
+                        !passRaw.all { it == '*' || it == '•' || it == '.' || it == '-' || it == 'x' || it == 'X' } &&
+                        !passRaw.equals("hidden", ignoreCase = true) &&
+                        !passRaw.equals("masked", ignoreCase = true) &&
+                        !passRaw.equals("n/a", ignoreCase = true) &&
+                        !passRaw.equals("none", ignoreCase = true)
+                    ) passRaw else ""
+                    val ipValue = extractIpv4(cellAt(idxIp)).ifBlank { extractIpv4(rawId) }
+                    val macValue = extractMac(cellAt(idxMac))
+                    val expiry = formatExpiryFromRDays(cellAt(idxExpiry)).take(40)
+
+                    if (!results.containsKey(key)) {
+                        results[key] = ExtractedMainPanelSubscriber(
+                            subscriberId = subscriberId,
+                            customerName = customerName,
+                            phoneNumber = phone,
+                            packageName = pkg,
+                            monthlyFeeBdt = fee,
+                            dueAmountBdt = due,
+                            connectionStatus = status,
+                            pppoePassword = cleanPass,
+                            billingCycle = expiry,
+                            rawPanelStatus = rawStatus,
+                            zoneArea = cellAt(idxZone).take(60),
+                            subZoneBox = cellAt(idxBox).take(60),
+                            connectionType = cellAt(idxConn).take(30),
+                            ipAddress = ipValue.take(64),
+                            macAddress = macValue.take(32),
+                            connectionDate = cellAt(idxDate).take(48),
+                            address = cellAt(idxAddr).take(180)
+                        )
+                    }
+                }
+                return ClientListJsonParseOutcome(
+                    subscribers = results.values.toList(),
+                    rowsParsed = rowsParsed,
+                    expectedTotalEntries = expectedTotal,
+                    headerFound = headerFound
+                )
+            }
+
+            fun pickObjText(obj: JSONObject, vararg keys: String): String {
+                for (k in keys) {
+                    if (obj.has(k) && !obj.isNull(k)) {
+                        val cleaned = cleanHtmlText(obj.optString(k))
+                        if (cleaned.isNotBlank()) return cleaned
+                    }
+                }
+                return ""
+            }
+            fun pickObjLong(obj: JSONObject, vararg keys: String): Long {
+                for (k in keys) {
+                    if (obj.has(k) && !obj.isNull(k)) {
+                        val num = obj.optLong(k, -1L)
+                        if (num >= 0L) return num.coerceIn(0L, 1_000_000L)
+                        val asText = obj.optString(k)
+                        if (asText.isNotBlank()) return parseNumber(asText)
+                    }
+                }
+                return 0L
+            }
+
             for (i in 0 until arr.length()) {
                 val obj = arr.optJSONObject(i) ?: continue
-                val rawId = listOf(
-                    obj.optString("subscriberId"),
-                    obj.optString("pppoeUsername"),
-                    obj.optString("username"),
-                    obj.optString("userName"),
-                    obj.optString("UserName"),
-                    obj.optString("ClientID"),
-                    obj.optString("clientId"),
-                    obj.optString("idIp"),
-                    obj.optString("ID_IP")
-                ).firstOrNull { it.isNotBlank() }.orEmpty()
+                rowsParsed++
+                headerFound = true
+                val rawId = pickObjText(
+                    obj,
+                    "subscriberId", "pppoeUsername", "pppoe_user", "pppoeUser",
+                    "username", "userName", "UserName", "user_name",
+                    "username_ip", "userIdIp", "ClientID", "clientId", "client_id", "idIp", "ID_IP"
+                )
                 val subscriberId = MainPanelDomBridge.extractCleanIdIpToken(rawId)
                 val key = MainPanelDomBridge.normalizeSubscriberKey(subscriberId)
                 if (subscriberId.length < 2 || key.length < 2 || MainPanelDomBridge.isJunkSubscriberIdentifier(subscriberId)) {
                     continue
                 }
-                val rawName = listOf(
-                    obj.optString("customerName"),
-                    obj.optString("clientName"),
-                    obj.optString("ClientName"),
-                    obj.optString("name"),
-                    obj.optString("Name")
-                ).firstOrNull { it.isNotBlank() }.orEmpty().trim()
+                val rawName = pickObjText(
+                    obj,
+                    "customerName", "clientName", "ClientName", "fullName", "full_name",
+                    "client_name", "name", "Name", "client"
+                )
                 val name = if (rawName.isNotBlank() && !MainPanelDomBridge.isJunkSubscriberIdentifier(rawName)) {
                     rawName.take(80)
                 } else {
                     subscriberId
                 }
-                val phone = listOf(
-                    obj.optString("phoneNumber"),
-                    obj.optString("mobile"),
-                    obj.optString("Mobile"),
-                    obj.optString("phone"),
-                    obj.optString("Phone")
-                ).firstOrNull { it.isNotBlank() }.orEmpty().trim().take(20)
-                val pkg = listOf(
-                    obj.optString("packageName"),
-                    obj.optString("PackageName"),
-                    obj.optString("package"),
-                    obj.optString("Package"),
-                    obj.optString("profile")
-                ).firstOrNull { it.isNotBlank() }.orEmpty().trim().ifBlank { "Rocket Fiber Broadband" }.take(60)
-                val monthlyFee = listOf(
-                    obj.optLong("monthlyFeeBdt", -1L),
-                    obj.optLong("monthlyFee", -1L),
-                    obj.optLong("MonthlyBill", -1L),
-                    obj.optLong("bill", -1L),
-                    obj.optLong("fee", -1L)
-                ).firstOrNull { it >= 0L }?.coerceIn(0L, 1_000_000L) ?: 0L
-                val dueAmount = listOf(
-                    obj.optLong("dueAmountBdt", -1L),
-                    obj.optLong("dueAmount", -1L),
-                    obj.optLong("DueAmount", -1L),
-                    obj.optLong("due", -1L),
-                    obj.optLong("Due", -1L)
-                ).firstOrNull { it >= 0L }?.coerceIn(0L, 1_000_000L) ?: 0L
-                val rawStatus = listOf(
-                    obj.optString("rawPanelStatus"),
-                    obj.optString("status"),
-                    obj.optString("Status"),
-                    obj.optString("connectionStatus")
-                ).firstOrNull { it.isNotBlank() }.orEmpty().trim().take(40)
+                val phone = pickObjText(
+                    obj,
+                    "phoneNumber", "mobile", "Mobile", "phone", "Phone",
+                    "contact_no", "contactNo", "mobile_no", "mobileNo"
+                ).take(20)
+                val pkg = pickObjText(
+                    obj,
+                    "packageName", "PackageName", "package_name", "package", "Package", "plan", "profile"
+                ).ifBlank { "Rocket Fiber Broadband" }.take(60)
+                val monthlyFee = pickObjLong(
+                    obj,
+                    "monthlyFeeBdt", "monthlyFee", "MonthlyBill", "monthly_bill", "bill", "fee"
+                )
+                val dueAmount = pickObjLong(
+                    obj,
+                    "dueAmountBdt", "dueAmount", "DueAmount", "due", "Due", "balance"
+                )
+                val rawStatus = pickObjText(
+                    obj,
+                    "rawPanelStatus", "status", "Status", "connectionStatus", "mStatus"
+                ).take(40)
                 val status = resolveConnectionStatus(rawStatus, dueAmount)
                 val pass = listOf(
                     obj.optString("pppoePassword"),
@@ -947,17 +1696,24 @@ class PppoeClientListSyncService(
                         dueAmountBdt = dueAmount,
                         connectionStatus = status,
                         pppoePassword = pass,
-                        billingCycle = obj.optString("billingCycle").ifBlank { obj.optString("expiryDate") }.trim().take(40),
+                        billingCycle = formatExpiryFromRDays(pickObjText(obj, "billingCycle", "expiryDate", "rDays", "r_days")).take(40),
                         rawPanelStatus = rawStatus,
-                        zoneArea = obj.optString("zoneArea").ifBlank { obj.optString("zone") }.trim().take(60),
-                        subZoneBox = obj.optString("subZoneBox").ifBlank { obj.optString("subZone") }.trim().take(60),
-                        connectionType = obj.optString("connectionType").trim().take(30),
-                        ipAddress = obj.optString("ipAddress").ifBlank { obj.optString("ip") }.trim().take(64),
-                        macAddress = obj.optString("macAddress").ifBlank { obj.optString("mac") }.trim().take(32)
+                        zoneArea = pickObjText(obj, "zoneArea", "zone", "area").take(60),
+                        subZoneBox = pickObjText(obj, "subZoneBox", "subZone", "box").take(60),
+                        connectionType = pickObjText(obj, "connectionType", "connType").take(30),
+                        ipAddress = pickObjText(obj, "ipAddress", "ip").let { extractIpv4(it).ifBlank { it } }.take(64),
+                        macAddress = pickObjText(obj, "macAddress", "mac").let { extractMac(it).ifBlank { it } }.take(32),
+                        connectionDate = pickObjText(obj, "connectionDate", "joinDate").take(48),
+                        address = pickObjText(obj, "address", "Address").take(180)
                     )
                 }
             }
-            return results.values.toList()
+            return ClientListJsonParseOutcome(
+                subscribers = results.values.toList(),
+                rowsParsed = rowsParsed,
+                expectedTotalEntries = expectedTotal,
+                headerFound = headerFound
+            )
         }
 
         fun parseClientListHtml(
@@ -1005,6 +1761,8 @@ class PppoeClientListSyncService(
                 var idxConnType = -1
                 var idxIp = -1
                 var idxMac = -1
+                var idxConnectionDate = -1
+                var idxAddress = -1
 
                 headers.forEachIndexed { j, hCol ->
                     if (j == idxId || j == idxPass || isSerialHeader(hCol)) return@forEachIndexed
@@ -1028,6 +1786,15 @@ class PppoeClientListSyncService(
                     if (idxConnType < 0 && (hCol.contains("conn") || hCol.contains("service type") || hCol == "type")) idxConnType = j
                     if (idxIp < 0 && (hCol == "ip" || hCol.contains("ip address") || hCol.includesRemoteAddress())) idxIp = j
                     if (idxMac < 0 && (hCol.contains("mac") || hCol.contains("caller"))) idxMac = j
+                    if (idxConnectionDate < 0 && (
+                            hCol.contains("connection date") || hCol.contains("join date") ||
+                                hCol.contains("registration date") || hCol.contains("install date") ||
+                                hCol.contains("created date")
+                        )
+                    ) idxConnectionDate = j
+                    if (idxAddress < 0 && hCol.contains("address") &&
+                        !hCol.contains("ip address") && !hCol.contains("remote address")
+                    ) idxAddress = j
                 }
 
                 if (idxId < 0 && idxName < 0) continue
@@ -1055,15 +1822,31 @@ class PppoeClientListSyncService(
                     idxConnType = idxConnType,
                     idxIp = idxIp,
                     idxMac = idxMac,
+                    idxConnectionDate = idxConnectionDate,
+                    idxAddress = idxAddress,
                     rows = bodyRows
                 )
             }
 
+            // A page can contain unrelated tables (summary widgets, hidden fragments, or
+            // auxiliary lists). Combining every ID-like table inflates the customer count.
+            // Select the strongest actual client-list table; pagination pages are merged later
+            // by normalized PPPoE username in fetchAllPagesFromEndpoint().
+            val eligibleCandidates = candidates.filter { cand ->
+                !anyStrongIdTable || (cand.idxId >= 0 && cand.bestIdScore >= 55 && cand.headersCount >= 3)
+            }
+            val selectedCandidate = eligibleCandidates.maxWithOrNull(
+                compareBy<TableCandidate> { cand ->
+                    listOf(
+                        cand.idxPhone, cand.idxPkg, cand.idxZone, cand.idxConnType,
+                        cand.idxMac, cand.idxStatus, cand.idxDue, cand.idxFee
+                    ).count { it >= 0 }
+                }.thenBy { it.rows.size }
+                    .thenBy { it.bestIdScore }
+                    .thenBy { it.headersCount }
+            )
             val subscribersByKey = linkedMapOf<String, ExtractedMainPanelSubscriber>()
-            for (cand in candidates) {
-                if (anyStrongIdTable && (cand.idxId < 0 || cand.bestIdScore < 55 || cand.headersCount < 3)) {
-                    continue
-                }
+            selectedCandidate?.let { cand ->
                 for (rowHtml in cand.rows) {
                     val cells = extractDirectCells(rowHtml)
                     if (cells.size < 2) continue
@@ -1118,6 +1901,8 @@ class PppoeClientListSyncService(
                     val ipValue = cells.getOrNull(cand.idxIp)?.text.orEmpty().let { extractIpv4(it) }
                         .ifBlank { extractIpv4(idCell.text) }
                     val macValue = cells.getOrNull(cand.idxMac)?.text.orEmpty().let { extractMac(it) }
+                    val connectionDate = cells.getOrNull(cand.idxConnectionDate)?.text.orEmpty().trim().take(48)
+                    val address = cells.getOrNull(cand.idxAddress)?.text.orEmpty().trim().take(180)
                     val connectionStatus = resolveConnectionStatus(rawStatusText, dueAmount)
 
                     if (!subscribersByKey.containsKey(key)) {
@@ -1136,7 +1921,9 @@ class PppoeClientListSyncService(
                             subZoneBox = cells.getOrNull(cand.idxBox)?.text.orEmpty().take(60),
                             connectionType = cells.getOrNull(cand.idxConnType)?.text.orEmpty().take(30),
                             ipAddress = ipValue.take(64),
-                            macAddress = macValue.take(32)
+                            macAddress = macValue.take(32),
+                            connectionDate = connectionDate,
+                            address = address
                         )
                     }
                 }
@@ -1146,7 +1933,8 @@ class PppoeClientListSyncService(
             return ParsedClientListPage(
                 subscribers = subscribersByKey.values.toList(),
                 paginationUrls = paginationUrls,
-                isLoginPage = false
+                isLoginPage = false,
+                expectedTotalEntries = extractExpectedTotalEntriesFromHtml(cleanedHtml)
             )
         }
 
@@ -1180,6 +1968,8 @@ class PppoeClientListSyncService(
             val idxConnType: Int,
             val idxIp: Int,
             val idxMac: Int,
+            val idxConnectionDate: Int,
+            val idxAddress: Int,
             val rows: List<String>
         )
 
@@ -1424,27 +2214,61 @@ class PppoeClientListSyncService(
             }
         }
 
-        private fun extractDataTableAjaxUrls(rawHtml: String, baseUrl: String): List<String> {
+        private fun detectAjaxMethodNearIndex(rawHtml: String, matchStart: Int, matchText: String): String {
+            val from = (matchStart - 260).coerceAtLeast(0)
+            val to = (matchStart + matchText.length + 260).coerceAtMost(rawHtml.length)
+            val window = rawHtml.substring(from, to)
+            return if (Regex("(?i)[\"']?(?:type|method|sServerMethod)[\"']?\\s*:\\s*[\"']POST[\"']").containsMatchIn(window) ||
+                Regex("(?i)\\$\\.post\\s*\\(").containsMatchIn(matchText)
+            ) {
+                "POST"
+            } else {
+                "GET"
+            }
+        }
+
+        internal fun extractDataTableAjaxRequests(
+            rawHtml: String,
+            baseUrl: String,
+            isMonitoring: Boolean = false
+        ): List<DataTableAjaxSpec> {
             val base = runCatching { URL(baseUrl) }.getOrNull() ?: return emptyList()
-            val found = linkedSetOf<String>()
+            val byUrl = linkedMapOf<String, DataTableAjaxSpec>()
             val ajaxPatterns = listOf(
-                Regex("(?is)(?:ajax|url)\\s*:\\s*[\"']([^\"']*(?:macresellerclient|macresellermonitoring|client|monitoring|active|getclient|loadclient|getactive|loadmonitoring)[^\"']*)[\"']"),
-                Regex("(?is)[\"']ajax[\"']\\s*:\\s*\\{\\s*[\"']url[\"']\\s*:\\s*[\"']([^\"']+)[\"']")
+                Regex("(?is)[\"']?(?:ajax|url|sAjaxSource)[\"']?\\s*:\\s*[\"']([^\"']*(?:macresellerclient|macresellermonitoring|getclient|loadclient|clientlist|getlegacyclients|getactive|getonline|loadmonitoring|getmonitoring|ajax[a-z0-9_-]*|client/index|client/list)[^\"']*)[\"']"),
+                Regex("(?is)[\"']sAjaxSource[\"']\\s*:\\s*[\"']([^\"']+)[\"']"),
+                Regex("(?is)[\"']?ajax[\"']?\\s*:\\s*\\{[^}]{0,400}?[\"']?url[\"']?\\s*:\\s*[\"']([^\"']+)[\"']"),
+                Regex("(?is)\\$\\.post\\(\\s*[\"']([^\"']+)[\"']")
             )
             ajaxPatterns.forEach { regex ->
                 regex.findAll(rawHtml).forEach { match ->
-                    val rawPath = match.groupValues.getOrNull(1).orEmpty().trim()
+                    val rawPath = match.groupValues.getOrNull(1).orEmpty().trim().replace("&amp;", "&", ignoreCase = true)
                     if (rawPath.isBlank() || rawPath.startsWith("#")) return@forEach
                     val resolved = runCatching { URL(base, rawPath) }.getOrNull() ?: return@forEach
                     if (!resolved.protocol.equals("https", ignoreCase = true)) return@forEach
                     if (!resolved.host.equals(base.host, ignoreCase = true)) return@forEach
-                    val lower = resolved.path.lowercase(Locale.US)
-                    if (lower.contains("login") || lower.contains("delete") || lower.contains("logout")) return@forEach
-                    found += resolved.toString()
+                    val safe = if (isMonitoring) {
+                        isSafeReadOnlyMonitoringPath(resolved.path)
+                    } else {
+                        isSafeReadOnlyClientPath(resolved.path)
+                    }
+                    if (!safe) return@forEach
+                    val finalUrl = resolved.toString()
+                    val method = detectAjaxMethodNearIndex(rawHtml, match.range.first, match.value)
+                    val existing = byUrl[finalUrl]
+                    if (existing == null || method == "POST") {
+                        byUrl[finalUrl] = DataTableAjaxSpec(url = finalUrl, method = method)
+                    }
                 }
             }
-            return found.take(3)
+            return byUrl.values.take(3)
         }
+
+        internal fun extractDataTableAjaxUrls(
+            rawHtml: String,
+            baseUrl: String,
+            isMonitoring: Boolean = false
+        ): List<String> = extractDataTableAjaxRequests(rawHtml, baseUrl, isMonitoring).map { it.url }
 
         private fun stripInnerTables(tableHtml: String): String {
             val firstTagEnd = tableHtml.indexOf('>')
@@ -1492,31 +2316,55 @@ class PppoeClientListSyncService(
             return res
         }
 
-        private fun extractPaginationUrls(html: String, baseUrl: String): List<String> {
+        internal fun extractPaginationUrls(
+            html: String,
+            baseUrl: String,
+            isMonitoring: Boolean = false
+        ): List<String> {
             val base = runCatching { URL(baseUrl) }.getOrNull() ?: return emptyList()
-            val results = linkedSetOf<String>()
+            val urls = linkedSetOf<String>()
             HREF_REGEX.findAll(html).forEach { match ->
                 val attrsBefore = match.groupValues[1]
-                val rawHref = decodeHtmlEntities(match.groupValues[2]).trim()
+                val rawHref = match.groupValues[2].trim().replace("&amp;", "&", ignoreCase = true)
                 val attrsAfter = match.groupValues[3]
-                val combinedAttrs = "$attrsBefore $attrsAfter".lowercase(Locale.US)
-                val looksLikePageLink = combinedAttrs.contains("page-link") ||
-                    rawHref.contains("page=", ignoreCase = true) ||
-                    rawHref.contains("pageindex", ignoreCase = true)
-                if (!looksLikePageLink) return@forEach
-                if (rawHref.isBlank() || rawHref.startsWith("#") || rawHref.startsWith("javascript:", ignoreCase = true)) {
+                val attrsLower = "$attrsBefore $attrsAfter".lowercase(Locale.US)
+                val hrefLower = rawHref.lowercase(Locale.US)
+
+                if (rawHref.isBlank() ||
+                    hrefLower.startsWith("#") ||
+                    hrefLower.startsWith("javascript:") ||
+                    hrefLower.startsWith("mailto:") ||
+                    hrefLower.startsWith("tel:")
+                ) {
                     return@forEach
                 }
+
+                val isPaginationLink = attrsLower.contains("page") ||
+                    attrsLower.contains("pagination") ||
+                    attrsLower.contains("paginate") ||
+                    attrsLower.contains("next") ||
+                    hrefLower.contains("page=") ||
+                    hrefLower.contains("pagenum=") ||
+                    hrefLower.contains("pageno=") ||
+                    hrefLower.contains("p=") ||
+                    hrefLower.contains("/page/") ||
+                    hrefLower.contains("offset=") ||
+                    hrefLower.contains("start=")
+                if (!isPaginationLink) return@forEach
+
                 val resolved = runCatching { URL(base, rawHref) }.getOrNull() ?: return@forEach
                 if (!resolved.protocol.equals("https", ignoreCase = true)) return@forEach
                 if (!resolved.host.equals(base.host, ignoreCase = true)) return@forEach
-                if (!resolved.path.equals(base.path, ignoreCase = true)) return@forEach
-                val resolvedStr = resolved.toString()
-                if (resolvedStr != base.toString()) {
-                    results += resolvedStr
+
+                val safe = if (isMonitoring) {
+                    isSafeReadOnlyMonitoringPath(resolved.path)
+                } else {
+                    isSafeReadOnlyClientPath(resolved.path)
                 }
+                if (!safe) return@forEach
+                urls += resolved.toString()
             }
-            return results.take(14)
+            return urls.take(MAX_PAGINATION_PAGES)
         }
 
         data class ParsedMonitoringPage(
@@ -1538,133 +2386,184 @@ class PppoeClientListSyncService(
 
         private fun resolveMonitoringConnectedState(
             rawStatus: String,
-            hasStatusColumn: Boolean,
-            liveIp: String,
-            uptime: String
+            @Suppress("UNUSED_PARAMETER") hasStatusColumn: Boolean,
+            @Suppress("UNUSED_PARAMETER") liveIp: String,
+            @Suppress("UNUSED_PARAMETER") uptime: String
         ): Boolean {
-            val lower = rawStatus.trim().lowercase(Locale.US)
-            val isExplicitNegative = lower.contains("not connect") ||
-                lower.contains("not-connect") ||
-                lower.contains("disconnect") ||
-                lower.contains("dis-connect") ||
-                lower.contains("offline") ||
-                lower.contains("off-line") ||
-                lower.contains("inactive") ||
-                lower.contains("suspend") ||
-                lower.contains("disable") ||
-                lower.contains("expire") ||
-                lower.contains("danger") ||
-                lower.contains("warning") ||
-                lower.contains("fa-times") ||
-                lower.contains("fa-ban") ||
-                lower.contains("fa-close") ||
-                lower.contains("toggle-off") ||
-                lower.contains("switch-off") ||
-                Regex("\\b(?:down|off|false|no)\\b").containsMatchIn(lower)
-            if (isExplicitNegative) return false
-
-            val isExplicitPositive = lower.contains("connect") ||
-                lower.contains("online") ||
-                lower.contains("running") ||
-                lower.contains("active") ||
-                lower.contains("success") ||
-                lower.contains("fa-check") ||
-                lower.contains("toggle-on") ||
-                lower.contains("switch-on") ||
-                Regex("\\b(?:up|on|true|yes)\\b").containsMatchIn(lower)
-            if (isExplicitPositive) return true
-
-            return !hasStatusColumn && (liveIp.isNotBlank() || uptime.isNotBlank())
+            return com.example.admin.PppoeDashboardViewModel.classifyMonitoringStatus(rawStatus) ==
+                com.example.admin.PppoeDashboardViewModel.MonitoringClassification.ONLINE
         }
 
-        fun parseMonitoringJson(rawJson: String): List<ActiveMonitoringEntry> {
+        @JvmOverloads
+        fun parseMonitoringJson(
+            rawJson: String,
+            fallbackHeaders: List<String> = emptyList()
+        ): List<ActiveMonitoringEntry> = parseMonitoringJsonPage(rawJson, fallbackHeaders).entries
+
+        internal fun parseMonitoringJsonPage(
+            rawJson: String,
+            fallbackHeaders: List<String> = emptyList()
+        ): MonitoringJsonParseOutcome {
             val trimmed = rawJson.trim()
+            val rootObj = if (trimmed.startsWith("{")) runCatching { JSONObject(trimmed) }.getOrNull() else null
             val arr = when {
                 trimmed.startsWith("[") -> runCatching { JSONArray(trimmed) }.getOrNull()
-                trimmed.startsWith("{") -> {
-                    val obj = runCatching { JSONObject(trimmed) }.getOrNull()
-                    obj?.optJSONArray("data")
-                        ?: obj?.optJSONArray("rows")
-                        ?: obj?.optJSONArray("activeUsers")
-                        ?: obj?.optJSONArray("entries")
+                rootObj != null -> {
+                    rootObj.optJSONArray("data")
+                        ?: rootObj.optJSONArray("aaData")
+                        ?: rootObj.optJSONArray("rows")
+                        ?: rootObj.optJSONArray("activeUsers")
+                        ?: rootObj.optJSONArray("entries")
+                        ?: rootObj.optJSONArray("monitoring")
+                        ?: rootObj.optJSONArray("active")
                 }
                 else -> null
-            } ?: return emptyList()
+            } ?: return MonitoringJsonParseOutcome(expectedTotalEntries = extractExpectedTotalFromJson(rootObj))
 
+            val expectedTotal = extractExpectedTotalFromJson(rootObj)
+            val resolvedHeaders = extractJsonColumnHeaders(rootObj, fallbackHeaders)
             val results = linkedMapOf<String, ActiveMonitoringEntry>()
+            var rowsParsed = 0
+
+            val firstArrRow = (0 until arr.length()).firstNotNullOfOrNull { idx -> arr.optJSONArray(idx) }
+            if (firstArrRow != null) {
+                if (resolvedHeaders.isEmpty()) {
+                    return MonitoringJsonParseOutcome(expectedTotalEntries = expectedTotal)
+                }
+                val idxId = findNormalizedHeaderIndex(
+                    resolvedHeaders,
+                    listOf("userid", "useridip", "usernameip", "useridandip", "pppoeid", "pppoeusername", "username", "user", "idip", "clientcode", "clientname", "name")
+                )
+                if (idxId < 0) {
+                    return MonitoringJsonParseOutcome(expectedTotalEntries = expectedTotal)
+                }
+                val idxName = findNormalizedHeaderIndex(resolvedHeaders, listOf("customername", "clientname", "fullname", "name", "customer", "client"))
+                val idxPkg = findNormalizedHeaderIndex(resolvedHeaders, listOf("package", "packagename", "plan", "profile", "bandwidth"))
+                val idxStatus = findNormalizedHeaderIndex(resolvedHeaders, listOf("monitoringstatus", "connectionstatus", "onlinestatus", "connstatus", "livestatus", "status", "state"))
+                val idxLiveIp = findNormalizedHeaderIndex(resolvedHeaders, listOf("liveip", "ipaddress", "ip", "address", "framedip"))
+                val idxUptime = findNormalizedHeaderIndex(resolvedHeaders, listOf("uptime", "session", "duration", "onlinetime"))
+                val idxCaller = findNormalizedHeaderIndex(resolvedHeaders, listOf("callerid", "calleridmac", "mac", "macaddress"))
+                val idxRx = findNormalizedHeaderIndex(resolvedHeaders, listOf("rxrate", "rxspeed", "rx", "download", "down"))
+                val idxTx = findNormalizedHeaderIndex(resolvedHeaders, listOf("txrate", "txspeed", "tx", "upload", "up"))
+                val idxTraffic = findNormalizedHeaderIndex(resolvedHeaders, listOf("traffic", "throughput", "speed"))
+                val idxRxTotal = findNormalizedHeaderIndex(resolvedHeaders, listOf("rxtotal", "totalrx", "usedrx"))
+                val idxTxTotal = findNormalizedHeaderIndex(resolvedHeaders, listOf("txtotal", "totaltx", "usedtx"))
+                val idxNas = findNormalizedHeaderIndex(resolvedHeaders, listOf("nasinterface", "nas", "router", "mikrotik", "interface", "server"))
+                val idxPing = findNormalizedHeaderIndex(resolvedHeaders, listOf("pingdetails", "pingsummary", "ping", "latency", "rtt"))
+
+                for (i in 0 until arr.length()) {
+                    val rowArr = arr.optJSONArray(i) ?: continue
+                    rowsParsed++
+                    fun cellAt(colIdx: Int): String =
+                        if (colIdx in 0 until rowArr.length()) cleanHtmlText(rowArr.optString(colIdx)) else ""
+                    val rawId = cellAt(idxId)
+                    val subscriberId = MainPanelDomBridge.extractCleanIdIpToken(rawId)
+                    val key = MainPanelDomBridge.normalizeSubscriberKey(subscriberId)
+                    if (subscriberId.length < 2 || key.length < 2 || MainPanelDomBridge.isJunkSubscriberIdentifier(subscriberId)) {
+                        continue
+                    }
+                    val liveIp = cellAt(idxLiveIp).let { extractIpv4(it).ifBlank { it } }
+                        .ifBlank { extractIpv4(rawId) }
+                    val uptime = cellAt(idxUptime).take(48)
+                    val monStatusRaw = cellAt(idxStatus).trim()
+                    val isConnected = resolveMonitoringConnectedState(monStatusRaw, idxStatus >= 0, liveIp, uptime)
+                    val mac = cellAt(idxCaller).let { extractMac(it).ifBlank { it } }
+                    var rxRate = cellAt(idxRx)
+                    var txRate = cellAt(idxTx)
+                    if (idxTraffic >= 0 && (rxRate.isBlank() || txRate.isBlank())) {
+                        val (cRx, cTx) = splitCombinedTraffic(cellAt(idxTraffic))
+                        if (rxRate.isBlank()) rxRate = cRx
+                        if (txRate.isBlank()) txRate = cTx
+                    }
+                    if (!results.containsKey(key)) {
+                        results[key] = ActiveMonitoringEntry(
+                            subscriberId = subscriberId.take(40),
+                            customerName = cellAt(idxName).take(80),
+                            packageName = cellAt(idxPkg).take(60),
+                            liveIp = liveIp.take(64),
+                            uptime = uptime,
+                            callerIdMac = mac.take(32),
+                            rxRate = rxRate.take(32),
+                            txRate = txRate.take(32),
+                            rxTotal = cellAt(idxRxTotal).take(32),
+                            txTotal = cellAt(idxTxTotal).take(32),
+                            nasInterface = cellAt(idxNas).take(40),
+                            isConnected = isConnected,
+                            monitoringStatus = monStatusRaw.take(32),
+                            pingDetails = cellAt(idxPing).take(120)
+                        )
+                    }
+                }
+                return MonitoringJsonParseOutcome(
+                    entries = results.values.toList(),
+                    rowsParsed = rowsParsed,
+                    expectedTotalEntries = expectedTotal
+                )
+            }
+
+            fun pickMonObjText(obj: JSONObject, vararg keys: String): String {
+                for (k in keys) {
+                    if (obj.has(k) && !obj.isNull(k)) {
+                        val cleaned = cleanHtmlText(obj.optString(k))
+                        if (cleaned.isNotBlank()) return cleaned
+                    }
+                }
+                return ""
+            }
+
             for (i in 0 until arr.length()) {
                 val obj = arr.optJSONObject(i) ?: continue
-                val rawId = listOf(
-                    obj.optString("subscriberId"),
-                    obj.optString("pppoeUsername"),
-                    obj.optString("username"),
-                    obj.optString("userName"),
-                    obj.optString("UserName"),
-                    obj.optString("ClientID"),
-                    obj.optString("idIp")
-                ).firstOrNull { it.isNotBlank() }.orEmpty()
+                rowsParsed++
+                val rawId = pickMonObjText(
+                    obj,
+                    "subscriberId", "pppoeUsername", "username", "userName", "UserName", "ClientID", "idIp"
+                )
                 val subscriberId = MainPanelDomBridge.extractCleanIdIpToken(rawId)
                 val key = MainPanelDomBridge.normalizeSubscriberKey(subscriberId)
                 if (subscriberId.length < 2 || key.length < 2 || MainPanelDomBridge.isJunkSubscriberIdentifier(subscriberId)) {
                     continue
                 }
-                val liveIp = listOf(
-                    obj.optString("liveIp"),
-                    obj.optString("ipAddress"),
-                    obj.optString("address"),
-                    obj.optString("ip")
-                ).firstOrNull { it.isNotBlank() }.orEmpty().let { extractIpv4(it).ifBlank { it } }
-                val uptime = obj.optString("uptime").trim().take(48)
-                val monStatusRaw = listOf(
-                    obj.optString("monitoringStatus"),
-                    obj.optString("status"),
-                    obj.optString("Status")
-                ).firstOrNull { it.isNotBlank() }.orEmpty().trim()
-                val isConnected = when {
-                    obj.has("isConnected") -> obj.optBoolean("isConnected", false)
-                    else -> resolveMonitoringConnectedState(
-                        rawStatus = monStatusRaw,
-                        hasStatusColumn = obj.has("status") || obj.has("Status") || obj.has("monitoringStatus"),
-                        liveIp = liveIp,
-                        uptime = uptime
-                    )
-                }
-                val mac = listOf(
-                    obj.optString("callerIdMac"),
-                    obj.optString("callerId"),
-                    obj.optString("mac")
-                ).firstOrNull { it.isNotBlank() }.orEmpty().let { extractMac(it).ifBlank { it } }
+                val liveIp = pickMonObjText(obj, "liveIp", "ipAddress", "address", "ip")
+                    .let { extractIpv4(it).ifBlank { it } }
+                val uptime = pickMonObjText(obj, "uptime").take(48)
+                val monStatusRaw = pickMonObjText(obj, "monitoringStatus", "status", "Status").trim()
+                val isConnected = resolveMonitoringConnectedState(
+                    rawStatus = monStatusRaw,
+                    hasStatusColumn = obj.has("status") || obj.has("Status") || obj.has("monitoringStatus"),
+                    liveIp = liveIp,
+                    uptime = uptime
+                )
+                val mac = pickMonObjText(obj, "callerIdMac", "callerId", "mac")
+                    .let { extractMac(it).ifBlank { it } }
 
-                val pingDetails = listOf(
-                    obj.optString("pingDetails"),
-                    obj.optString("pingSummary"),
-                    obj.optString("ping"),
-                    obj.optString("latency"),
-                    obj.optString("rtt")
-                ).firstOrNull { it.isNotBlank() }.orEmpty().trim().take(120)
-                val rxRateRaw = obj.optString("rxRate").ifBlank { obj.optString("rxSpeed") }.ifBlank { obj.optString("rx") }.trim()
-                val txRateRaw = obj.optString("txRate").ifBlank { obj.optString("txSpeed") }.ifBlank { obj.optString("tx") }.trim()
+                val pingDetails = pickMonObjText(obj, "pingDetails", "pingSummary", "ping", "latency", "rtt").take(120)
+                val rxRateRaw = pickMonObjText(obj, "rxRate", "rxSpeed", "rx")
+                val txRateRaw = pickMonObjText(obj, "txRate", "txSpeed", "tx")
 
                 if (!results.containsKey(key)) {
                     results[key] = ActiveMonitoringEntry(
                         subscriberId = subscriberId.take(40),
-                        customerName = obj.optString("customerName").ifBlank { obj.optString("name") }.trim().take(80),
-                        packageName = obj.optString("packageName").ifBlank { obj.optString("package") }.trim().take(60),
+                        customerName = pickMonObjText(obj, "customerName", "name").take(80),
+                        packageName = pickMonObjText(obj, "packageName", "package").take(60),
                         liveIp = liveIp.take(64),
                         uptime = uptime,
                         callerIdMac = mac.take(32),
                         rxRate = rxRateRaw.take(32),
                         txRate = txRateRaw.take(32),
-                        rxTotal = obj.optString("rxTotal").trim().take(32),
-                        txTotal = obj.optString("txTotal").trim().take(32),
-                        nasInterface = obj.optString("nasInterface").ifBlank { obj.optString("interface") }.trim().take(40),
+                        rxTotal = pickMonObjText(obj, "rxTotal").take(32),
+                        txTotal = pickMonObjText(obj, "txTotal").take(32),
+                        nasInterface = pickMonObjText(obj, "nasInterface", "interface").take(40),
                         isConnected = isConnected,
-                        monitoringStatus = monStatusRaw.ifBlank { if (isConnected) "Connected" else "Disconnected" }.take(32),
+                        monitoringStatus = monStatusRaw.take(32),
                         pingDetails = pingDetails
                     )
                 }
             }
-            return results.values.toList()
+            return MonitoringJsonParseOutcome(
+                entries = results.values.toList(),
+                rowsParsed = rowsParsed,
+                expectedTotalEntries = expectedTotal
+            )
         }
 
         private fun splitCombinedTraffic(rawTraffic: String): Pair<String, String> {
@@ -1798,7 +2697,7 @@ class PppoeClientListSyncService(
                             txTotal = cells.getOrNull(idxTxTotal)?.text.orEmpty().trim().take(32),
                             nasInterface = cells.getOrNull(idxNas)?.text.orEmpty().take(40),
                             isConnected = isConnected,
-                            monitoringStatus = statusText.ifBlank { if (isConnected) "Connected" else "Disconnected" }.take(32),
+                            monitoringStatus = statusText.take(32),
                             pingDetails = pingText
                         )
                     }
@@ -1807,7 +2706,7 @@ class PppoeClientListSyncService(
 
             return ParsedMonitoringPage(
                 entries = entriesByKey.values.toList(),
-                paginationUrls = extractPaginationUrls(cleanedHtml, baseUrl),
+                paginationUrls = extractPaginationUrls(cleanedHtml, baseUrl, isMonitoring = true),
                 isLoginPage = false
             )
         }

@@ -220,6 +220,7 @@ data class SyncedSubscriber(
     val macAddress: String = "",
     val activeOnline: Boolean = false,
     val hasMonitoringSnapshot: Boolean = false,
+    val monitoringStatus: String = "",
     val liveIp: String = "",
     val uptime: String = "",
     val callerIdMac: String = "",

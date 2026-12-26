@@ -239,11 +239,7 @@ class CustomerLocalBridgeStore(private val storageFile: File) {
                     else -> ""
                 }
                 val resolvedRawStatus = row.rawPanelStatus.ifBlank { existing?.rawPanelStatus.orEmpty() }
-                val isSuspended = com.example.admin.PppoeDashboardViewModel.isSubscriberSuspendedRaw(
-                    connectionStatus = row.connectionStatus.name,
-                    rawPanelStatus = resolvedRawStatus
-                )
-                val keepOnline = !isSuspended && (existing?.activeOnline ?: false)
+                val keepOnline = existing?.activeOnline ?: false
                 val savedSub = SyncedSubscriber(
                     subscriberKey = key,
                     subscriberId = row.subscriberId,
@@ -258,6 +254,8 @@ class CustomerLocalBridgeStore(private val storageFile: File) {
                     linkedUserId = existing?.linkedUserId.orEmpty(),
                     syncedByAdminUid = existing?.syncedByAdminUid ?: "endpoint_client_list_sync",
                     rawPanelStatus = resolvedRawStatus,
+                    connectionDate = row.connectionDate.ifBlank { existing?.connectionDate.orEmpty() },
+                    address = row.address.ifBlank { existing?.address.orEmpty() },
                     zoneArea = row.zoneArea.ifBlank { existing?.zoneArea.orEmpty() },
                     subZoneBox = row.subZoneBox.ifBlank { existing?.subZoneBox.orEmpty() },
                     connectionType = row.connectionType.ifBlank { existing?.connectionType.orEmpty() },
@@ -265,6 +263,7 @@ class CustomerLocalBridgeStore(private val storageFile: File) {
                     macAddress = row.macAddress.ifBlank { existing?.macAddress.orEmpty() },
                     activeOnline = keepOnline,
                     hasMonitoringSnapshot = existing?.hasMonitoringSnapshot ?: false,
+                    monitoringStatus = existing?.monitoringStatus.orEmpty(),
                     liveIp = if (keepOnline) existing?.liveIp.orEmpty() else "",
                     uptime = if (keepOnline) existing?.uptime.orEmpty() else "",
                     callerIdMac = existing?.callerIdMac.orEmpty(),
@@ -340,10 +339,19 @@ class CustomerLocalBridgeStore(private val storageFile: File) {
                     ) {
                         val existing = merged[sub.subscriberKey]
                         val resolvedToken = sub.claimToken.ifBlank { existing?.claimToken.orEmpty() }
-                        val resolved = if (!sub.hasMonitoringSnapshot && existing?.hasMonitoringSnapshot == true) {
+                        val incomingHasNoMonitoringRecord = !sub.hasMonitoringSnapshot &&
+                            sub.monitoringStatus.isBlank() &&
+                            sub.monitoringUpdatedAtMs <= 0L
+                        val incomingIsOlderMonitoring = existing != null &&
+                            existing.hasMonitoringSnapshot &&
+                            sub.monitoringUpdatedAtMs > 0L &&
+                            existing.monitoringUpdatedAtMs > sub.monitoringUpdatedAtMs
+                        val resolved = if (existing != null && existing.hasMonitoringSnapshot && (incomingHasNoMonitoringRecord || incomingIsOlderMonitoring)) {
                             sub.copy(
                                 claimToken = resolvedToken,
                                 rawPanelStatus = sub.rawPanelStatus.ifBlank { existing.rawPanelStatus },
+                                connectionDate = sub.connectionDate.ifBlank { existing.connectionDate },
+                                address = sub.address.ifBlank { existing.address },
                                 zoneArea = sub.zoneArea.ifBlank { existing.zoneArea },
                                 subZoneBox = sub.subZoneBox.ifBlank { existing.subZoneBox },
                                 connectionType = sub.connectionType.ifBlank { existing.connectionType },
@@ -351,15 +359,16 @@ class CustomerLocalBridgeStore(private val storageFile: File) {
                                 macAddress = sub.macAddress.ifBlank { existing.macAddress },
                                 activeOnline = existing.activeOnline,
                                 hasMonitoringSnapshot = true,
-                                liveIp = sub.liveIp.ifBlank { existing.liveIp },
-                                uptime = sub.uptime.ifBlank { existing.uptime },
-                                callerIdMac = sub.callerIdMac.ifBlank { existing.callerIdMac },
-                                rxRate = sub.rxRate.ifBlank { existing.rxRate },
-                                txRate = sub.txRate.ifBlank { existing.txRate },
-                                rxTotal = sub.rxTotal.ifBlank { existing.rxTotal },
-                                txTotal = sub.txTotal.ifBlank { existing.txTotal },
-                                nasInterface = sub.nasInterface.ifBlank { existing.nasInterface },
-                                pingDetails = sub.pingDetails.ifBlank { existing.pingDetails },
+                                monitoringStatus = existing.monitoringStatus,
+                                liveIp = existing.liveIp.ifBlank { sub.liveIp },
+                                uptime = existing.uptime.ifBlank { sub.uptime },
+                                callerIdMac = existing.callerIdMac.ifBlank { sub.callerIdMac },
+                                rxRate = existing.rxRate.ifBlank { sub.rxRate },
+                                txRate = existing.txRate.ifBlank { sub.txRate },
+                                rxTotal = existing.rxTotal.ifBlank { sub.rxTotal },
+                                txTotal = existing.txTotal.ifBlank { sub.txTotal },
+                                nasInterface = existing.nasInterface.ifBlank { sub.nasInterface },
+                                pingDetails = existing.pingDetails.ifBlank { sub.pingDetails },
                                 peakRxRate = IspRateUtils.pickHigherRate(sub.peakRxRate, existing.peakRxRate),
                                 peakTxRate = IspRateUtils.pickHigherRate(sub.peakTxRate, existing.peakTxRate),
                                 monitoringUpdatedAtMs = maxOf(sub.monitoringUpdatedAtMs, existing.monitoringUpdatedAtMs),
@@ -373,6 +382,8 @@ class CustomerLocalBridgeStore(private val storageFile: File) {
                             sub.copy(
                                 claimToken = resolvedToken,
                                 rawPanelStatus = sub.rawPanelStatus.ifBlank { existing?.rawPanelStatus.orEmpty() },
+                                connectionDate = sub.connectionDate.ifBlank { existing?.connectionDate.orEmpty() },
+                                address = sub.address.ifBlank { existing?.address.orEmpty() },
                                 zoneArea = sub.zoneArea.ifBlank { existing?.zoneArea.orEmpty() },
                                 subZoneBox = sub.subZoneBox.ifBlank { existing?.subZoneBox.orEmpty() },
                                 connectionType = sub.connectionType.ifBlank { existing?.connectionType.orEmpty() },
@@ -381,7 +392,7 @@ class CustomerLocalBridgeStore(private val storageFile: File) {
                                 pingDetails = sub.pingDetails.ifBlank { existing?.pingDetails.orEmpty() },
                                 peakRxRate = IspRateUtils.pickHigherRate(sub.peakRxRate, existing?.peakRxRate.orEmpty()),
                                 peakTxRate = IspRateUtils.pickHigherRate(sub.peakTxRate, existing?.peakTxRate.orEmpty()),
-                                monitoringUpdatedAtMs = maxOf(sub.monitoringUpdatedAtMs, existing?.monitoringUpdatedAtMs ?: 0L),
+                                monitoringUpdatedAtMs = sub.monitoringUpdatedAtMs.coerceAtLeast(0L),
                                 trafficSamplesCsv = if (sub.monitoringUpdatedAtMs >= (existing?.monitoringUpdatedAtMs ?: 0L) && sub.trafficSamplesCsv.isNotBlank()) {
                                     sub.trafficSamplesCsv
                                 } else {
@@ -389,16 +400,8 @@ class CustomerLocalBridgeStore(private val storageFile: File) {
                                 }
                             )
                         }
-                        val sanitizedResolved = if (
-                            com.example.admin.PppoeDashboardViewModel.isSubscriberSuspended(resolved) &&
-                            resolved.activeOnline
-                        ) {
-                            resolved.copy(activeOnline = false, liveIp = "", uptime = "", rxRate = "", txRate = "", pingDetails = "")
-                        } else {
-                            resolved
-                        }
-                        if (existing == null || hasMeaningfulSubscriberDiff(existing, sanitizedResolved)) {
-                            merged[sub.subscriberKey] = sanitizedResolved
+                        if (existing == null || hasMeaningfulSubscriberDiff(existing, resolved)) {
+                            merged[sub.subscriberKey] = resolved
                             anyChanged = true
                         }
                     }
@@ -427,6 +430,7 @@ class CustomerLocalBridgeStore(private val storageFile: File) {
             a.macAddress != b.macAddress ||
             a.activeOnline != b.activeOnline ||
             a.hasMonitoringSnapshot != b.hasMonitoringSnapshot ||
+            a.monitoringStatus != b.monitoringStatus ||
             a.liveIp != b.liveIp ||
             a.uptime != b.uptime ||
             a.callerIdMac != b.callerIdMac ||
@@ -565,8 +569,11 @@ class CustomerLocalBridgeStore(private val storageFile: File) {
                     connectionType = row.connectionType.ifBlank { existing?.connectionType.orEmpty() },
                     ipAddress = row.ipAddress.ifBlank { existing?.ipAddress.orEmpty() },
                     macAddress = row.macAddress.ifBlank { existing?.macAddress.orEmpty() },
+                    connectionDate = row.connectionDate.ifBlank { existing?.connectionDate.orEmpty() },
+                    address = row.address.ifBlank { existing?.address.orEmpty() },
                     activeOnline = existing?.activeOnline ?: false,
                     hasMonitoringSnapshot = existing?.hasMonitoringSnapshot ?: false,
+                    monitoringStatus = existing?.monitoringStatus.orEmpty(),
                     liveIp = existing?.liveIp.orEmpty(),
                     uptime = existing?.uptime.orEmpty(),
                     callerIdMac = existing?.callerIdMac.orEmpty(),
@@ -614,26 +621,37 @@ class CustomerLocalBridgeStore(private val storageFile: File) {
                             MainPanelDomBridge.normalizeSubscriberKey(entry.subscriberId).length >= 2
                     }
                     .associateBy { MainPanelDomBridge.normalizeSubscriberKey(it.subscriberId) }
-                activeMonitoringCount = monitoringByKey.values.count { it.isConnected }
+                val isEntryOnline = { entry: ActiveMonitoringEntry ->
+                    com.example.admin.PppoeDashboardViewModel.classifyMonitoringStatus(entry.monitoringStatus) ==
+                        com.example.admin.PppoeDashboardViewModel.MonitoringClassification.ONLINE
+                }
+                activeMonitoringCount = monitoringByKey.values.count { isEntryOnline(it) }
 
                 val captureNowMs = System.currentTimeMillis()
                 updatedSubs.keys.toList().forEach { subKey ->
                     val sub = updatedSubs[subKey] ?: return@forEach
-                    val isSuspended = com.example.admin.PppoeDashboardViewModel.isSubscriberSuspended(sub)
                     val entry = monitoringByKey[subKey]
                     val candidate = if (entry != null) {
-                        val isOnlineNow = entry.isConnected && !isSuspended
+                        val monStatus = entry.monitoringStatus.trim().take(32)
+                        val isOnlineNow = isEntryOnline(entry)
                         val nextRxRate = if (isOnlineNow) entry.rxRate.trim().take(32) else ""
                         val nextTxRate = if (isOnlineNow) entry.txRate.trim().take(32) else ""
                         val nextPing = if (isOnlineNow) entry.pingDetails.trim().take(120) else ""
-                        val hasGenuineTelemetry = !isOnlineNow ||
+                        val nextLiveIp = if (isOnlineNow) entry.liveIp.trim().take(64) else ""
+                        val nextUptime = if (isOnlineNow) entry.uptime.trim().take(48) else ""
+                        val nextCallerMac = entry.callerIdMac.trim().take(32)
+                        val nextRxTotal = entry.rxTotal.trim().take(32)
+                        val nextTxTotal = entry.txTotal.trim().take(32)
+                        val nextNas = entry.nasInterface.trim().take(40)
+                        val hasGenuineTelemetry = monStatus.isNotBlank() ||
                             nextRxRate.isNotBlank() ||
                             nextTxRate.isNotBlank() ||
                             nextPing.isNotBlank() ||
-                            entry.liveIp.isNotBlank() ||
-                            entry.uptime.isNotBlank() ||
-                            entry.rxTotal.isNotBlank() ||
-                            entry.txTotal.isNotBlank()
+                            nextLiveIp.isNotBlank() ||
+                            nextUptime.isNotBlank() ||
+                            nextRxTotal.isNotBlank() ||
+                            nextTxTotal.isNotBlank() ||
+                            nextCallerMac.isNotBlank()
                         val nextPeakRx = if (isOnlineNow && nextRxRate.isNotBlank()) {
                             IspRateUtils.pickHigherRate(nextRxRate, sub.peakRxRate)
                         } else {
@@ -669,14 +687,15 @@ class CustomerLocalBridgeStore(private val storageFile: File) {
                             macAddress = sub.macAddress.ifBlank { entry.callerIdMac },
                             activeOnline = isOnlineNow,
                             hasMonitoringSnapshot = true,
-                            liveIp = if (isOnlineNow) entry.liveIp.ifBlank { sub.liveIp } else "",
-                            uptime = if (isOnlineNow) entry.uptime.ifBlank { sub.uptime } else "",
-                            callerIdMac = entry.callerIdMac.ifBlank { sub.callerIdMac },
+                            monitoringStatus = monStatus,
+                            liveIp = nextLiveIp,
+                            uptime = nextUptime,
+                            callerIdMac = nextCallerMac,
                             rxRate = nextRxRate,
                             txRate = nextTxRate,
-                            rxTotal = entry.rxTotal.ifBlank { sub.rxTotal },
-                            txTotal = entry.txTotal.ifBlank { sub.txTotal },
-                            nasInterface = entry.nasInterface.ifBlank { sub.nasInterface },
+                            rxTotal = nextRxTotal,
+                            txTotal = nextTxTotal,
+                            nasInterface = nextNas,
                             pingDetails = nextPing,
                             peakRxRate = nextPeakRx,
                             peakTxRate = nextPeakTx,
@@ -687,7 +706,8 @@ class CustomerLocalBridgeStore(private val storageFile: File) {
                     } else {
                         sub.copy(
                             activeOnline = false,
-                            hasMonitoringSnapshot = true,
+                            hasMonitoringSnapshot = false,
+                            monitoringStatus = "",
                             liveIp = "",
                             uptime = "",
                             callerIdMac = "",
@@ -697,7 +717,7 @@ class CustomerLocalBridgeStore(private val storageFile: File) {
                             txTotal = "",
                             nasInterface = "",
                             pingDetails = "",
-                            monitoringUpdatedAtMs = captureNowMs
+                            monitoringUpdatedAtMs = 0L
                         )
                     }
                     if (hasMeaningfulSubscriberDiff(sub, candidate)) {
@@ -710,7 +730,7 @@ class CustomerLocalBridgeStore(private val storageFile: File) {
                         val claimToken = if (trimmedFallback.length in 4..64) {
                             MainPanelDomBridge.computeClaimToken(subKey, trimmedFallback)
                         } else ""
-                        val isOnlineNow = entry.isConnected
+                        val isOnlineNow = isEntryOnline(entry)
                         val nextRxRate = if (isOnlineNow) entry.rxRate.trim().take(32) else ""
                         val nextTxRate = if (isOnlineNow) entry.txRate.trim().take(32) else ""
                         val nextCsv = if (isOnlineNow && (nextRxRate.isNotBlank() || nextTxRate.isNotBlank())) {
@@ -723,14 +743,15 @@ class CustomerLocalBridgeStore(private val storageFile: File) {
                             customerName = entry.customerName.ifBlank { entry.subscriberId },
                             packageName = entry.packageName.ifBlank { "Rocket Fiber Broadband" },
                             billingCycle = "Monthly • Due 10th",
-                            connectionStatus = ConnectionStatus.ACTIVE.name,
+                            connectionStatus = "",
                             claimToken = claimToken,
                             syncedByAdminUid = "auto_panel_sync",
-                            rawPanelStatus = if (isOnlineNow) "Connected" else "Disconnected",
+                            rawPanelStatus = "",
                             ipAddress = entry.liveIp,
                             macAddress = entry.callerIdMac,
                             activeOnline = isOnlineNow,
                             hasMonitoringSnapshot = true,
+                            monitoringStatus = entry.monitoringStatus.trim(),
                             liveIp = if (isOnlineNow) entry.liveIp else "",
                             uptime = if (isOnlineNow) entry.uptime else "",
                             callerIdMac = entry.callerIdMac,
@@ -862,6 +883,7 @@ class CustomerLocalBridgeStore(private val storageFile: File) {
                 macAddress = existing?.macAddress.orEmpty(),
                 activeOnline = existing?.activeOnline ?: false,
                 hasMonitoringSnapshot = existing?.hasMonitoringSnapshot ?: false,
+                monitoringStatus = existing?.monitoringStatus.orEmpty(),
                 liveIp = existing?.liveIp.orEmpty(),
                 uptime = existing?.uptime.orEmpty(),
                 callerIdMac = existing?.callerIdMac.orEmpty(),
@@ -1456,6 +1478,8 @@ class CustomerLocalBridgeStore(private val storageFile: File) {
                         linkedUserId = o.optString("linkedUserId"),
                         syncedByAdminUid = o.optString("syncedByAdminUid"),
                         rawPanelStatus = o.optString("rawPanelStatus"),
+                        connectionDate = o.optString("connectionDate"),
+                        address = o.optString("address"),
                         zoneArea = o.optString("zoneArea"),
                         subZoneBox = o.optString("subZoneBox"),
                         connectionType = o.optString("connectionType"),
@@ -1463,6 +1487,7 @@ class CustomerLocalBridgeStore(private val storageFile: File) {
                         macAddress = o.optString("macAddress"),
                         activeOnline = o.optBoolean("activeOnline", false),
                         hasMonitoringSnapshot = o.optBoolean("hasMonitoringSnapshot", false),
+                        monitoringStatus = o.optString("monitoringStatus"),
                         liveIp = o.optString("liveIp"),
                         uptime = o.optString("uptime"),
                         callerIdMac = o.optString("callerIdMac"),
@@ -1617,6 +1642,8 @@ class CustomerLocalBridgeStore(private val storageFile: File) {
                         .put("linkedUserId", s.linkedUserId)
                         .put("syncedByAdminUid", s.syncedByAdminUid)
                         .put("rawPanelStatus", s.rawPanelStatus)
+                        .put("connectionDate", s.connectionDate)
+                        .put("address", s.address)
                         .put("zoneArea", s.zoneArea)
                         .put("subZoneBox", s.subZoneBox)
                         .put("connectionType", s.connectionType)
@@ -1624,6 +1651,7 @@ class CustomerLocalBridgeStore(private val storageFile: File) {
                         .put("macAddress", s.macAddress)
                         .put("activeOnline", s.activeOnline)
                         .put("hasMonitoringSnapshot", s.hasMonitoringSnapshot)
+                        .put("monitoringStatus", s.monitoringStatus)
                         .put("liveIp", s.liveIp)
                         .put("uptime", s.uptime)
                         .put("callerIdMac", s.callerIdMac)

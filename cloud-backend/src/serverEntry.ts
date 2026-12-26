@@ -1,31 +1,189 @@
-import { initializeApp } from "firebase-admin/app";
+import fs from "node:fs";
+import {
+  AppOptions,
+  cert,
+  getApp,
+  getApps,
+  initializeApp,
+  ServiceAccount,
+} from "firebase-admin/app";
 import { getAuth } from "firebase-admin/auth";
 import { getFirestore } from "firebase-admin/firestore";
 import { getMessaging } from "firebase-admin/messaging";
 import { createCloudConnectApp } from "./api/server";
 import { CloudSyncEngine } from "./sync/syncEngine";
 
-const firebaseApp = initializeApp();
-const databaseId =
-  process.env.FIRESTORE_DATABASE_ID ||
+export const DEFAULT_FIREBASE_PROJECT_ID = "gen-lang-client-0311178457";
+export const DEFAULT_FIRESTORE_DATABASE_ID =
   "ai-studio-android-rocketis-72e6d9ff-5bf5-48e3-964a-c148e6508971";
 
-const db = getFirestore(firebaseApp, databaseId);
-const auth = getAuth(firebaseApp);
-const messaging = getMessaging(firebaseApp);
+type RawServiceAccountJson = ServiceAccount & {
+  project_id?: string;
+  client_email?: string;
+  private_key?: string;
+};
 
-const app = createCloudConnectApp({ db, auth, messaging });
-const syncEngine = new CloudSyncEngine(db, messaging);
+export type CredentialSource =
+  | "FIREBASE_SERVICE_ACCOUNT"
+  | "GOOGLE_APPLICATION_CREDENTIALS"
+  | "ADC_DEFAULT";
 
-const port = Number.parseInt(process.env.PORT || "8080", 10);
-app.listen(port, () => {
-  console.log(`Rocket Cloud Connect server listening on port ${port}`);
-});
+export interface ResolvedFirebaseAdminConfig {
+  options: AppOptions;
+  projectId: string;
+  databaseId: string;
+  credentialSource: CredentialSource;
+}
 
-// Background worker loop when hosted on Cloud Run / VPS
-const intervalMs = Number.parseInt(process.env.CLOUD_SYNC_INTERVAL_MS || "180000", 10);
-setInterval(() => {
-  syncEngine.runScheduledSyncAll().catch((err) => {
-    console.error("Scheduled cloud sync cycle error:", err);
+export function resolveFirebaseProjectId(env: NodeJS.ProcessEnv = process.env): string {
+  return (
+    (env.FIREBASE_PROJECT_ID || "").trim() ||
+    (env.GCLOUD_PROJECT || "").trim() ||
+    (env.GOOGLE_CLOUD_PROJECT || "").trim() ||
+    DEFAULT_FIREBASE_PROJECT_ID
+  );
+}
+
+function toServiceAccount(parsed: RawServiceAccountJson): {
+  account: ServiceAccount;
+  resolvedProjectId?: string;
+} | null {
+  const clientEmail = (parsed.clientEmail || parsed.client_email || "").trim();
+  const rawPrivateKey = parsed.privateKey || parsed.private_key;
+  const resolvedProjectId = (parsed.projectId || parsed.project_id || "").trim() || undefined;
+  if (!clientEmail || typeof rawPrivateKey !== "string" || !rawPrivateKey.trim()) {
+    return null;
+  }
+  const privateKey = rawPrivateKey.includes("\\n")
+    ? rawPrivateKey.replace(/\\n/g, "\n")
+    : rawPrivateKey;
+  return {
+    account: {
+      projectId: resolvedProjectId,
+      clientEmail,
+      privateKey,
+    },
+    resolvedProjectId,
+  };
+}
+
+function decodeServiceAccountPayload(rawSa: string): RawServiceAccountJson {
+  const trimmed = rawSa.trim();
+  const jsonText = trimmed.startsWith("{")
+    ? trimmed
+    : Buffer.from(trimmed.replace(/\s+/g, ""), "base64").toString("utf8").trim();
+  return JSON.parse(jsonText) as RawServiceAccountJson;
+}
+
+export function resolveFirebaseAdminConfig(
+  env: NodeJS.ProcessEnv = process.env
+): ResolvedFirebaseAdminConfig {
+  const explicitProjectId = (env.FIREBASE_PROJECT_ID || "").trim();
+  const fallbackProjectId = resolveFirebaseProjectId(env);
+  const databaseId = (env.FIRESTORE_DATABASE_ID || "").trim() || DEFAULT_FIRESTORE_DATABASE_ID;
+  const options: AppOptions = { projectId: fallbackProjectId };
+
+  const rawSa = (env.FIREBASE_SERVICE_ACCOUNT || "").trim();
+  if (rawSa) {
+    try {
+      const sa = toServiceAccount(decodeServiceAccountPayload(rawSa));
+      if (sa) {
+        const finalProjectId = explicitProjectId || sa.resolvedProjectId || fallbackProjectId;
+        options.credential = cert(sa.account);
+        options.projectId = finalProjectId;
+        return {
+          options,
+          projectId: finalProjectId,
+          databaseId,
+          credentialSource: "FIREBASE_SERVICE_ACCOUNT",
+        };
+      }
+      console.error(
+        "FIREBASE_SERVICE_ACCOUNT env var is missing required service account fields (client_email/private_key)."
+      );
+    } catch {
+      console.error(
+        "Failed to parse FIREBASE_SERVICE_ACCOUNT env var; verify JSON or Base64 encoding."
+      );
+    }
+  }
+
+  const credsPath = (env.GOOGLE_APPLICATION_CREDENTIALS || "").trim();
+  if (credsPath) {
+    if (fs.existsSync(credsPath)) {
+      try {
+        const fileContents = fs.readFileSync(credsPath, "utf8");
+        const sa = toServiceAccount(JSON.parse(fileContents) as RawServiceAccountJson);
+        if (sa) {
+          const finalProjectId = explicitProjectId || sa.resolvedProjectId || fallbackProjectId;
+          options.credential = cert(sa.account);
+          options.projectId = finalProjectId;
+          return {
+            options,
+            projectId: finalProjectId,
+            databaseId,
+            credentialSource: "GOOGLE_APPLICATION_CREDENTIALS",
+          };
+        }
+      } catch {
+        console.warn(
+          "GOOGLE_APPLICATION_CREDENTIALS file could not be parsed as a static service account JSON; falling back to ADC."
+        );
+      }
+    } else {
+      console.warn(
+        "GOOGLE_APPLICATION_CREDENTIALS path does not exist on disk; falling back to default Firebase Admin options."
+      );
+    }
+  }
+
+  return {
+    options,
+    projectId: fallbackProjectId,
+    databaseId,
+    credentialSource: "ADC_DEFAULT",
+  };
+}
+
+export function startServer(): void {
+  const resolved = resolveFirebaseAdminConfig(process.env);
+  if (!process.env.GCLOUD_PROJECT) {
+    process.env.GCLOUD_PROJECT = resolved.projectId;
+  }
+  if (!process.env.GOOGLE_CLOUD_PROJECT) {
+    process.env.GOOGLE_CLOUD_PROJECT = resolved.projectId;
+  }
+
+  const firebaseApp = getApps().length > 0 ? getApp() : initializeApp(resolved.options);
+  console.log(
+    `Firebase Admin initialized (projectId=${resolved.projectId}, databaseId=${resolved.databaseId}, credentialSource=${resolved.credentialSource})`
+  );
+
+  const db = getFirestore(firebaseApp, resolved.databaseId);
+  const auth = getAuth(firebaseApp);
+  const messaging = getMessaging(firebaseApp);
+
+  const app = createCloudConnectApp({ db, auth, messaging });
+  const syncEngine = new CloudSyncEngine(db, messaging);
+
+  const port = Number.parseInt(process.env.PORT || "8080", 10);
+  app.listen(port, () => {
+    console.log(`Rocket Cloud Connect server listening on port ${port}`);
   });
-}, intervalMs);
+
+  // Background worker loop when hosted on Render / Cloud Run / VPS
+  const intervalMs = Number.parseInt(process.env.CLOUD_SYNC_INTERVAL_MS || "180000", 10);
+  const runScheduledCycle = () => {
+    syncEngine.runScheduledSyncAll().catch((err) => {
+      console.error("Scheduled cloud sync cycle error:", err);
+    });
+  };
+  const startupTimer = setTimeout(runScheduledCycle, 5_000);
+  startupTimer.unref();
+  const intervalTimer = setInterval(runScheduledCycle, intervalMs);
+  intervalTimer.unref();
+}
+
+if (require.main === module) {
+  startServer();
+}

@@ -27,6 +27,7 @@ import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.rounded.AccountCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CloudSync
+import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -75,6 +76,7 @@ import com.example.ui.theme.RoyalBlue
 import com.example.ui.theme.StatusError
 import com.example.ui.theme.StatusSuccess
 import com.example.ui.theme.StatusWarning
+import com.google.firebase.auth.FirebaseUser
 
 enum class AdminSyncTab(val label: String) {
     SYNC("Sync"),
@@ -88,7 +90,6 @@ enum class AdminSyncTab(val label: String) {
 @Composable
 fun AdminSyncDialog(
     initialTab: AdminSyncTab = AdminSyncTab.SYNC,
-    onCaptureFromMainPanel: ((String?) -> Unit) -> Unit,
     onFreshResyncFromPanel: (suspend () -> PppoeEndpointSyncResult)? = null,
     onShowMessage: (String) -> Unit,
     onDismiss: () -> Unit
@@ -100,6 +101,13 @@ fun AdminSyncDialog(
     }
     val currentUser by remember(context) { FirebaseSafety.safeAuthStateFlow(context) }
         .collectAsStateWithLifecycle(initialValue = FirebaseSafety.safeCurrentUser(context))
+    var signedInUserFallback by remember { mutableStateOf<FirebaseUser?>(null) }
+    val activeUser = currentUser ?: signedInUserFallback
+    LaunchedEffect(currentUser?.uid) {
+        if (currentUser != null) {
+            signedInUserFallback = null
+        }
+    }
 
     val viewModel: AdminSyncViewModel = viewModel(
         factory = viewModelFactory {
@@ -118,7 +126,6 @@ fun AdminSyncDialog(
     val isAdminVerified by viewModel.isAdminVerified.collectAsStateWithLifecycle()
     val isCheckingAdmin by viewModel.isCheckingAdmin.collectAsStateWithLifecycle()
     val isBusy by viewModel.isBusy.collectAsStateWithLifecycle()
-    val extractedRows by viewModel.extractedRows.collectAsStateWithLifecycle()
     val ispConfig by viewModel.ispConfig.collectAsStateWithLifecycle()
     val subscribers by viewModel.syncedSubscribers.collectAsStateWithLifecycle()
     val payments by viewModel.customerPayments.collectAsStateWithLifecycle()
@@ -147,6 +154,9 @@ fun AdminSyncDialog(
     val cloudBackendUrl by viewModel.cloudBackendUrl.collectAsStateWithLifecycle()
     val cloudBackendHealth by viewModel.cloudBackendHealth.collectAsStateWithLifecycle()
     val cloudConnectivityDiagnostic by viewModel.cloudConnectivityDiagnostic.collectAsStateWithLifecycle()
+    val isCloudSyncing by viewModel.isCloudSyncing.collectAsStateWithLifecycle()
+    val panelTestState by viewModel.panelTestState.collectAsStateWithLifecycle()
+    val panelConnectionError by viewModel.panelConnectionError.collectAsStateWithLifecycle()
 
     val pendingPaymentsCount = remember(payments) {
         payments.count { PaymentStatus.fromRaw(it.status) == PaymentStatus.SUBMITTED }
@@ -159,19 +169,25 @@ fun AdminSyncDialog(
     }
     val inboxBadgeCount = pendingPaymentsCount + totalUnreadChats + activeSharingCount
     val activeNoticesCount = remember(notices) { notices.count { it.active } }
+    var inDialogFeedback by remember { mutableStateOf<String?>(null) }
 
-    LaunchedEffect(currentUser?.uid) {
-        viewModel.refreshAdminStatus(currentUser)
+    LaunchedEffect(activeUser?.uid) {
+        viewModel.refreshAdminStatus(activeUser)
     }
 
     LaunchedEffect(viewModel) {
-        viewModel.feedback.collect { msg -> onShowMessage(msg) }
+        viewModel.feedback.collect { msg ->
+            inDialogFeedback = msg
+            onShowMessage(msg)
+        }
     }
 
     var activeTab by remember(initialTab) { mutableStateOf(initialTab) }
     LaunchedEffect(activeTab, isAdminVerified) {
         if (isAdminVerified && activeTab == AdminSyncTab.UPDATES) {
             viewModel.refreshCentralReleaseHistory(context)
+        } else if (isAdminVerified && activeTab == AdminSyncTab.CLOUD_CONNECT) {
+            viewModel.refreshCloudStateFromBackend(bootstrapIfNeeded = false)
         }
     }
     var authBusy by remember { mutableStateOf(false) }
@@ -248,19 +264,24 @@ fun AdminSyncDialog(
                                         overflow = TextOverflow.Ellipsis
                                     )
                                     Text(
-                                        text = currentUser?.email ?: "Admin Google Sign-In Required",
+                                        text = activeUser?.email?.takeIf { it.isNotBlank() }
+                                            ?: "Admin Google Sign-In Required",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = PureWhite.copy(alpha = 0.82f),
                                         maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.testTag("admin_header_subtitle")
                                     )
                                 }
                             }
 
-                            if (currentUser != null) {
+                            if (activeUser != null) {
                                 IconButton(
                                     onClick = {
                                         CustomerAuthHelper.signOut(credentialManager, scope) {
+                                            signedInUserFallback = null
+                                            inDialogFeedback = null
+                                            authError = null
                                             onShowMessage("Signed out of Admin Sync")
                                         }
                                     },
@@ -293,7 +314,7 @@ fun AdminSyncDialog(
                     }
 
                     when {
-                        currentUser == null -> {
+                        activeUser == null -> {
                             AdminSignInGate(
                                 isBusy = authBusy,
                                 error = authError,
@@ -304,12 +325,26 @@ fun AdminSyncDialog(
                                         context = context,
                                         credentialManager = credentialManager,
                                         scope = scope,
-                                        onAuthSuccess = { authBusy = false },
+                                        onAuthSuccess = {
+                                            authBusy = false
+                                            authError = null
+                                            val verifiedUser = FirebaseSafety.safeCurrentUser(context)
+                                            signedInUserFallback = verifiedUser
+                                            val emailLabel = verifiedUser?.email?.takeIf { it.isNotBlank() }
+                                                ?: "Admin Google account"
+                                            val msg = "Signed in as $emailLabel. Checking admin access…"
+                                            inDialogFeedback = msg
+                                            onShowMessage(msg)
+                                        },
                                         onAuthError = { msg ->
                                             authBusy = false
                                             authError = msg
+                                            onShowMessage(msg)
                                         },
-                                        onAuthCancelled = { authBusy = false }
+                                        onAuthCancelled = {
+                                            authBusy = false
+                                            authError = "Google Sign-In was cancelled. Please select your Admin Google account to continue."
+                                        }
                                     )
                                 }
                             )
@@ -323,9 +358,13 @@ fun AdminSyncDialog(
 
                         !isAdminVerified -> {
                             AdminAccessDeniedCard(
-                                email = currentUser?.email.orEmpty(),
+                                email = activeUser.email.orEmpty(),
                                 onSwitchAccount = {
-                                    CustomerAuthHelper.signOut(credentialManager, scope) {}
+                                    CustomerAuthHelper.signOut(credentialManager, scope) {
+                                        signedInUserFallback = null
+                                        inDialogFeedback = null
+                                        authError = null
+                                    }
                                 }
                             )
                         }
@@ -395,22 +434,51 @@ fun AdminSyncDialog(
                                 }
                             }
 
+                            inDialogFeedback?.takeIf { it.isNotBlank() }?.let { feedbackMsg ->
+                                Surface(
+                                    color = RoyalBlue.copy(alpha = 0.10f),
+                                    border = BorderStroke(1.dp, RoyalBlue.copy(alpha = 0.35f)),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 6.dp)
+                                        .testTag("admin_sync_in_dialog_feedback"),
+                                    shape = RoundedCornerShape(12.dp)
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp)
+                                    ) {
+                                        Text(
+                                            text = feedbackMsg,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = colorScheme.onSurface,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        IconButton(
+                                            onClick = { inDialogFeedback = null },
+                                            modifier = Modifier.size(48.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Close,
+                                                contentDescription = "Dismiss message",
+                                                tint = colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
                             when (activeTab) {
                                 AdminSyncTab.SYNC -> {
                                     AdminSyncMainPanelTab(
                                         isBusy = isBusy,
-                                        extractedRows = extractedRows,
                                         subscribers = subscribers,
                                         canFreshResync = onFreshResyncFromPanel != null,
-                                        onCaptureFromMainPanel = {
-                                            onCaptureFromMainPanel { json ->
-                                                viewModel.onWebExtractionResult(json)
-                                            }
-                                        },
-                                        onClearCaptured = viewModel::clearExtractedRows,
-                                        onSyncCaptured = viewModel::syncCapturedRows,
                                         onApplyBatchPassword = viewModel::applyPortalPasswordToUnclaimed,
-                                        onSyncLocalToCloud = viewModel::syncLocalCapturedToCloud,
+                                        onSyncCloudNow = viewModel::triggerCloudServerSync,
                                         onDeleteSubscriber = viewModel::deleteSingleSubscriber,
                                         onDeleteAllSubscribers = { freshResync ->
                                             viewModel.clearAllSubscribersAndOptionalResync(
@@ -453,7 +521,12 @@ fun AdminSyncDialog(
                                         connectivityDiagnostic = cloudConnectivityDiagnostic,
                                         onVerifyAndSaveBackendUrl = viewModel::verifyAndSaveCloudBackendUrl,
                                         onClearBackendUrl = viewModel::clearCloudBackendUrl,
-                                        onRunConnectivityDiagnostic = viewModel::runCloudConnectivityDiagnostic
+                                        onRunConnectivityDiagnostic = viewModel::runCloudConnectivityDiagnostic,
+                                        isCloudSyncing = isCloudSyncing,
+                                        onRefreshStatus = { viewModel.refreshCloudStateFromBackend(bootstrapIfNeeded = false) },
+                                        panelTestState = panelTestState,
+                                        onDismissTestResult = viewModel::clearPanelTestState,
+                                        panelConnectionError = panelConnectionError
                                     )
                                 }
 
@@ -639,7 +712,33 @@ private fun AdminSignInGate(
         )
         if (error != null) {
             Spacer(modifier = Modifier.height(12.dp))
-            Text(text = error, style = MaterialTheme.typography.bodySmall, color = StatusError)
+            Surface(
+                color = StatusError.copy(alpha = 0.09f),
+                shape = RoundedCornerShape(12.dp),
+                border = BorderStroke(1.dp, StatusError.copy(alpha = 0.45f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("admin_signin_error_banner")
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.padding(12.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.ErrorOutline,
+                        contentDescription = "Sign-In Error",
+                        tint = StatusError,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Text(
+                        text = error,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = StatusError,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
         }
         Spacer(modifier = Modifier.height(20.dp))
         Button(
@@ -652,6 +751,7 @@ private fun AdminSignInGate(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(48.dp)
+                .testTag("admin_signin_google_button")
         ) {
             if (isBusy) {
                 CircularProgressIndicator(

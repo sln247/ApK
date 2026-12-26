@@ -31,14 +31,14 @@ on:
         required: false
         default: true
       deploy_target:
-        description: "Firebase deploy target"
+        description: "Firebase deploy target (firestore:rules for Spark Plan + Render)"
         type: choice
         required: false
-        default: "all"
+        default: "firestore:rules"
         options:
+          - "firestore:rules"
           - "all"
           - "functions"
-          - "firestore:rules"
 
 concurrency:
   group: cloud-backend-${{ github.ref }}
@@ -99,6 +99,9 @@ jobs:
             if (!fs.existsSync("cloud-backend/" + pkg.main)) {
               throw new Error("Missing built entrypoint: cloud-backend/" + pkg.main);
             }
+            if (!fs.existsSync("cloud-backend/dist/serverEntry.js")) {
+              throw new Error("Missing built Render/Express entrypoint: cloud-backend/dist/serverEntry.js");
+            }
             console.log("Verified Firebase config -> project=" + rc.projects.default + ", db=" + fb.firestore[0].database + ", runtime=" + fb.functions[0].runtime);
           '
 
@@ -122,7 +125,7 @@ jobs:
           firebase emulators:exec --only firestore --project demo-no-project \
             "FIRESTORE_EMULATOR_HOST=127.0.0.1:8085 GCP_PROJECT=demo-no-project node --test firestore.test.js"
 
-      - name: Deploy Firebase Backend / Rules (asia-southeast1)
+      - name: Deploy Firestore Rules & Verify Live Backend (asia-southeast1)
         if: |
           success() &&
           github.event_name != 'pull_request' &&
@@ -131,7 +134,8 @@ jobs:
           FIREBASE_SA: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
           FIREBASE_PROJECT_ID_SECRET: ${{ secrets.FIREBASE_PROJECT_ID }}
           CI_PUBLISH_TOKEN_SECRET: ${{ secrets.CLOUD_CONNECT_CI_TOKEN }}
-          DEPLOY_TARGET_INPUT: ${{ github.event.inputs.deploy_target || 'all' }}
+          CLOUD_CONNECT_BASE_URL: ${{ secrets.CLOUD_CONNECT_BASE_URL || vars.CLOUD_CONNECT_BASE_URL || 'https://rocket-isp-cloud-backend.onrender.com' }}
+          DEPLOY_TARGET_INPUT: ${{ github.event.inputs.deploy_target || 'firestore:rules' }}
         run: |
           set -euo pipefail
           if [ -z "${FIREBASE_SA}" ]; then
@@ -139,7 +143,7 @@ jobs:
             exit 0
           fi
 
-          EXPECTED_PROJECT="$(node -e 'console.log(require("./.firebaserc").projects.default)')"
+          EXPECTED_PROJECT="$(node -e 'const fs=require("node:fs"); console.log(JSON.parse(fs.readFileSync("./.firebaserc","utf8")).projects.default)')"
           TARGET_PROJECT_ID="${FIREBASE_PROJECT_ID_SECRET:-${EXPECTED_PROJECT}}"
           if [ "${TARGET_PROJECT_ID}" != "${EXPECTED_PROJECT}" ]; then
             echo "ERROR: FIREBASE_PROJECT_ID ('${TARGET_PROJECT_ID}') does not match verified repository project ('${EXPECTED_PROJECT}'). Refusing deploy." >&2
@@ -169,11 +173,11 @@ jobs:
             functions)
               ONLY_TARGET="functions"
               ;;
-            firestore:rules)
-              ONLY_TARGET="firestore:rules"
-              ;;
-            *)
+            all)
               ONLY_TARGET="functions,firestore:rules"
+              ;;
+            firestore:rules|*)
+              ONLY_TARGET="firestore:rules"
               ;;
           esac
 
@@ -199,6 +203,8 @@ jobs:
             if [ -n "${CI_PUBLISH_TOKEN_SECRET}" ]; then
               printf 'CLOUD_CONNECT_CI_TOKEN=%s\n' "${CI_PUBLISH_TOKEN_SECRET}" > "${ENV_DEPLOY_FILE}"
             fi
+          else
+            echo "Spark Plan + Render mode: deploying '${ONLY_TARGET}' without Google Secret Manager or Blaze-only Firebase Functions."
           fi
 
           firebase deploy \
@@ -208,7 +214,16 @@ jobs:
             --non-interactive \
             --force
 
-          if [[ "${ONLY_TARGET}" == *"functions"* ]]; then
+          if [ -n "${CLOUD_CONNECT_BASE_URL}" ]; then
+            RENDER_HEALTH_URL="${CLOUD_CONNECT_BASE_URL%/}/health"
+            echo "Verifying configured live backend /health at ${RENDER_HEALTH_URL}..."
+            HEALTH_JSON="$(curl -fsS --retry 4 --retry-delay 5 --retry-all-errors --max-time 30 "${RENDER_HEALTH_URL}")"
+            if ! printf '%s' "${HEALTH_JSON}" | grep -q '"ok":true' || ! printf '%s' "${HEALTH_JSON}" | grep -q 'rocket-cloud-connect'; then
+              echo "ERROR: Live backend health check failed at ${RENDER_HEALTH_URL}: ${HEALTH_JSON}" >&2
+              exit 1
+            fi
+            echo "Live backend /health verified: ${HEALTH_JSON}"
+          elif [[ "${ONLY_TARGET}" == *"functions"* ]]; then
             HEALTH_URL="https://asia-southeast1-${TARGET_PROJECT_ID}.cloudfunctions.net/cloudConnectApi/health"
             HEALTH_JSON="$(curl -fsS --max-time 20 "${HEALTH_URL}")"
             if ! printf '%s' "${HEALTH_JSON}" | grep -q '"ok":true'; then
@@ -216,6 +231,8 @@ jobs:
               exit 1
             fi
             echo "Cloud Functions /health verified: ok=true"
+          else
+            echo "::notice::CLOUD_CONNECT_BASE_URL secret/variable is not set; skipping Render /health check. Firestore Rules deployed successfully."
           fi
 
       - name: Cleanup temporary credentials

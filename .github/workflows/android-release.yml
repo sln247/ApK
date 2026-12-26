@@ -97,8 +97,44 @@ jobs:
       - name: Run Android unit tests (:app & :customerapp)
         run: ./gradlew :app:testDebugUnitTest :customerapp:testDebugUnitTest
 
+      - name: Restore persistent debug keystore or generate ephemeral fallback
+        env:
+          DEBUG_KEYSTORE_BASE64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
+        run: |
+          set -euo pipefail
+          if [ -n "${DEBUG_KEYSTORE_BASE64:-}" ]; then
+            printf '%s' "$DEBUG_KEYSTORE_BASE64" | tr -d '\n\r ' | base64 -d > debug.keystore
+            if [ ! -s debug.keystore ]; then
+              echo "::error::DEBUG_KEYSTORE_BASE64 decoded to an empty file."
+              exit 1
+            fi
+            echo "Restored persistent debug.keystore from GitHub Repository Secret 'DEBUG_KEYSTORE_BASE64'."
+          else
+            echo "::warning::Secret DEBUG_KEYSTORE_BASE64 is not configured. Generating an ephemeral debug.keystore — Google Sign-In (OAuth / Credential Manager) WILL FAIL with DEVELOPER_ERROR on these CI Debug APKs because the random SHA-1 is not registered in Firebase Console (expected SHA-1 in google-services.json: E5:13:77:9A:8E:EB:90:25:3D:30:BB:83:67:44:99:7A:D1:04:E9:56)."
+            keytool -genkeypair -v \
+              -keystore debug.keystore \
+              -storepass android \
+              -alias androiddebugkey \
+              -keypass android \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US"
+          fi
+          keytool -list -v -keystore debug.keystore -storepass android -alias androiddebugkey | grep -E "SHA1:|SHA256:" || true
+
       - name: Assemble Android debug builds
         run: ./gradlew :app:assembleDebug :customerapp:assembleDebug
+
+      - name: Upload Android debug APK artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: rocket-isp-debug-apks
+          path: |
+            app/build/outputs/apk/debug/*.apk
+            customerapp/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+          retention-days: 7
 
       - name: Build & test cloud-backend
         run: |

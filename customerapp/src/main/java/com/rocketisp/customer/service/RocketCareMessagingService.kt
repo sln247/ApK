@@ -66,10 +66,6 @@ class RocketCareMessagingService : FirebaseMessagingService() {
             pushSequence = pushSequence
         )
 
-        val currentCached = CustomerSessionPrefs.loadCachedNotices(appCtx)
-            .filterNot { it.id == notice.id }
-        CustomerSessionPrefs.saveCachedNotices(appCtx, listOf(notice) + currentCached)
-
         NoticeNotificationHelper.showNoticeIfNew(appCtx, notice)
     }
 }

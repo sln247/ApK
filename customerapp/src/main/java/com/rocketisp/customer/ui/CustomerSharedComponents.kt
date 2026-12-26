@@ -339,11 +339,13 @@ fun ConnectionDiagnosticsCard(
         IspTelemetrySourceStatus.LIVE_ISP_PANEL -> strings.dataSourceLiveIsp
         IspTelemetrySourceStatus.STALE_DATA -> strings.dataSourceStale
         IspTelemetrySourceStatus.DISCONNECTED -> strings.dataSourceDisconnected
+        IspTelemetrySourceStatus.UNKNOWN -> strings.dataSourceUnknown
         IspTelemetrySourceStatus.UNAVAILABLE -> strings.ispTrafficUnavailable
     }
     val sourceBadgeColor = when (ispTelemetry.status) {
         IspTelemetrySourceStatus.LIVE_ISP_PANEL -> StatusSuccess
         IspTelemetrySourceStatus.STALE_DATA -> StatusWarning
+        IspTelemetrySourceStatus.UNKNOWN -> InkSecondary
         IspTelemetrySourceStatus.DISCONNECTED,
         IspTelemetrySourceStatus.UNAVAILABLE -> StatusError
     }
@@ -420,9 +422,16 @@ fun ConnectionDiagnosticsCard(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
+                    val (sessionBadgeLabel, sessionBadgeColor) = when (ispTelemetry.status) {
+                        IspTelemetrySourceStatus.LIVE_ISP_PANEL -> strings.statusOnline to StatusSuccess
+                        IspTelemetrySourceStatus.DISCONNECTED -> strings.statusOffline to StatusError
+                        IspTelemetrySourceStatus.STALE_DATA -> strings.dataSourceStale to StatusWarning
+                        IspTelemetrySourceStatus.UNKNOWN -> strings.statusUnknown to InkSecondary
+                        IspTelemetrySourceStatus.UNAVAILABLE -> strings.unavailableLabel to InkSecondary
+                    }
                     StatusPillBadge(
-                        label = if (isPppoeOnline) strings.statusOnline else strings.statusOffline,
-                        accentColor = if (isPppoeOnline) StatusSuccess else StatusError
+                        label = sessionBadgeLabel,
+                        accentColor = sessionBadgeColor
                     )
                     val metaParts = buildList {
                         if (liveIp.isNotBlank()) add("IP: $liveIp")

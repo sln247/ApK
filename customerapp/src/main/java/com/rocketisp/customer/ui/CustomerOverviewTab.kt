@@ -662,7 +662,8 @@ private fun OverviewGreetingAndConnectionCard(
                         text = when (ispTelemetry.status) {
                             IspTelemetrySourceStatus.LIVE_ISP_PANEL -> strings.internetConnected
                             IspTelemetrySourceStatus.DISCONNECTED -> strings.internetDisconnected
-                            IspTelemetrySourceStatus.STALE_DATA -> if (isOnlineSession) strings.internetConnected else strings.internetDisconnected
+                            IspTelemetrySourceStatus.STALE_DATA -> strings.dataSourceStale
+                            IspTelemetrySourceStatus.UNKNOWN -> strings.dataSourceUnknown
                             IspTelemetrySourceStatus.UNAVAILABLE -> strings.dataSourceUnavailable
                         },
                         style = MaterialTheme.typography.titleMedium,
@@ -704,11 +705,13 @@ private fun OverviewGreetingAndConnectionCard(
             IspTelemetrySourceStatus.LIVE_ISP_PANEL -> strings.dataSourceLiveIsp
             IspTelemetrySourceStatus.STALE_DATA -> strings.dataSourceStale
             IspTelemetrySourceStatus.DISCONNECTED -> strings.dataSourceDisconnected
+            IspTelemetrySourceStatus.UNKNOWN -> strings.dataSourceUnknown
             IspTelemetrySourceStatus.UNAVAILABLE -> strings.ispTrafficUnavailable
         }
         val sourceBadgeColor = when (ispTelemetry.status) {
             IspTelemetrySourceStatus.LIVE_ISP_PANEL -> StatusSuccess
             IspTelemetrySourceStatus.STALE_DATA -> StatusWarning
+            IspTelemetrySourceStatus.UNKNOWN -> InkSecondary
             IspTelemetrySourceStatus.DISCONNECTED,
             IspTelemetrySourceStatus.UNAVAILABLE -> StatusError
         }
