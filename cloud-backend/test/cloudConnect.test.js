@@ -3479,6 +3479,11 @@ test("legacy DataTables aaData, iTotalRecords, array-of-arrays, expanded safe ta
     isSafeReadOnlyMonitoringPath("/MACResellerMonitoring/MACResellersClientMonitoringSyncByUser"),
     false
   );
+  // Compound AJAX action names must not bypass the read-only path guard.
+  assert.equal(
+    isSafeReadOnlyMonitoringPath("/MACResellerMonitoring/AjaxEnableInSoftwareDisableInMikrotikList"),
+    false
+  );
 });
 
 test("IspPanelClient sends X-Requested-With and same-origin Referer on client & monitoring AJAX fallbacks", async () => {
