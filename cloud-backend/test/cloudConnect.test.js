@@ -4424,7 +4424,8 @@ test("complete Client List profiles merge during incomplete Monitoring without a
 
     // Partial profile merges do not advance the authoritative active batch.
     assert.equal(panelAfter.get("lastSyncBatchId"), initialBatchId);
-    assert.equal(panelAfter.get("subscriberCount"), 2);
+    assert.equal(panelAfter.get("subscriberCount"), 3);
+    assert.equal(panelAfter.get("lastSuccessfulSubscriberSnapshotAtMs"), t2);
     assert.equal(panelAfter.get("lastSyncStatus"), "PARTIAL");
     assert.equal(panelAfter.get("isStale"), true);
 
@@ -4432,6 +4433,7 @@ test("complete Client List profiles merge during incomplete Monitoring without a
     assert.equal(oldOne.get("syncBatchId"), initialBatchId);
     assert.equal(oldTwo.get("syncBatchId"), initialBatchId);
     assert.equal(newThree.get("syncBatchId"), undefined);
+    assert.equal(newThree.get("subscriberSnapshotBatchId"), `subs_${t2}`);
 
     const activeBatch = await panelSubs.where("syncBatchId", "==", initialBatchId).get();
     assert.equal(activeBatch.docs.length, 2);
