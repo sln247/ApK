@@ -2355,7 +2355,7 @@ export class IspPanelClient {
         // numeric defaults are the user's previously supplied live curl parameters.
         if (monAjaxReqs.length === 0 && new URL(baseUrl).hostname.toLowerCase() === "rocketinternet.ispdigital.cloud") {
           const readPanelId = (key: string, fallback: string): string => {
-            const match = monitoringPage.body.match(new RegExp(key + String.raw\`\\s*[:=]\\s*["']?(\\d+)\\b\`, "i"));
+            const match = monitoringPage.body.match(new RegExp(key + "\\s*[:=]\\s*[\"']?(\\d+)\\b", "i"));
             return match?.[1] || fallback;
           };
           const fallbackUrl = new URL("/MACResellerMonitoring/MacResellerMonitorAjax/", baseUrl);
