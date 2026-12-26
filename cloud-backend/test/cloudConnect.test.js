@@ -3561,13 +3561,19 @@ test("IspPanelClient sends X-Requested-With and same-origin Referer on client & 
           </table>
           <script>
             $('#onlineClientMonitoringList').dataTable({
-              sAjaxSource: '/MACResellerMonitoring/GetOnlineJson'
+              // This action-like helper must be rejected; client should use the safe known GET fallback.
+            sAjaxSource: '/MACResellerMonitoring/AjaxEnableInSoftwareDisableInMikrotikList'
             });
           </script>
         </body></html>
       `);
     }
-    if (u.includes("/MACResellerMonitoring/GetOnlineJson")) {
+    if (u.includes("/MACResellerMonitoring/MacResellerMonitorAjax/")) {
+      const parsed = new URL(u);
+      assert.equal(parsed.searchParams.get("macResellerId"), "27");
+      assert.equal(parsed.searchParams.get("server"), "3");
+      assert.equal(parsed.searchParams.get("service"), "30");
+      assert.equal(parsed.searchParams.get("status"), "0");
       recordedAjaxHeaders.push({
         url: u,
         xRequestedWith: headerGet("X-Requested-With"),
