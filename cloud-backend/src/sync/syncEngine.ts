@@ -442,6 +442,11 @@ export class CloudSyncEngine {
     // Only a complete, non-empty client-list snapshot becomes the dashboard's authoritative row set.
     const syncBatchId =
       effectiveMonitoringComplete ? `sync_${snapshot.fetchedAtMs}` : "";
+    // Subscriber-list completeness is independent from monitoring completeness.
+    // A complete client list may refresh the displayed subscriber count even when
+    // the monitoring endpoint is unavailable; it must not advance the full sync batch.
+    const subscriberSnapshotBatchId =
+      clientListComplete ? `subs_${snapshot.fetchedAtMs}` : "";
     // Never overwrite valid subscriber profiles with a truncated/partial multi-page client list.
     // Still allow fresh monitoring updates to flow for existing subscribers when monitoring completed cleanly.
     const shouldWriteClientProfiles = clientListComplete;
@@ -562,6 +567,7 @@ export class CloudSyncEngine {
               subscriberKey: clampStr(row.subscriberKey, 40),
               panelId,
               ...(syncBatchId ? { syncBatchId, previousSyncBatchId: previousActiveBatchId } : {}),
+              ...(subscriberSnapshotBatchId ? { subscriberSnapshotBatchId } : {}),
               subscriberId: clampStr(row.subscriberId, 40),
               clientCode: clampStr(row.clientCode, 40),
               ...(/^[0-9]{1,20}$/.test(safePanelCustId) ? { panelCustomerId: safePanelCustId } : {}),
@@ -667,6 +673,35 @@ export class CloudSyncEngine {
     }
     await flushBatch();
 
+    // Verify a complete subscriber-list snapshot independently from monitoring.
+    // This allows Panel Settings to show the real subscriber count during a monitoring outage,
+    // without advancing the authoritative full-sync batch or fabricating online/offline data.
+    let subscriberSnapshotCount = 0;
+    let subscriberSnapshotMirrorMatches = false;
+    if (subscriberSnapshotBatchId) {
+      const [panelSubscriberSnapshot, globalSubscriberSnapshot] = await Promise.all([
+        panelSubsCol.where("subscriberSnapshotBatchId", "==", subscriberSnapshotBatchId).get(),
+        this.db.collection("subscribers").where("subscriberSnapshotBatchId", "==", subscriberSnapshotBatchId).get(),
+      ]);
+      const panelSnapshotKeys = panelSubscriberSnapshot.docs
+        .filter((d) => d.get("isMonitoringOnly") !== true)
+        .map((d) => d.id)
+        .sort();
+      const globalSnapshotKeys = globalSubscriberSnapshot.docs
+        .filter((d) =>
+          d.get("isMonitoringOnly") !== true &&
+          String(d.get("syncedByAdminUid") || "") === userId &&
+          String(d.get("panelId") || "") === panelId
+        )
+        .map((d) => d.id)
+        .sort();
+      subscriberSnapshotCount = panelSnapshotKeys.length;
+      subscriberSnapshotMirrorMatches =
+        subscriberSnapshotCount === dedupedSubscribers.length &&
+        globalSnapshotKeys.length === dedupedSubscribers.length &&
+        panelSnapshotKeys.every((key, index) => key === globalSnapshotKeys[index]);
+    }
+
     // Verify per-panel vs global mirror counts for the exact same candidate batch before advancing lastSyncBatchId.
     let panelBatchCount = 0;
     let globalBatchCount = 0;
@@ -764,6 +799,7 @@ export class CloudSyncEngine {
         lastSyncStatus: "SYNCED",
         lastSyncError: "",
         subscriberCount: dedupedSubscribers.length,
+        lastSuccessfulSubscriberSnapshotAtMs: snapshot.fetchedAtMs,
         onlineCount,
         offlineCount,
         unknownCount,
@@ -797,6 +833,13 @@ export class CloudSyncEngine {
         credentialStatus: "VAULT_ENCRYPTED",
         lastSyncStatus: "PARTIAL",
         lastSyncError: statusNote.slice(0, 300),
+        ...(subscriberSnapshotMirrorMatches
+          ? {
+              subscriberCount: subscriberSnapshotCount,
+              lastSuccessfulSubscriberSnapshotAtMs: snapshot.fetchedAtMs,
+              subscriberSnapshotBatchId,
+            }
+          : {}),
         ...(shouldUpdateMonitoringCounts
           ? { onlineCount, offlineCount, unknownCount, totalMonitored }
           : {}),
