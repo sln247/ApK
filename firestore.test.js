@@ -477,18 +477,40 @@ test("Verified Admin syncs Main Panel subscribers & ISP wallets; Customer links 
   // 5. Alice knows PPPoE username + password -> computes claimToken -> claims account
   const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
   await assertSucceeds(aliceDb.collection("subscriber_claims").doc(claimToken).get());
-  await assertSucceeds(
+  // Knowing the password is not enough: self-linking is refused.
+  await assertFails(
     aliceDb.collection("subscriber_claims").doc(claimToken).update({
       linkedUserId: ALICE_UID,
       updatedAt: new Date(Date.now() - 1000),
     })
   );
-  await assertSucceeds(
+  await assertFails(
     aliceDb.collection("subscribers").doc(subKey).update({
       linkedUserId: ALICE_UID,
       updatedAt: new Date(Date.now() - 1000),
     })
   );
+  // The customer files a request, and only for herself.
+  const request = {
+    userId: ALICE_UID,
+    email: "",
+    subscriberKey: subKey,
+    claimToken,
+    createdAt: new Date(Date.now() - 1000),
+  };
+  await assertFails(aliceDb.collection("link_requests").doc("someone_else").set(request));
+  await assertSucceeds(aliceDb.collection("link_requests").doc(ALICE_UID).set(request));
+  // The admin grants the link.
+  const approval = adminDb.batch();
+  const change = {
+    linkedUserId: ALICE_UID,
+    syncedByAdminUid: ADMIN_UID,
+    updatedAt: new Date(Date.now() - 900),
+  };
+  approval.update(adminDb.collection("subscriber_claims").doc(claimToken), change);
+  approval.update(adminDb.collection("subscribers").doc(subKey), change);
+  approval.delete(adminDb.collection("link_requests").doc(ALICE_UID));
+  await assertSucceeds(approval.commit());
 
   // Now Alice can read her own synced Main Panel record and link her billing profile (matching server due)
   await assertSucceeds(aliceDb.collection("subscribers").doc(subKey).get());
@@ -1217,18 +1239,40 @@ test("Verified Admin syncs genuine ISP monitoring telemetry (peaks, timestamp, s
   );
 
   // Customer claims and reads their own telemetry, but cannot tamper with monitoring fields
-  await assertSucceeds(
+  // Knowing the password is not enough: self-linking is refused.
+  await assertFails(
     aliceDb.collection("subscriber_claims").doc(claimToken).update({
       linkedUserId: ALICE_UID,
-      updatedAt: new Date(Date.now() - 500),
+      updatedAt: new Date(Date.now() - 1000),
     })
   );
-  await assertSucceeds(
+  await assertFails(
     aliceDb.collection("subscribers").doc(subKey).update({
       linkedUserId: ALICE_UID,
-      updatedAt: new Date(Date.now() - 500),
+      updatedAt: new Date(Date.now() - 1000),
     })
   );
+  // The customer files a request, and only for herself.
+  const request = {
+    userId: ALICE_UID,
+    email: "",
+    subscriberKey: subKey,
+    claimToken,
+    createdAt: new Date(Date.now() - 1000),
+  };
+  await assertFails(aliceDb.collection("link_requests").doc("someone_else").set(request));
+  await assertSucceeds(aliceDb.collection("link_requests").doc(ALICE_UID).set(request));
+  // The admin grants the link.
+  const approval = adminDb.batch();
+  const change = {
+    linkedUserId: ALICE_UID,
+    syncedByAdminUid: ADMIN_UID,
+    updatedAt: new Date(Date.now() - 900),
+  };
+  approval.update(adminDb.collection("subscriber_claims").doc(claimToken), change);
+  approval.update(adminDb.collection("subscribers").doc(subKey), change);
+  approval.delete(adminDb.collection("link_requests").doc(ALICE_UID));
+  await assertSucceeds(approval.commit());
   await assertSucceeds(aliceDb.collection("subscribers").doc(subKey).get());
   await assertFails(
     aliceDb.collection("subscribers").doc(subKey).update({

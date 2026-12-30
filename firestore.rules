@@ -372,16 +372,28 @@ service cloud.firestore {
                           incoming().diff(existing()).affectedKeys().hasOnly([
                             'subscriberKey', 'subscriberId', 'linkedUserId',
                             'syncedByAdminUid', 'updatedAt'
-                          ])) ||
-                         (isSignedIn() &&
-                          existing().linkedUserId == '' &&
-                          incoming().linkedUserId == request.auth.uid &&
-                          incoming().diff(existing()).affectedKeys().hasOnly([
-                            'linkedUserId', 'updatedAt'
                           ]))
                        );
 
       allow delete: if isAdmin() && isValidClaimToken(claimToken);
+    }
+
+    // Account link requests: a customer asks, only an admin grants the link.
+    match /link_requests/{userId} {
+      allow get: if isOwner(userId) || isAdmin();
+      allow list: if isAdmin();
+      allow create, update: if isOwner(userId) &&
+        incoming().keys().hasAll(['userId', 'email', 'subscriberKey', 'claimToken', 'createdAt']) &&
+        incoming().keys().hasOnly(['userId', 'email', 'subscriberKey', 'claimToken', 'createdAt']) &&
+        incoming().userId == userId &&
+        incoming().email is string && incoming().email.size() <= 160 &&
+        incoming().email == request.auth.token.get('email', '') &&
+        incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+        isValidClaimToken(incoming().claimToken) &&
+        exists(/databases/$(database)/documents/subscriber_claims/$(incoming().claimToken)) &&
+        get(/databases/$(database)/documents/subscriber_claims/$(incoming().claimToken)).data.subscriberKey == incoming().subscriberKey &&
+        get(/databases/$(database)/documents/subscriber_claims/$(incoming().claimToken)).data.linkedUserId == '';
+      allow delete: if isOwner(userId) || isAdmin();
     }
 
     // Main Panel synced subscriber directory (PII restricted to Admin or linked owner)
@@ -438,13 +450,7 @@ service cloud.firestore {
                             'monitoringStatus', 'liveIp', 'uptime', 'callerIdMac', 'rxRate', 'txRate',
                             'rxTotal', 'txTotal', 'nasInterface', 'pingDetails',
                             'peakRxRate', 'peakTxRate', 'monitoringUpdatedAtMs', 'trafficSamplesCsv', 'updatedAt'
-                          ])) ||
-                         (isSignedIn() &&
-                          existing().linkedUserId == '' &&
-                          incoming().linkedUserId == request.auth.uid &&
-                          incoming().diff(existing()).affectedKeys().hasOnly(['linkedUserId', 'updatedAt']) &&
-                          exists(/databases/$(database)/documents/subscriber_claims/$(existing().claimToken)) &&
-                          get(/databases/$(database)/documents/subscriber_claims/$(existing().claimToken)).data.linkedUserId == request.auth.uid)
+                          ]))
                        );
 
       allow delete: if isAdmin() && isValidId(subscriberKey);
