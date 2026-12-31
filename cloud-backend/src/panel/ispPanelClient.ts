@@ -2377,7 +2377,12 @@ export class IspPanelClient {
         // URL remains, fall back only to the previously observed read-only monitor
         // endpoint on this exact panel host. Prefer IDs embedded in the page; the
         // numeric defaults are the user's previously supplied live curl parameters.
-        if (monAjaxReqs.length === 0 && new URL(baseUrl).hostname.toLowerCase() === "rocketinternet.ispdigital.cloud") {
+        const isOnlineSource = (u: string): boolean => /online|macresellermonitorajax/i.test(safePath(u));
+        monAjaxReqs.sort((a, b) => Number(isOnlineSource(b.url)) - Number(isOnlineSource(a.url)));
+        if (
+          !monAjaxReqs.some((r) => isOnlineSource(r.url)) &&
+          new URL(baseUrl).hostname.toLowerCase() === "rocketinternet.ispdigital.cloud"
+        ) {
           const readPanelId = (key: string, fallback: string): string => {
             const match = monitoringPage.body.match(new RegExp(key + "\\s*[:=]\\s*[\"']?(\\d+)\\b", "i"));
             return match?.[1] || fallback;
@@ -2394,7 +2399,7 @@ export class IspPanelClient {
           fallbackUrl.searchParams.set("orderBy", "");
           fallbackUrl.searchParams.set("_", String(Date.now()));
           if (isSafeReadOnlyMonitoringPath(fallbackUrl.pathname)) {
-            monAjaxReqs.push({ url: fallbackUrl.toString(), method: "GET" });
+            monAjaxReqs.unshift({ url: fallbackUrl.toString(), method: "GET" });
           }
         }
         const monCsrfToken = extractRequestVerificationToken(monitoringPage.body);
@@ -2414,6 +2419,7 @@ export class IspPanelClient {
           cumulativeRows: 0,
         }));
         const visitedMonAjaxKeys = new Set<string>();
+        const ajaxTrace: string[] = [];
         while (monQueue.length > 0) {
           if (visitedMonitoringUrls.size >= MAX_MONITORING_PAGES) {
             monitoringComplete = false;
@@ -2440,6 +2446,9 @@ export class IspPanelClient {
               sendParams: true,
             });
             const ajaxRes = ajaxOutcome.res;
+            ajaxTrace.push(
+              `${safePath(reqItem.url)} ${ajaxRes.status} ${/^\s*[\[{]/.test(ajaxRes.body) ? "json" : "html"} ${ajaxRes.body.length}b`
+            );
             if (ajaxOutcome.sessionExpired) {
               throw new PanelDiagnosticError(
                 "SESSION_COOKIE_FAILED",
@@ -2495,6 +2504,10 @@ export class IspPanelClient {
             monitoringComplete = false;
             monitoringError = err instanceof Error ? err.message : "Failed to fetch monitoring AJAX page.";
           }
+        }
+        if (!monitoringComplete && ajaxTrace.length > 0) {
+          // Paths, status codes and sizes only; no cookies, tokens or panel data.
+          monitoringError = `${monitoringError} Tried: ${ajaxTrace.join("; ")}`.slice(0, 600);
         }
       }
     } else {
@@ -2679,6 +2692,8 @@ export function isSafeReadOnlyMonitoringPath(pathname: string): boolean {
   if (lower.includes("login") || lower.includes("logout") || lower.includes("logoff")) {
     return false;
   }
+  // Profile-mismatch and similar report tabs are not the online-monitoring source.
+  if (lower.includes("mismatch")) return false;
   return (
     lower === "/macresellermonitoring" ||
     lower === "/macresellermonitoring/" ||
