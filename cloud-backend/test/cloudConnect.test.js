@@ -4543,3 +4543,25 @@ test("IspPanelClient strips cookies/CSRF on cross-origin redirect and rejects CS
   }
 });
 
+
+test("syncHealth reports NOT_STARTED, OK, DEGRADED and STALE honestly", () => {
+  const { syncHealth } = require("../dist/sync/syncHealth");
+  const interval = 180_000;
+  syncHealth.resetForTests();
+  assert.equal(syncHealth.snapshot(1_000_000, interval).status, "NOT_STARTED");
+
+  syncHealth.startCycle(1_000_000);
+  syncHealth.finishCycle(1_001_000, 2, 2);
+  assert.equal(syncHealth.snapshot(1_002_000, interval).status, "OK");
+
+  syncHealth.finishCycle(1_200_000, 2, 1, "panel timeout");
+  const degraded = syncHealth.snapshot(1_201_000, interval);
+  assert.equal(degraded.status, "DEGRADED");
+  assert.equal(degraded.consecutiveFailedCycles, 1);
+  assert.equal(degraded.lastSuccessAtMs, 1_001_000, "a failed cycle must not move lastSuccessAtMs");
+
+  syncHealth.finishCycle(1_400_000, 2, 2);
+  assert.equal(syncHealth.snapshot(1_401_000, interval).status, "OK");
+  assert.equal(syncHealth.snapshot(1_400_000 + interval * 3 + 61_000, interval).status, "STALE");
+  syncHealth.resetForTests();
+});
