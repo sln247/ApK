@@ -552,6 +552,8 @@ export class CloudSyncEngine {
             monitoringPagesFetched: result.snapshotDiagnostics.monitoringPagesFetched,
             monitoringRecordsTotal:
               result.snapshotDiagnostics.monitoringDiagnostics?.recordsTotal ?? 0,
+            monitoringDuplicateRows:
+              result.snapshotDiagnostics.monitoringDiagnostics?.duplicateRows ?? 0,
             monitoringMatchedByAlias:
               result.snapshotDiagnostics.monitoringDiagnostics?.matchedByAliasCount ?? 0,
             unmonitoredByStatus:
@@ -1142,9 +1144,11 @@ export class CloudSyncEngine {
       monitoringRowsParsed: reconciled.diagnostics.rowsParsed,
       monitoringUniqueMonitored: reconciled.diagnostics.uniqueMonitored,
       monitoringRejectedRows: reconciled.diagnostics.rejectedRows,
+      monitoringDuplicateRows: reconciled.diagnostics.duplicateRows,
       monitoringMatchedCount: reconciled.diagnostics.matchedSubscribersCount,
       monitoringMatchedByAliasCount: reconciled.diagnostics.matchedByAliasCount,
       monitoringUnmatchedCount: reconciled.diagnostics.unmatchedMonitoringCount,
+      unmonitoredSubscribersCount: reconciled.diagnostics.unmonitoredSubscribersCount,
       unmonitoredActiveCount: reconciled.diagnostics.unmonitoredByConnectionStatus.ACTIVE,
       unmonitoredDueCount: reconciled.diagnostics.unmonitoredByConnectionStatus.DUE,
       unmonitoredSuspendedCount: reconciled.diagnostics.unmonitoredByConnectionStatus.SUSPENDED,

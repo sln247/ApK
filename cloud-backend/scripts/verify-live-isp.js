@@ -234,6 +234,7 @@ async function runCloudConnectVaultProbe(env) {
       statusJson.cloudConnectState === "CONNECTED" &&
       statusJson.dataHealth === "HEALTHY";
 
+    const subscriberCount = Number(activePanel?.subscriberCount || 0);
     return {
       exitCode: healthy ? 0 : 1,
       report: {
@@ -243,6 +244,7 @@ async function runCloudConnectVaultProbe(env) {
         checkedAtIso: new Date().toISOString(),
         durationMs: Date.now() - startedAtMs,
         backendHost: new URL(baseUrl).host,
+        healthCommitSha: String(healthRes.json?.commitSha || ""),
         health: healthRes.json?.sync || null,
         lifecycle: {
           cloudConnectState: statusJson.cloudConnectState || "",
@@ -255,7 +257,7 @@ async function runCloudConnectVaultProbe(env) {
         },
         clientIndex: activePanel
           ? {
-              subscriberCount: Number(activePanel.subscriberCount || 0),
+              subscriberCount,
               onlineCount: Number(activePanel.onlineCount || 0),
               offlineCount: Number(activePanel.offlineCount || 0),
               unknownCount: Number(activePanel.unknownCount || 0),
@@ -264,7 +266,28 @@ async function runCloudConnectVaultProbe(env) {
               diagnostics: activePanel.snapshotDiagnostics || null,
             }
           : null,
-        monitoringCoverageGap: monitoringDiag,
+        monitoringCoverageGap: monitoringDiag
+          ? {
+              subscriberCount,
+              monitoringComplete:
+                monitoringDiag.monitoringComplete !== undefined
+                  ? Boolean(monitoringDiag.monitoringComplete)
+                  : Boolean(statusJson.monitoringComplete),
+              ...monitoringDiag,
+              unmonitoredSubscribersCount: Number(
+                monitoringDiag.unmonitoredSubscribersCount ?? activePanel?.unmonitoredCount ?? 0
+              ),
+            }
+          : null,
+        telemetryCoverage: monitoringDiag
+          ? {
+              pingPopulatedCount: Number(monitoringDiag.pingPopulatedCount || 0),
+              rxRatePopulatedCount: Number(monitoringDiag.rxRatePopulatedCount || 0),
+              txRatePopulatedCount: Number(monitoringDiag.txRatePopulatedCount || 0),
+              rxTotalPopulatedCount: Number(monitoringDiag.rxTotalPopulatedCount || 0),
+              txTotalPopulatedCount: Number(monitoringDiag.txTotalPopulatedCount || 0),
+            }
+          : null,
         endpointDiscovery,
         recentLogsCount: Array.isArray(logsRes.json?.logs) ? logsRes.json.logs.length : 0,
         syncTriggered: Boolean(triggerRes),

@@ -174,6 +174,7 @@ export function createCloudConnectApp(deps: {
       region: "asia-southeast1",
       databaseId: configuredDatabaseId,
       vaultConfigured,
+      commitSha: (process.env.RENDER_GIT_COMMIT || "").trim(),
       timestampMs: Date.now(),
     });
   });
@@ -325,9 +326,19 @@ export function createCloudConnectApp(deps: {
             rowsParsed: Number(data.monitoringRowsParsed || 0),
             uniqueMonitored: Number(data.monitoringUniqueMonitored || totalMonitored),
             rejectedRows: Number(data.monitoringRejectedRows || 0),
+            duplicateRows: Number(
+              data.monitoringDuplicateRows ??
+                Math.max(
+                  0,
+                  Number(data.monitoringRowsParsed || 0) -
+                    Number(data.monitoringUniqueMonitored || totalMonitored)
+                )
+            ),
+            monitoringComplete,
             matchedSubscribersCount: Number(data.monitoringMatchedCount || 0),
             matchedByAliasCount: Number(data.monitoringMatchedByAliasCount || 0),
             unmatchedMonitoringCount: Number(data.monitoringUnmatchedCount || 0),
+            unmonitoredSubscribersCount: Number(data.unmonitoredSubscribersCount ?? unmonitoredCount),
             unmonitoredByConnectionStatus: {
               ACTIVE: Number(data.unmonitoredActiveCount || 0),
               DUE: Number(data.unmonitoredDueCount || 0),
@@ -549,6 +560,7 @@ export function createCloudConnectApp(deps: {
           unmonitoredCount: Number(data.unmonitoredCount || 0),
           monitoringComplete: data.monitoringComplete === true,
           monitoringRecordsTotal: Number(data.monitoringRecordsTotal || 0),
+          monitoringDuplicateRows: Number(data.monitoringDuplicateRows || 0),
           monitoringMatchedCount: Number(data.monitoringMatchedCount || 0),
           monitoringMatchedByAliasCount: Number(data.monitoringMatchedByAliasCount || 0),
           unmonitoredActiveCount: Number(data.unmonitoredActiveCount || 0),

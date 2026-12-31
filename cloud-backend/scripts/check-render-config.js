@@ -94,8 +94,8 @@ function main() {
   }
 
   const sourceEnvKeys = collectEnvKeysFromSource();
-  // Runtime-injected Firebase/GCP variables do not require manual .env entries
-  const ignoredRuntimeKeys = new Set(["GCLOUD_PROJECT", "GOOGLE_CLOUD_PROJECT", "RENDER"]);
+  // Runtime-injected Firebase/GCP/Render variables do not require manual .env entries
+  const ignoredRuntimeKeys = new Set(["GCLOUD_PROJECT", "GOOGLE_CLOUD_PROJECT", "RENDER", "RENDER_GIT_COMMIT"]);
   const missingInEnvExample = [];
   const missingInRenderYaml = [];
 

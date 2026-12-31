@@ -6937,6 +6937,9 @@ test("Monitoring Coverage Gap (52 vs 43): reconciles exact & unambiguous aliases
     const diag = statusJson.monitoringDiagnostics;
     assert.ok(diag);
     assert.equal(diag.recordsTotal, 43);
+    assert.equal(diag.duplicateRows, 0);
+    assert.equal(diag.monitoringComplete, true);
+    assert.equal(diag.unmonitoredSubscribersCount, 9);
     assert.equal(diag.matchedSubscribersCount, 43, "42 exact + 1 stripped-IP alias match = 43 matched");
     assert.equal(diag.matchedByAliasCount, 1);
     assert.equal(diag.unmatchedMonitoringCount, 0);
@@ -6961,6 +6964,7 @@ test("Monitoring Coverage Gap (52 vs 43): reconciles exact & unambiguous aliases
     })).json();
     assert.equal(logsJson.logs[0].unmonitoredSuspendedCount, 5);
     assert.equal(logsJson.logs[0].monitoringMatchedByAliasCount, 1);
+    assert.equal(logsJson.logs[0].monitoringDuplicateRows, 0);
   } finally {
     globalThis.fetch = realFetch;
     await new Promise((resolve) => srv.s.close(resolve));
@@ -7195,15 +7199,28 @@ test("verify-live-isp.js supports zero-relogin session reuse, dynamic subscriber
           panelPassword: "secret",
         }),
       });
-      const vaultRes = await runLiveProbe({
-        CLOUD_CONNECT_BASE_URL: srv.baseUrl,
-        FIREBASE_ID_TOKEN: "tok",
-        TRIGGER_SYNC: "true",
-      });
-      assert.equal(vaultRes.exitCode, 0, JSON.stringify(vaultRes.report));
-      assert.equal(vaultRes.report.mode, "CLOUD_CONNECT_VAULT");
-      assert.equal(vaultRes.report.clientIndex.subscriberCount, 58);
-      assert.equal(vaultRes.report.pendingIntegrations.liveTrafficHost.status, "BLOCKED_PENDING_LIVE_EVIDENCE");
+      const prevCommitEnv = process.env.RENDER_GIT_COMMIT;
+      process.env.RENDER_GIT_COMMIT = "784e0543ac4b9b655cfee34f7735f1586c5ce95c";
+      try {
+        const vaultRes = await runLiveProbe({
+          CLOUD_CONNECT_BASE_URL: srv.baseUrl,
+          FIREBASE_ID_TOKEN: "tok",
+          TRIGGER_SYNC: "true",
+        });
+        assert.equal(vaultRes.exitCode, 0, JSON.stringify(vaultRes.report));
+        assert.equal(vaultRes.report.mode, "CLOUD_CONNECT_VAULT");
+        assert.equal(vaultRes.report.healthCommitSha, "784e0543ac4b9b655cfee34f7735f1586c5ce95c");
+        assert.equal(vaultRes.report.clientIndex.subscriberCount, 58);
+        assert.equal(vaultRes.report.monitoringCoverageGap.subscriberCount, 58);
+        assert.equal(vaultRes.report.monitoringCoverageGap.unmonitoredSubscribersCount, 8);
+        assert.equal(vaultRes.report.monitoringCoverageGap.duplicateRows, 0);
+        assert.equal(vaultRes.report.monitoringCoverageGap.monitoringComplete, true);
+        assert.equal(vaultRes.report.telemetryCoverage.pingPopulatedCount, 0);
+        assert.equal(vaultRes.report.pendingIntegrations.liveTrafficHost.status, "BLOCKED_PENDING_LIVE_EVIDENCE");
+      } finally {
+        if (prevCommitEnv === undefined) delete process.env.RENDER_GIT_COMMIT;
+        else process.env.RENDER_GIT_COMMIT = prevCommitEnv;
+      }
     } finally {
       await new Promise((resolve) => srv.s.close(resolve));
     }
