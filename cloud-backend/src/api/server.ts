@@ -108,6 +108,41 @@ export function createCloudConnectApp(deps: {
     return adminDoc.exists;
   };
 
+  const recordAuditEvent = async (params: {
+    userId: string;
+    panelId?: string;
+    eventType: string;
+    status: "SUCCESS" | "ERROR";
+    message: string;
+  }): Promise<void> => {
+    try {
+      const nowMs = Date.now();
+      const suffix = crypto.randomBytes(3).toString("hex");
+      const logId = `audit_${params.eventType.toLowerCase()}_${nowMs}_${suffix}`;
+      await deps.db
+        .collection("cloud_accounts")
+        .doc(params.userId)
+        .collection("sync_logs")
+        .doc(logId)
+        .set({
+          logId,
+          userId: params.userId,
+          panelId: String(params.panelId || ""),
+          eventType: params.eventType,
+          status: params.status,
+          syncedCount: 0,
+          onlineCount: 0,
+          offlineCount: 0,
+          message: params.message.slice(0, 300),
+          source: "API_ADMIN",
+          timestampMs: nowMs,
+          createdAt: FieldValue.serverTimestamp(),
+        });
+    } catch {
+      // Best-effort audit write must not break completed state transitions.
+    }
+  };
+
   const configuredDatabaseId =
     process.env.FIRESTORE_DATABASE_ID ||
     "ai-studio-android-rocketis-72e6d9ff-5bf5-48e3-964a-c148e6508971";
@@ -560,6 +595,13 @@ export function createCloudConnectApp(deps: {
       syncErrorMessage: String(targetSnap.get("lastSyncError") || ""),
       updatedAt: FieldValue.serverTimestamp(),
     });
+    await recordAuditEvent({
+      userId: user.uid,
+      panelId,
+      eventType: "PANEL_SWITCH",
+      status: "SUCCESS",
+      message: `Switched active ISP panel to ${panelId}.`,
+    });
     res.json({ ok: true, activePanelId: panelId, connectionStatus: "CONNECTED" });
   });
 
@@ -594,6 +636,13 @@ export function createCloudConnectApp(deps: {
       lastSyncStatus: "IDLE",
       syncErrorMessage: "",
       updatedAt: FieldValue.serverTimestamp(),
+    });
+    await recordAuditEvent({
+      userId: user.uid,
+      panelId,
+      eventType: "PANEL_DISCONNECT",
+      status: "SUCCESS",
+      message: `Disconnected ISP panel ${panelId} and cleared vault credentials.`,
     });
     res.json({ ok: true });
   });
@@ -648,6 +697,13 @@ export function createCloudConnectApp(deps: {
       backupType: "MANUAL",
       reason: "Admin-triggered cloud backup",
     });
+    await recordAuditEvent({
+      userId: user.uid,
+      panelId,
+      eventType: "BACKUP_CREATE",
+      status: "SUCCESS",
+      message: `Created manual backup ${backupId}.`,
+    });
     res.json({ ok: true, backupId });
   });
 
@@ -669,6 +725,13 @@ export function createCloudConnectApp(deps: {
         userId: user.uid,
         panelId,
         backupId,
+      });
+      await recordAuditEvent({
+        userId: user.uid,
+        panelId,
+        eventType: "BACKUP_RESTORE",
+        status: "SUCCESS",
+        message: `Restored backup ${backupId}.`,
       });
       res.json({ ok: true, ...outcome });
     } catch (err) {
@@ -703,6 +766,14 @@ export function createCloudConnectApp(deps: {
     if (revokeTokens) {
       await deps.auth.revokeRefreshTokens(user.uid);
     }
+    await recordAuditEvent({
+      userId: user.uid,
+      eventType: "DEVICE_REVOKE",
+      status: "SUCCESS",
+      message: revokeTokens
+        ? `Revoked device ${deviceId} and refresh tokens.`
+        : `Revoked device ${deviceId}.`,
+    });
     res.json({ ok: true, revokedDeviceId: deviceId });
   });
 

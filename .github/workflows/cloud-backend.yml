@@ -108,6 +108,12 @@ jobs:
       - name: Run cloud-backend unit & security tests
         run: npm --prefix cloud-backend test
 
+      - name: Validate Render blueprint & env configuration
+        run: node cloud-backend/scripts/check-render-config.js
+
+      - name: Run local HTTP end-to-end integration tests
+        run: node --test cloud-backend/test/e2eIntegration.test.js
+
       - name: Run Firestore security rules emulator tests
         run: |
           set -euo pipefail

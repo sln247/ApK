@@ -143,7 +143,7 @@ export class CloudSyncEngine {
     archivedPanelIds: string[];
     verificationMessage: string;
     connectionStatus: "CONNECTED" | "AUTH_REQUIRED";
-    initialSyncStatus: "SYNCED" | "FAILED" | "AUTH_REQUIRED";
+    initialSyncStatus: "SYNCED" | "PARTIAL" | "FAILED" | "AUTH_REQUIRED";
     initialSyncError: string;
     syncedCount: number;
     onlineCount: number;
@@ -281,7 +281,7 @@ export class CloudSyncEngine {
 
     // Perform initial server-side sync independently so sync errors never erase a valid panel connection or vault entry.
     let connectionStatus: "CONNECTED" | "AUTH_REQUIRED" = "CONNECTED";
-    let initialSyncStatus: "SYNCED" | "FAILED" | "AUTH_REQUIRED" = "SYNCED";
+    let initialSyncStatus: "SYNCED" | "PARTIAL" | "FAILED" | "AUTH_REQUIRED" = "SYNCED";
     let initialSyncError = "";
     let syncedCount = probe.clientCount;
     let onlineCount = probe.onlineCount;
@@ -303,6 +303,14 @@ export class CloudSyncEngine {
       unknownCount = syncOutcome.unknownCount;
       totalMonitored = syncOutcome.totalMonitored;
       unmonitoredCount = syncOutcome.unmonitoredCount;
+      if (!syncOutcome.monitoringComplete) {
+        initialSyncStatus = "PARTIAL";
+        initialSyncError = (
+          syncOutcome.monitoringNote ||
+          syncOutcome.completenessReason ||
+          "Initial sync completed partially."
+        ).slice(0, 300);
+      }
     } catch (syncErr) {
       initialSyncError = (
         syncErr instanceof Error ? syncErr.message : String(syncErr || "Initial cloud sync failed")
@@ -627,13 +635,18 @@ export class CloudSyncEngine {
       };
       const safePanelCustId = String(row.panelCustomerId || "").trim();
 
+      const hasExistingAuthoritativeProfile =
+        (existingSubSnap.exists && existingSubSnap.get("isMonitoringOnly") !== true) ||
+        (globalSubSnap.exists && globalSubSnap.get("isMonitoringOnly") !== true);
+
       const payload: Record<string, unknown> =
         isMonitoringOnly
           ? {
               subscriberKey: row.subscriberKey,
               syncedByAdminUid: userId,
-              isMonitoringOnly: true,
-              // Never attach previousSyncBatchId to monitoring-only updates so they cannot leak into batch queries.
+              // Never flip an existing authoritative subscriber record to monitoring-only.
+              ...(hasExistingAuthoritativeProfile ? {} : { isMonitoringOnly: true }),
+              // Only clear syncBatchId when a complete authoritative batch replaced the roster.
               ...(syncBatchId ? { syncBatchId: "" } : {}),
               updatedAt: FieldValue.serverTimestamp(),
             }

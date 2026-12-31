@@ -4890,5 +4890,429 @@ test("/health reports degraded when CLOUD_CONNECT_MASTER_KEY is missing even if 
   }
 });
 
+test("P0: monitoring-only update during partial client list sync preserves authoritative subscriber isMonitoringOnly=false and syncBatchId", async () => {
+  const prevKey = process.env.CLOUD_CONNECT_MASTER_KEY;
+  process.env.CLOUD_CONNECT_MASTER_KEY = crypto.randomBytes(32).toString("base64");
+  const db = createMemoryFirestore();
+  try {
+    const encryptedCredentials = encryptVaultSecret(
+      JSON.stringify({ panelUrl: "https://rocketinternet.ispdigital.cloud", username: "admin", password: "pw" })
+    );
+    await db.collection("server_vault").doc("admin_1").collection("panels").doc("pnl_p0").set({
+      encryptedCredentials,
+    });
+    await db.collection("cloud_accounts").doc("admin_1").set({
+      role: "ADMIN",
+      activePanelId: "pnl_p0",
+      syncStatus: "CONNECTED",
+      connectionStatus: "CONNECTED",
+    });
+    await db.collection("cloud_accounts").doc("admin_1").collection("panels").doc("pnl_p0").set({
+      panelId: "pnl_p0",
+      status: "ACTIVE",
+      subscriberCount: 1,
+      lastSyncBatchId: "sync_100",
+      lastSuccessfulSnapshotAtMs: 1_700_000_100_000,
+    });
+    const validSub = {
+      subscriberKey: "alice_01",
+      subscriberId: "alice_01",
+      customerName: "Alice",
+      isMonitoringOnly: false,
+      syncBatchId: "sync_100",
+      monitoringUpdatedAtMs: 1_700_000_100_000,
+      monitoringStatus: "Offline",
+      activeOnline: false,
+    };
+    await db
+      .collection("cloud_accounts")
+      .doc("admin_1")
+      .collection("panels")
+      .doc("pnl_p0")
+      .collection("subscribers")
+      .doc("alice_01")
+      .set(validSub);
+    await db.collection("subscribers").doc("alice_01").set({ ...validSub, panelId: "pnl_p0", syncedByAdminUid: "admin_1" });
+
+    const engine = new CloudSyncEngine(db, null, {
+      async verifyAndProbe(creds) {
+        return { authenticated: true, normalizedBaseUrl: creds.panelUrl, clientCount: 1, onlineCount: 1, message: "ok" };
+      },
+      async fetchFullSnapshot() {
+        return {
+          normalizedBaseUrl: "https://rocketinternet.ispdigital.cloud",
+          fetchedAtMs: 1_700_000_200_000,
+          subscribers: [],
+          monitoringByKey: {
+            alice_01: {
+              subscriberKey: "alice_01",
+              subscriberId: "alice_01",
+              monitoringStatus: "Online",
+              liveIp: "10.0.0.5",
+              uptime: "1h",
+              callerIdMac: "",
+              rxRate: "5 Mbps",
+              txRate: "2 Mbps",
+              rxTotal: "",
+              txTotal: "",
+              nasInterface: "",
+              pingDetails: "",
+              observedAtMs: 1_700_000_200_000,
+            },
+          },
+          clientListComplete: false,
+          monitoringComplete: true,
+        };
+      },
+    });
+
+    const outcome = await engine.syncPanelWithRetry("admin_1", "pnl_p0", "MANUAL", 1);
+    assert.equal(outcome.monitoringComplete, false);
+    const panelDoc = await db
+      .collection("cloud_accounts")
+      .doc("admin_1")
+      .collection("panels")
+      .doc("pnl_p0")
+      .collection("subscribers")
+      .doc("alice_01")
+      .get();
+    const globalDoc = await db.collection("subscribers").doc("alice_01").get();
+    assert.equal(panelDoc.get("isMonitoringOnly"), false);
+    assert.equal(globalDoc.get("isMonitoringOnly"), false);
+    assert.equal(panelDoc.get("syncBatchId"), "sync_100");
+    assert.equal(globalDoc.get("syncBatchId"), "sync_100");
+    assert.equal(globalDoc.get("monitoringStatus"), "Online");
+  } finally {
+    if (prevKey === undefined) delete process.env.CLOUD_CONNECT_MASTER_KEY;
+    else process.env.CLOUD_CONNECT_MASTER_KEY = prevKey;
+  }
+});
+
+test("P0: connectOrReplacePanel reports initialSyncStatus=PARTIAL when initial sync monitoring is incomplete", async () => {
+  const prevKey = process.env.CLOUD_CONNECT_MASTER_KEY;
+  process.env.CLOUD_CONNECT_MASTER_KEY = crypto.randomBytes(32).toString("base64");
+  const db = createMemoryFirestore();
+  try {
+    const engine = new CloudSyncEngine(db, null, {
+      async verifyAndProbe(creds) {
+        return { authenticated: true, normalizedBaseUrl: creds.panelUrl, clientCount: 1, onlineCount: 0, message: "ok" };
+      },
+      async fetchFullSnapshot() {
+        return {
+          normalizedBaseUrl: "https://rocketinternet.ispdigital.cloud",
+          fetchedAtMs: 1_700_000_300_000,
+          subscribers: [
+            {
+              subscriberKey: "bob_01",
+              subscriberId: "bob_01",
+              customerName: "Bob",
+              phoneNumber: "",
+              packageName: "20 Mbps",
+              monthlyFeeBdt: 700,
+              dueAmountBdt: 0,
+              billingCycle: "Monthly",
+              connectionStatus: "ACTIVE",
+              rawPanelStatus: "Active",
+              zoneArea: "",
+              subZoneBox: "",
+              connectionType: "PPPoE",
+              ipAddress: "",
+              macAddress: "",
+            },
+          ],
+          monitoringByKey: {},
+          clientListComplete: true,
+          monitoringComplete: false,
+          monitoringError: "Monitoring endpoint returned HTTP 500.",
+        };
+      },
+    });
+    const res = await engine.connectOrReplacePanel({
+      userId: "admin_1",
+      email: "admin@rocket.net",
+      displayName: "Admin",
+      panelName: "Rocket",
+      panelUrl: "https://rocketinternet.ispdigital.cloud",
+      username: "admin",
+      password: "secret",
+    });
+    assert.equal(res.initialSyncStatus, "PARTIAL");
+    assert.match(res.initialSyncError, /Monitoring endpoint returned HTTP 500/i);
+  } finally {
+    if (prevKey === undefined) delete process.env.CLOUD_CONNECT_MASTER_KEY;
+    else process.env.CLOUD_CONNECT_MASTER_KEY = prevKey;
+  }
+});
+
+test("P1: POST /v1/cloud/devices/revoke records a PII-free DEVICE_REVOKE audit entry in sync_logs", async () => {
+  const { createCloudConnectApp } = require("../dist/api/server");
+  const db = createMemoryFirestore();
+  const app = createCloudConnectApp({
+    db,
+    auth: {
+      verifyIdToken: async () => ({
+        uid: "admin_1",
+        email: "sidratulmuntahahumaysha@gmail.com",
+        email_verified: true,
+        name: "Admin",
+      }),
+      revokeRefreshTokens: async () => {},
+    },
+    messaging: null,
+    panelClient: {},
+  });
+  const server = app.listen(0);
+  try {
+    const port = server.address().port;
+    const res = await fetch(`http://127.0.0.1:${port}/v1/cloud/devices/revoke`, {
+      method: "POST",
+      headers: {
+        Authorization: "Bearer test-token",
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ deviceId: "dev_abc123", revokeAllTokens: true }),
+    });
+    assert.equal(res.status, 200);
+    const logsSnap = await db.collection("cloud_accounts").doc("admin_1").collection("sync_logs").get();
+    const auditDoc = logsSnap.docs.find((d) => d.get("eventType") === "DEVICE_REVOKE");
+    assert.ok(auditDoc, "Expected DEVICE_REVOKE audit document in sync_logs");
+    assert.equal(auditDoc.get("source"), "API_ADMIN");
+    assert.match(auditDoc.get("message"), /dev_abc123/);
+  } finally {
+    server.close();
+  }
+});
+
+test("P0: failed sync after valid 52-subscriber snapshot preserves counts, batchId, and authoritative docs while marking STALE", async () => {
+  const prevKey = process.env.CLOUD_CONNECT_MASTER_KEY;
+  process.env.CLOUD_CONNECT_MASTER_KEY = crypto.randomBytes(32).toString("base64");
+  const db = createMemoryFirestore();
+  try {
+    const encryptedCredentials = encryptVaultSecret(
+      JSON.stringify({ panelUrl: "https://rocketinternet.ispdigital.cloud", username: "admin", password: "pw" })
+    );
+    await db.collection("server_vault").doc("admin_1").collection("panels").doc("pnl_fail").set({
+      encryptedCredentials,
+    });
+    await db.collection("cloud_accounts").doc("admin_1").set({
+      role: "ADMIN",
+      activePanelId: "pnl_fail",
+      syncStatus: "CONNECTED",
+      connectionStatus: "CONNECTED",
+      lastSyncStatus: "SYNCED",
+      lastSyncAtMs: 1_700_000_100_000,
+    });
+    await db.collection("cloud_accounts").doc("admin_1").collection("panels").doc("pnl_fail").set({
+      panelId: "pnl_fail",
+      status: "ACTIVE",
+      subscriberCount: 52,
+      onlineCount: 40,
+      offlineCount: 12,
+      lastSyncBatchId: "sync_100",
+      lastSuccessfulSnapshotAtMs: 1_700_000_100_000,
+      isStale: false,
+      monitoringFreshness: "FRESH",
+    });
+    await db
+      .collection("cloud_accounts")
+      .doc("admin_1")
+      .collection("panels")
+      .doc("pnl_fail")
+      .collection("subscribers")
+      .doc("sub_01")
+      .set({ subscriberKey: "sub_01", subscriberId: "sub_01", customerName: "Keep Me", syncBatchId: "sync_100", isMonitoringOnly: false });
+
+    const engine = new CloudSyncEngine(db, null, {
+      async verifyAndProbe(creds) {
+        return { authenticated: true, normalizedBaseUrl: creds.panelUrl, clientCount: 52, onlineCount: 40, message: "ok" };
+      },
+      async fetchFullSnapshot() {
+        throw new Error("Simulated panel timeout");
+      },
+    });
+
+    await assert.rejects(() => engine.syncPanelWithRetry("admin_1", "pnl_fail", "MANUAL", 1), /Simulated panel timeout/);
+    const panelAfter = await db.collection("cloud_accounts").doc("admin_1").collection("panels").doc("pnl_fail").get();
+    const accAfter = await db.collection("cloud_accounts").doc("admin_1").get();
+    const subAfter = await db
+      .collection("cloud_accounts")
+      .doc("admin_1")
+      .collection("panels")
+      .doc("pnl_fail")
+      .collection("subscribers")
+      .doc("sub_01")
+      .get();
+    assert.equal(panelAfter.get("subscriberCount"), 52);
+    assert.equal(panelAfter.get("lastSyncBatchId"), "sync_100");
+    assert.equal(panelAfter.get("lastSuccessfulSnapshotAtMs"), 1_700_000_100_000);
+    assert.equal(panelAfter.get("isStale"), true);
+    assert.equal(panelAfter.get("monitoringFreshness"), "STALE");
+    assert.equal(accAfter.get("lastSyncStatus"), "FAILED");
+    assert.equal(subAfter.get("customerName"), "Keep Me");
+    assert.equal(subAfter.get("isMonitoringOnly"), false);
+  } finally {
+    if (prevKey === undefined) delete process.env.CLOUD_CONNECT_MASTER_KEY;
+    else process.env.CLOUD_CONNECT_MASTER_KEY = prevKey;
+  }
+});
+
+test("P1: all 5 sensitive admin actions write PII-free audit logs and survive audit-write failures safely", async () => {
+  const { createCloudConnectApp } = require("../dist/api/server");
+  const db = createMemoryFirestore({
+    "cloud_accounts/admin_1": {
+      userId: "admin_1",
+      email: "sidratulmuntahahumaysha@gmail.com",
+      role: "ADMIN",
+      activePanelId: "pnl_a",
+      syncStatus: "CONNECTED",
+      connectionStatus: "CONNECTED",
+    },
+    "cloud_accounts/admin_1/panels/pnl_a": {
+      panelId: "pnl_a",
+      userId: "admin_1",
+      panelUrl: "https://rocketinternet.ispdigital.cloud",
+      panelUsername: "panel_user_secret",
+      status: "ACTIVE",
+      credentialStatus: "VAULT_ENCRYPTED",
+      subscriberCount: 1,
+    },
+    "cloud_accounts/admin_1/panels/pnl_b": {
+      panelId: "pnl_b",
+      userId: "admin_1",
+      panelUrl: "https://rocketinternet.ispdigital.cloud",
+      panelUsername: "panel_user_b",
+      status: "ARCHIVED",
+      credentialStatus: "VAULT_ENCRYPTED",
+      subscriberCount: 0,
+    },
+    "server_vault/admin_1/panels/pnl_a": { encryptedCredentials: "enc_a" },
+    "server_vault/admin_1/panels/pnl_b": { encryptedCredentials: "enc_b" },
+    "cloud_accounts/admin_1/panels/pnl_b/subscribers/cust_01": {
+      subscriberKey: "cust_01",
+      subscriberId: "cust_01",
+      customerName: "Sensitive Customer Name",
+      phoneNumber: "01799998888",
+      claimToken: "a".repeat(64),
+    },
+  });
+
+  const makeApp = (targetDb, authOverrides = {}) =>
+    createCloudConnectApp({
+      db: targetDb,
+      auth: {
+        verifyIdToken: async () => ({
+          uid: "admin_1",
+          email: "sidratulmuntahahumaysha@gmail.com",
+          email_verified: true,
+          name: "Admin",
+        }),
+        revokeRefreshTokens: async () => {},
+        ...authOverrides,
+      },
+      messaging: null,
+      panelClient: {},
+    });
+
+  const server = makeApp(db).listen(0);
+  const headers = { Authorization: "Bearer secret-bearer-token-value", "Content-Type": "application/json" };
+  try {
+    const port = server.address().port;
+    const base = `http://127.0.0.1:${port}`;
+
+    const switchRes = await fetch(`${base}/v1/cloud/panels/switch`, {
+      method: "POST", headers, body: JSON.stringify({ panelId: "pnl_b" }),
+    });
+    assert.equal(switchRes.status, 200);
+
+    const backupRes = await fetch(`${base}/v1/cloud/backup/create`, {
+      method: "POST", headers, body: JSON.stringify({ panelId: "pnl_b" }),
+    });
+    assert.equal(backupRes.status, 200);
+    const { backupId } = await backupRes.json();
+    assert.ok(backupId);
+
+    const restoreRes = await fetch(`${base}/v1/cloud/backup/restore`, {
+      method: "POST", headers, body: JSON.stringify({ panelId: "pnl_b", backupId }),
+    });
+    assert.equal(restoreRes.status, 200);
+
+    const disconnectRes = await fetch(`${base}/v1/cloud/panels/disconnect`, {
+      method: "POST", headers, body: JSON.stringify({ panelId: "pnl_b" }),
+    });
+    assert.equal(disconnectRes.status, 200);
+
+    const revokeRes = await fetch(`${base}/v1/cloud/devices/revoke`, {
+      method: "POST", headers, body: JSON.stringify({ deviceId: "dev_999", revokeAllTokens: false }),
+    });
+    assert.equal(revokeRes.status, 200);
+
+    const logsSnap = await db.collection("cloud_accounts").doc("admin_1").collection("sync_logs").get();
+    const events = new Set(logsSnap.docs.map((d) => d.get("eventType")));
+    for (const expected of ["PANEL_SWITCH", "BACKUP_CREATE", "BACKUP_RESTORE", "PANEL_DISCONNECT", "DEVICE_REVOKE"]) {
+      assert.ok(events.has(expected), `Missing audit event ${expected}`);
+    }
+    for (const doc of logsSnap.docs) {
+      const serialized = JSON.stringify(doc.data());
+      assert.equal(serialized.includes("secret-bearer-token-value"), false);
+      assert.equal(serialized.includes("Sensitive Customer Name"), false);
+      assert.equal(serialized.includes("01799998888"), false);
+      assert.equal(serialized.includes("panel_user_secret"), false);
+      assert.equal(serialized.includes("enc_b"), false);
+      assert.equal(serialized.includes("a".repeat(64)), false);
+    }
+  } finally {
+    server.close();
+  }
+
+  // Resilience: if audit write throws, device revoke MUST still commit revocation and token revoke.
+  let tokensRevoked = false;
+  const origCollection = db.collection.bind(db);
+  const failingAuditDb = {
+    collection: (name) => {
+      const col = origCollection(name);
+      if (name !== "cloud_accounts") return col;
+      return {
+        ...col,
+        doc: (uid) => {
+          const accDoc = col.doc(uid);
+          return {
+            ...accDoc,
+            collection: (sub) => {
+              const subCol = accDoc.collection(sub);
+              if (sub !== "sync_logs") return subCol;
+              return {
+                ...subCol,
+                doc: () => ({
+                  set: async () => {
+                    throw new Error("Simulated audit sink outage");
+                  },
+                }),
+              };
+            },
+          };
+        },
+      };
+    },
+  };
+  const resilientServer = makeApp(failingAuditDb, {
+    revokeRefreshTokens: async () => { tokensRevoked = true; },
+  }).listen(0);
+  try {
+    const port = resilientServer.address().port;
+    const res = await fetch(`http://127.0.0.1:${port}/v1/cloud/devices/revoke`, {
+      method: "POST", headers, body: JSON.stringify({ deviceId: "dev_outage", revokeAllTokens: true }),
+    });
+    assert.equal(res.status, 200);
+    assert.equal(tokensRevoked, true);
+    const devDoc = await db.collection("cloud_accounts").doc("admin_1").collection("devices").doc("dev_outage").get();
+    assert.equal(devDoc.get("authorized"), false);
+    assert.equal(devDoc.get("revoked"), true);
+  } finally {
+    resilientServer.close();
+  }
+});
+
+
+
 
 

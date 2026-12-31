@@ -13,6 +13,7 @@ import { getMessaging } from "firebase-admin/messaging";
 import { createCloudConnectApp } from "./api/server";
 import { CloudSyncEngine } from "./sync/syncEngine";
 import { IspPanelClient } from "./panel/ispPanelClient";
+import { isMasterKeyConfigured } from "./crypto/vault";
 
 export const DEFAULT_FIREBASE_PROJECT_ID = "gen-lang-client-0311178457";
 export const DEFAULT_FIRESTORE_DATABASE_ID =
@@ -170,8 +171,18 @@ export function startServer(): void {
   const syncEngine = new CloudSyncEngine(db, messaging, panelClient);
 
   const port = Number.parseInt(process.env.PORT || "8080", 10);
-  app.listen(port, () => {
-    console.log(`Rocket Cloud Connect server listening on port ${port}`);
+  if (!isMasterKeyConfigured()) {
+    console.warn(
+      "READINESS WARNING: CLOUD_CONNECT_MASTER_KEY is not configured; /health will report degraded and vault operations will fail closed."
+    );
+  }
+  if (process.env.RENDER && resolved.credentialSource === "ADC_DEFAULT") {
+    console.warn(
+      "READINESS WARNING: Running on Render without FIREBASE_SERVICE_ACCOUNT; ADC_DEFAULT is typically unavailable on Render."
+    );
+  }
+  app.listen(port, "0.0.0.0", () => {
+    console.log(`Rocket Cloud Connect server listening on 0.0.0.0:${port}`);
   });
 
   // Background worker loop when hosted on Render / Cloud Run / VPS

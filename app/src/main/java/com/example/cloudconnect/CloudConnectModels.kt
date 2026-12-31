@@ -40,6 +40,12 @@ data class IspPanelConfig(
     val subscriberCount: Int = 0,
     val onlineCount: Int = 0,
     val offlineCount: Int = 0,
+    val unknownCount: Int = 0,
+    val totalMonitored: Int = 0,
+    val unmonitoredCount: Int = 0,
+    val monitoringComplete: Boolean = true,
+    val isStale: Boolean = false,
+    val monitoringFreshness: String = "",
     val archivedAtMs: Long = 0L,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
@@ -112,7 +118,10 @@ data class BackendHealthReport(
     val region: String,
     val databaseId: String,
     val vaultConfigured: Boolean,
-    val timestampMs: Long
+    val timestampMs: Long,
+    val healthStatus: String = "ok",
+    val syncHealthStatus: String = "",
+    val syncLastError: String = ""
 )
 
 data class CloudConnectivityDiagnostic(

@@ -996,6 +996,7 @@ class CloudConnectRepository(
                     IllegalStateException("URL does not belong to a healthy Rocket Cloud Connect service.")
                 )
             }
+            val syncJson = json.optJSONObject("sync")
             return Result.success(
                 BackendHealthReport(
                     baseUrl = baseUrl.trimEnd('/'),
@@ -1004,7 +1005,10 @@ class CloudConnectRepository(
                     region = json.optString("region", "asia-southeast1"),
                     databaseId = json.optString("databaseId", ""),
                     vaultConfigured = json.optBoolean("vaultConfigured", false),
-                    timestampMs = json.optLong("timestampMs", System.currentTimeMillis())
+                    timestampMs = json.optLong("timestampMs", System.currentTimeMillis()),
+                    healthStatus = json.optString("status", if (json.optBoolean("vaultConfigured", false)) "ok" else "degraded"),
+                    syncHealthStatus = syncJson?.optString("status", "").orEmpty(),
+                    syncLastError = syncJson?.optString("lastError", "").orEmpty()
                 )
             )
         }
@@ -1075,6 +1079,12 @@ class CloudConnectRepository(
             subscriberCount = obj.optInt("subscriberCount", 0),
             onlineCount = obj.optInt("onlineCount", 0),
             offlineCount = obj.optInt("offlineCount", 0),
+            unknownCount = obj.optInt("unknownCount", 0),
+            totalMonitored = obj.optInt("totalMonitored", 0),
+            unmonitoredCount = obj.optInt("unmonitoredCount", 0),
+            monitoringComplete = obj.optBoolean("monitoringComplete", true),
+            isStale = obj.optBoolean("isStale", false),
+            monitoringFreshness = obj.optString("monitoringFreshness", ""),
             archivedAtMs = obj.optLong("archivedAtMs", 0L)
         )
 
@@ -1153,6 +1163,12 @@ private fun DocumentSnapshot.toSafePanelConfig(): IspPanelConfig? = runCatching 
         subscriberCount = (get("subscriberCount") as? Number)?.toInt() ?: 0,
         onlineCount = (get("onlineCount") as? Number)?.toInt() ?: 0,
         offlineCount = (get("offlineCount") as? Number)?.toInt() ?: 0,
+        unknownCount = (get("unknownCount") as? Number)?.toInt() ?: 0,
+        totalMonitored = (get("totalMonitored") as? Number)?.toInt() ?: 0,
+        unmonitoredCount = (get("unmonitoredCount") as? Number)?.toInt() ?: 0,
+        monitoringComplete = getBoolean("monitoringComplete") ?: true,
+        isStale = getBoolean("isStale") ?: false,
+        monitoringFreshness = getString("monitoringFreshness").orEmpty(),
         archivedAtMs = (get("archivedAtMs") as? Number)?.toLong() ?: 0L
     )
 }.getOrNull()

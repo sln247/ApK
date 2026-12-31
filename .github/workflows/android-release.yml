@@ -1,6 +1,10 @@
 name: Monorepo Shared CI Verification
 
 on:
+  push:
+    branches:
+      - main
+      - master
   pull_request:
     branches:
       - main
@@ -141,3 +145,5 @@ jobs:
           npm --prefix cloud-backend ci
           npm --prefix cloud-backend run build
           npm --prefix cloud-backend test
+          node cloud-backend/scripts/check-render-config.js
+          node --test cloud-backend/test/e2eIntegration.test.js

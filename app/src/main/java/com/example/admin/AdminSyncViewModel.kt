@@ -656,6 +656,8 @@ class AdminSyncViewModel(
                                 "Panel connected in vault, but panel authentication is required: ${outcome.initialSyncError}"
                             outcome.initialSyncStatus == "FAILED" ->
                                 "ISP Panel connected & encrypted in Cloud Vault (${outcome.syncedCount} subscribers probed). Initial sync failed: ${outcome.initialSyncError.ifBlank { "Transient sync error; tap Cloud Sync Now to retry." }}"
+                            outcome.initialSyncStatus == "PARTIAL" ->
+                                "ISP Panel connected & encrypted in Cloud Vault (${outcome.syncedCount} subscribers, ${outcome.onlineCount} online). Initial sync was PARTIAL: ${outcome.initialSyncError.ifBlank { "Monitoring data incomplete; previous valid state preserved." }}"
                             else ->
                                 "${outcome.verificationMessage} (${outcome.syncedCount} synced, ${outcome.onlineCount} online)"
                         }

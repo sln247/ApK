@@ -292,6 +292,25 @@ fun CloudConnectTab(
                         fontFamily = JetBrainsMonoFontFamily,
                         color = colorScheme.onSurfaceVariant
                     )
+                    if (activePanel != null && (activePanel.monitoringFreshness.isNotBlank() || activePanel.totalMonitored > 0 || !activePanel.monitoringComplete || activePanel.isStale)) {
+                        Spacer(modifier = Modifier.height(4.dp))
+                        val freshnessLabel = activePanel.monitoringFreshness.ifBlank {
+                            if (activePanel.isStale || !activePanel.monitoringComplete) "STALE" else "FRESH"
+                        }
+                        val freshnessColor = if (freshnessLabel == "FRESH" && !activePanel.isStale && activePanel.monitoringComplete) {
+                            StatusSuccess
+                        } else {
+                            StatusWarning
+                        }
+                        val completenessTag = if (activePanel.monitoringComplete) "Complete" else "Incomplete"
+                        Text(
+                            text = "Monitoring: $freshnessLabel ($completenessTag)  •  Monitored: ${activePanel.totalMonitored}  •  Unknown: ${activePanel.unknownCount}  •  Unmonitored: ${activePanel.unmonitoredCount}",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontFamily = JetBrainsMonoFontFamily,
+                            color = freshnessColor,
+                            modifier = Modifier.testTag("cloud_connect_monitoring_freshness")
+                        )
+                    }
                     if (syncError.isNotBlank()) {
                         Spacer(modifier = Modifier.height(6.dp))
                         Text(

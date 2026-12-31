@@ -844,4 +844,134 @@ class CloudConnectTest {
         assertEquals(0, existingSubscribers.size)
         assertEquals("Cleared 52 subscriber(s) from Cloud & local cache.", deleteMessage)
     }
+
+    @Test
+    fun parseHealthAndStatus_surfacesDegradedSyncAndMonitoringFreshness() {
+        val healthJson = """
+            {
+              "ok": true,
+              "status": "degraded",
+              "service": "rocket-cloud-connect",
+              "region": "asia-southeast1",
+              "databaseId": "test-db",
+              "vaultConfigured": false,
+              "timestampMs": 1700000000000,
+              "sync": {
+                "status": "DEGRADED",
+                "lastError": "PARTIAL: INCOMPLETE_MONITORING"
+              }
+            }
+        """.trimIndent()
+        val health = CloudConnectRepository.parseHealthResponse("https://example.com", healthJson).getOrThrow()
+        assertEquals("degraded", health.healthStatus)
+        assertFalse(health.vaultConfigured)
+        assertEquals("DEGRADED", health.syncHealthStatus)
+        assertEquals("PARTIAL: INCOMPLETE_MONITORING", health.syncLastError)
+
+        val statusJson = JSONObject(
+            """
+            {
+              "ok": true,
+              "userId": "admin_1",
+              "email": "admin@rocket.net",
+              "role": "ADMIN",
+              "adminAuthorized": true,
+              "activePanelId": "pnl_1",
+              "syncStatus": "CONNECTED",
+              "connectionStatus": "CONNECTED",
+              "lastSyncStatus": "PARTIAL",
+              "vaultConfigured": true,
+              "panels": [
+                {
+                  "panelId": "pnl_1",
+                  "userId": "admin_1",
+                  "panelName": "Rocket Main",
+                  "panelUrl": "https://rocketinternet.ispdigital.cloud",
+                  "status": "ACTIVE",
+                  "subscriberCount": 52,
+                  "onlineCount": 31,
+                  "offlineCount": 14,
+                  "unknownCount": 5,
+                  "totalMonitored": 50,
+                  "unmonitoredCount": 2,
+                  "monitoringComplete": false,
+                  "isStale": true,
+                  "monitoringFreshness": "STALE"
+                }
+              ]
+            }
+            """.trimIndent()
+        )
+        val snapshot = CloudConnectRepository.parseStatusSnapshot("https://example.com", statusJson)
+        val panel = snapshot.panels.single()
+        assertEquals(52, panel.subscriberCount)
+        assertEquals(31, panel.onlineCount)
+        assertEquals(14, panel.offlineCount)
+        assertEquals(5, panel.unknownCount)
+        assertEquals(50, panel.totalMonitored)
+        assertEquals(2, panel.unmonitoredCount)
+        assertFalse(panel.monitoringComplete)
+        assertTrue(panel.isStale)
+        assertEquals("STALE", panel.monitoringFreshness)
+    }
+
+    @Test
+    fun cloudConnectTab_displaysMonitoringFreshnessAndCounts() {
+        val account = CloudAccountProfile(
+            userId = "admin_1",
+            email = "admin@rocket.net",
+            displayName = "Rocket Admin",
+            role = "ADMIN",
+            activePanelId = "pnl_1",
+            syncStatus = "CONNECTED",
+            lastSyncStatus = "PARTIAL",
+            lastSyncAtMs = 1_700_000_000_000L
+        )
+        val panel = IspPanelConfig(
+            panelId = "pnl_1",
+            userId = "admin_1",
+            panelName = "Rocket Main",
+            panelUrl = "https://rocketinternet.ispdigital.cloud",
+            status = "ACTIVE",
+            subscriberCount = 52,
+            onlineCount = 31,
+            offlineCount = 14,
+            unknownCount = 5,
+            totalMonitored = 50,
+            unmonitoredCount = 2,
+            monitoringComplete = false,
+            isStale = true,
+            monitoringFreshness = "STALE"
+        )
+        composeRule.setContent {
+            RocketIspTheme {
+                CloudConnectTab(
+                    account = account,
+                    panels = listOf(panel),
+                    devices = emptyList(),
+                    backups = emptyList(),
+                    syncLogs = emptyList(),
+                    currentDeviceId = "dev_1",
+                    isBackendConfigured = true,
+                    isBusy = false,
+                    onTestPanel = { _, _, _, _ -> },
+                    onConnectOrReplacePanel = { _, _, _, _, _, _ -> },
+                    onSwitchPanel = {},
+                    onDisconnectPanel = {},
+                    onTriggerServerSync = {},
+                    onCreateBackup = {},
+                    onRestoreBackup = { _, _ -> },
+                    onRevokeDevice = {},
+                    onDeleteCloudData = {},
+                    backendBaseUrl = "https://rocket-isp-cloud-backend.onrender.com"
+                )
+            }
+        }
+        composeRule.onNodeWithTag("cloud_connect_monitoring_freshness")
+            .assertIsDisplayed()
+            .assertTextContains("STALE (Incomplete)", substring = true)
+            .assertTextContains("Monitored: 50", substring = true)
+            .assertTextContains("Unknown: 5", substring = true)
+            .assertTextContains("Unmonitored: 2", substring = true)
+    }
 }
