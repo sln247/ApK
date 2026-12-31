@@ -3484,6 +3484,9 @@ test("legacy DataTables aaData, iTotalRecords, array-of-arrays, expanded safe ta
     isSafeReadOnlyMonitoringPath("/MACResellerMonitoring/AjaxEnableInSoftwareDisableInMikrotikList"),
     false
   );
+  // Report tabs such as the profile-mismatch list are not an online-monitoring source.
+  assert.equal(isSafeReadOnlyMonitoringPath("/MACResellerMonitoring/AjaxProfileMismatchList"), false);
+  assert.equal(isSafeReadOnlyMonitoringPath("/MACResellerMonitoring/AjaxOnlineList"), true);
   // Exact spelling returned by the live panel page (typo included) must be blocked too.
   assert.equal(
     isSafeReadOnlyMonitoringPath("/MACResellerMonitoring/AjaxEnableInSoftwareDisableInMikrtotikList"),
