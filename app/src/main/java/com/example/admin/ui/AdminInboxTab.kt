@@ -1,5 +1,6 @@
 package com.example.admin.ui
 
+import com.example.customer.LinkRequest
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -72,7 +73,10 @@ internal fun AdminInboxTab(
     onOpenChatThread: (SupportChatThread) -> Unit,
     onOpenScreenViewer: (String) -> Unit,
     onRequestScreenShare: (String, String, String, String) -> Unit,
-    onEndScreenShare: (String) -> Unit
+    onEndScreenShare: (String) -> Unit,
+    linkRequests: List<LinkRequest> = emptyList(),
+    onApproveLink: (LinkRequest) -> Unit = {},
+    onRejectLink: (LinkRequest) -> Unit = {}
 ) {
     val pendingPayments = remember(payments) {
         payments.filter { PaymentStatus.fromRaw(it.status) == PaymentStatus.SUBMITTED }
@@ -90,6 +94,31 @@ internal fun AdminInboxTab(
             .fillMaxSize()
             .padding(14.dp)
     ) {
+        if (linkRequests.isNotEmpty()) {
+            item {
+                Text(
+                    text = "Account Link Requests (${linkRequests.size})",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = colorScheme.primary,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+            items(linkRequests, key = { "link_${it.userId}" }) { request ->
+                Column {
+                    Text("Subscriber: ${request.subscriberKey}", color = colorScheme.onSurface)
+                    Text(
+                        request.email.ifBlank { "No email" },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colorScheme.onSurfaceVariant
+                    )
+                    Row {
+                        TextButton(onClick = { onApproveLink(request) }, enabled = !isBusy) { Text("Approve") }
+                        TextButton(onClick = { onRejectLink(request) }, enabled = !isBusy) { Text("Reject") }
+                    }
+                }
+            }
+        }
+
         if (screenSessions.isNotEmpty()) {
             item {
                 Text(

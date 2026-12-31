@@ -132,6 +132,8 @@ fun AdminSyncDialog(
     val complaints by viewModel.customerComplaints.collectAsStateWithLifecycle()
     val supportChatThreads by viewModel.supportChatThreads.collectAsStateWithLifecycle()
     val screenShareSessions by viewModel.screenShareSessions.collectAsStateWithLifecycle()
+    val linkRequests by remember(isAdminVerified) { viewModel.observeLinkRequests(isAdminVerified) }
+        .collectAsStateWithLifecycle(initialValue = emptyList())
     val appReleases by viewModel.appReleases.collectAsStateWithLifecycle()
     val notices by viewModel.notices.collectAsStateWithLifecycle()
     val apkUploadProgress by viewModel.apkUploadProgress.collectAsStateWithLifecycle()
@@ -167,7 +169,7 @@ fun AdminSyncDialog(
     val activeSharingCount = remember(screenShareSessions) {
         screenShareSessions.count { it.status == "SHARING" || it.status == "REQUESTED" }
     }
-    val inboxBadgeCount = pendingPaymentsCount + totalUnreadChats + activeSharingCount
+    val inboxBadgeCount = linkRequests.size + pendingPaymentsCount + totalUnreadChats + activeSharingCount
     val activeNoticesCount = remember(notices) { notices.count { it.active } }
     var inDialogFeedback by remember { mutableStateOf<String?>(null) }
 
@@ -558,7 +560,10 @@ fun AdminSyncDialog(
                                         onOpenChatThread = viewModel::openSupportChat,
                                         onOpenScreenViewer = viewModel::openScreenViewer,
                                         onRequestScreenShare = viewModel::requestScreenShareFromThread,
-                                        onEndScreenShare = viewModel::endScreenShare
+                                        onEndScreenShare = viewModel::endScreenShare,
+                                        linkRequests = linkRequests,
+                                        onApproveLink = { viewModel.approveLinkRequest(it) },
+                                        onRejectLink = { viewModel.rejectLinkRequest(it) }
                                     )
                                 }
 
