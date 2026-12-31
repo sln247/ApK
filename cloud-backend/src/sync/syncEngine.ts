@@ -333,8 +333,41 @@ export class CloudSyncEngine {
     let lastError: unknown;
     for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
       try {
-        return await this.syncPanelOnce(userId, panelId, source);
+        const result = await this.syncPanelOnce(userId, panelId, source);
+        // Secret-free operational log so sync outcomes can be checked in the hosting logs.
+        console.log(
+          "[cloud-sync]",
+          JSON.stringify({
+            source,
+            attempt,
+            ok: true,
+            syncedCount: result.syncedCount,
+            monitoringComplete: result.monitoringComplete,
+            completenessReason: String(result.completenessReason || "").slice(0, 200),
+            online: result.onlineCount,
+            offline: result.offlineCount,
+            unknown: result.unknownCount,
+            totalMonitored: result.totalMonitored,
+            clientPages: `${result.snapshotDiagnostics.pagesFetched}/${result.snapshotDiagnostics.expectedPages}`,
+            rowsParsed: result.snapshotDiagnostics.rowsParsed,
+            uniqueSubscribers: result.snapshotDiagnostics.uniqueSubscribers,
+            duplicateRows: result.snapshotDiagnostics.duplicateRows,
+            monitoringPagesFetched: result.snapshotDiagnostics.monitoringPagesFetched,
+            usedAjaxFallback: result.snapshotDiagnostics.usedAjaxFallback,
+          })
+        );
+        return result;
       } catch (err) {
+        console.log(
+          "[cloud-sync]",
+          JSON.stringify({
+            source,
+            attempt,
+            ok: false,
+            authError: isPanelAuthError(err),
+            error: (err instanceof Error ? err.message : "sync failed").slice(0, 200),
+          })
+        );
         lastError = err;
         if (isPanelAuthError(err)) {
           break;
@@ -935,7 +968,12 @@ export class CloudSyncEngine {
         attempted += 1;
         try {
           const syncResult = await this.syncPanelWithRetry(acc.id, activePanelId, "CLOUD_SCHEDULER", 2);
-          succeeded += 1;
+          // A PARTIAL sync (monitoring incomplete) is not a healthy cycle.
+          if (syncResult.monitoringComplete) {
+            succeeded += 1;
+          } else {
+            lastCycleError = `PARTIAL: ${String(syncResult.completenessReason || "monitoring incomplete")}`;
+          }
           // Never create an automatic backup from an empty or partial snapshot.
           // This prevents transient ISP panel responses from filling backup history
           // with zero-subscriber backups while preserving the last valid records.
