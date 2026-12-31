@@ -3479,6 +3479,16 @@ test("legacy DataTables aaData, iTotalRecords, array-of-arrays, expanded safe ta
     isSafeReadOnlyMonitoringPath("/MACResellerMonitoring/MACResellersClientMonitoringSyncByUser"),
     false
   );
+  // Compound AJAX action names must not bypass the read-only path guard.
+  assert.equal(
+    isSafeReadOnlyMonitoringPath("/MACResellerMonitoring/AjaxEnableInSoftwareDisableInMikrotikList"),
+    false
+  );
+  // Exact spelling returned by the live panel page (typo included) must be blocked too.
+  assert.equal(
+    isSafeReadOnlyMonitoringPath("/MACResellerMonitoring/AjaxEnableInSoftwareDisableInMikrtotikList"),
+    false
+  );
 });
 
 test("IspPanelClient sends X-Requested-With and same-origin Referer on client & monitoring AJAX fallbacks", async () => {
@@ -3556,13 +3566,19 @@ test("IspPanelClient sends X-Requested-With and same-origin Referer on client & 
           </table>
           <script>
             $('#onlineClientMonitoringList').dataTable({
-              sAjaxSource: '/MACResellerMonitoring/GetOnlineJson'
+              // This action-like helper must be rejected; client should use the safe known GET fallback.
+            sAjaxSource: '/MACResellerMonitoring/AjaxEnableInSoftwareDisableInMikrotikList'
             });
           </script>
         </body></html>
       `);
     }
-    if (u.includes("/MACResellerMonitoring/GetOnlineJson")) {
+    if (u.includes("/MACResellerMonitoring/MacResellerMonitorAjax/")) {
+      const parsed = new URL(u);
+      assert.equal(parsed.searchParams.get("macResellerId"), "27");
+      assert.equal(parsed.searchParams.get("server"), "3");
+      assert.equal(parsed.searchParams.get("service"), "30");
+      assert.equal(parsed.searchParams.get("status"), "0");
       recordedAjaxHeaders.push({
         url: u,
         xRequestedWith: headerGet("X-Requested-With"),
@@ -4424,7 +4440,8 @@ test("complete Client List profiles merge during incomplete Monitoring without a
 
     // Partial profile merges do not advance the authoritative active batch.
     assert.equal(panelAfter.get("lastSyncBatchId"), initialBatchId);
-    assert.equal(panelAfter.get("subscriberCount"), 2);
+    assert.equal(panelAfter.get("subscriberCount"), 3);
+    assert.equal(panelAfter.get("lastSuccessfulSubscriberSnapshotAtMs"), t2);
     assert.equal(panelAfter.get("lastSyncStatus"), "PARTIAL");
     assert.equal(panelAfter.get("isStale"), true);
 
@@ -4432,6 +4449,7 @@ test("complete Client List profiles merge during incomplete Monitoring without a
     assert.equal(oldOne.get("syncBatchId"), initialBatchId);
     assert.equal(oldTwo.get("syncBatchId"), initialBatchId);
     assert.equal(newThree.get("syncBatchId"), undefined);
+    assert.equal(newThree.get("subscriberSnapshotBatchId"), `subs_${t2}`);
 
     const activeBatch = await panelSubs.where("syncBatchId", "==", initialBatchId).get();
     assert.equal(activeBatch.docs.length, 2);
