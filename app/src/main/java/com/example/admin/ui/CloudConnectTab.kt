@@ -20,13 +20,16 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Backup
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CloudDone
 import androidx.compose.material.icons.rounded.CloudOff
 import androidx.compose.material.icons.rounded.CloudSync
 import androidx.compose.material.icons.rounded.DeleteForever
 import androidx.compose.material.icons.rounded.Devices
 import androidx.compose.material.icons.rounded.Dns
+import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Key
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Restore
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.SwapHoriz
@@ -37,9 +40,11 @@ import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -47,6 +52,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -69,6 +75,8 @@ import com.example.cloudconnect.CloudConnectivityDiagnostic
 import com.example.cloudconnect.CloudDeviceInfo
 import com.example.cloudconnect.CloudSyncLogEntry
 import com.example.cloudconnect.IspPanelConfig
+import com.example.cloudconnect.PanelTestUiState
+import com.example.cloudconnect.resolveCloudStatuses
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.PureWhite
 import com.example.ui.theme.RoyalBlue
@@ -111,17 +119,33 @@ fun CloudConnectTab(
     connectivityDiagnostic: CloudConnectivityDiagnostic? = null,
     onVerifyAndSaveBackendUrl: (String) -> Unit = {},
     onClearBackendUrl: () -> Unit = {},
-    onRunConnectivityDiagnostic: () -> Unit = {}
+    onRunConnectivityDiagnostic: () -> Unit = {},
+    isCloudSyncing: Boolean = false,
+    onRefreshStatus: () -> Unit = {},
+    panelTestState: PanelTestUiState = PanelTestUiState.Idle,
+    onDismissTestResult: () -> Unit = {},
+    panelConnectionError: String? = null
 ) {
     val colorScheme = MaterialTheme.colorScheme
-    val activePanel = panels.firstOrNull { it.panelId == account?.activePanelId }
-        ?: panels.firstOrNull { it.status == "ACTIVE" }
+    val activePanel = panels.firstOrNull { account?.activePanelId?.isNotBlank() == true && it.panelId == account.activePanelId }
+        ?: panels.firstOrNull { it.status == "ACTIVE" || it.status == "AUTH_REQUIRED" }
 
     var showBackendConfig by remember(isBackendConfigured) { mutableStateOf(!isBackendConfigured) }
     var backendUrlInput by remember(backendBaseUrl) {
         mutableStateOf(backendBaseUrl)
     }
-    var showPanelForm by remember { mutableStateOf(activePanel == null) }
+    val initialResolvedStatus = resolveCloudStatuses(
+        account = account,
+        activePanel = activePanel,
+        isSyncing = isCloudSyncing
+    )
+    var showPanelForm by remember {
+        mutableStateOf(
+            activePanel == null ||
+                activePanel.status == "AUTH_REQUIRED" ||
+                initialResolvedStatus.cloudConnectState in setOf("AUTH_REQUIRED", "SESSION_EXPIRED", "NOT_CONNECTED")
+        )
+    }
     var panelName by remember { mutableStateOf("Rocket Main Panel") }
     var panelUrl by remember { mutableStateOf("https://rocketinternet.ispdigital.cloud") }
     var panelUser by remember { mutableStateOf("") }
@@ -130,6 +154,34 @@ fun CloudConnectTab(
     var passwordVisible by remember { mutableStateOf(false) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
     var deleteConfirmText by remember { mutableStateOf("") }
+
+    val resolvedStatus = resolveCloudStatuses(
+        account = account,
+        activePanel = activePanel,
+        isSyncing = isCloudSyncing
+    )
+    val connectionStatus = resolvedStatus.connectionStatus
+    val syncStatus = resolvedStatus.syncStatus
+    val syncError = resolvedStatus.syncError
+    val lifecycleState = resolvedStatus.cloudConnectState
+    val lifecycleLabel = resolvedStatus.cloudConnectStateLabel
+    val dataHealth = resolvedStatus.dataHealth
+    val sessionState = resolvedStatus.sessionState
+
+    LaunchedEffect(activePanel?.panelId, activePanel?.status, lifecycleState) {
+        val requiresCredentials =
+            activePanel == null ||
+                activePanel.status == "AUTH_REQUIRED" ||
+                lifecycleState == "SESSION_EXPIRED" ||
+                lifecycleState == "AUTH_REQUIRED" ||
+                lifecycleState == "NOT_CONNECTED"
+        showPanelForm = requiresCredentials
+        if (activePanel != null && (activePanel.status == "AUTH_REQUIRED" || lifecycleState == "SESSION_EXPIRED")) {
+            if (activePanel.panelName.isNotBlank()) panelName = activePanel.panelName
+            if (activePanel.panelUrl.isNotBlank()) panelUrl = activePanel.panelUrl
+            if (activePanel.panelUsername.isNotBlank()) panelUser = activePanel.panelUsername
+        }
+    }
 
     val timeFormatter = remember { SimpleDateFormat("dd MMM HH:mm", Locale.getDefault()) }
 
@@ -141,19 +193,25 @@ fun CloudConnectTab(
             .testTag("cloud_connect_tab_list")
     ) {
         item {
-            val status = account?.syncStatus ?: "DISCONNECTED"
-            val statusColor = when (status) {
+            val statusColor = when (connectionStatus) {
                 "CONNECTED" -> StatusSuccess
+                "AUTH_REQUIRED" -> StatusWarning
+                else -> colorScheme.onSurfaceVariant
+            }
+            val syncStatusColor = when (syncStatus) {
+                "SYNCED" -> StatusSuccess
                 "SYNCING" -> RoyalBlue
-                "PANEL_AUTH_REQUIRED" -> StatusWarning
-                "ERROR" -> StatusError
+                "AUTH_REQUIRED" -> StatusWarning
+                "FAILED" -> StatusError
                 else -> colorScheme.onSurfaceVariant
             }
             Surface(
                 color = colorScheme.surface,
                 shape = RoundedCornerShape(16.dp),
                 border = BorderStroke(1.dp, statusColor.copy(alpha = 0.4f)),
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("cloud_connect_status_card")
             ) {
                 Column(modifier = Modifier.padding(14.dp)) {
                     Row(
@@ -163,7 +221,11 @@ fun CloudConnectTab(
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
                             Icon(
-                                imageVector = if (status == "CONNECTED") Icons.Rounded.CloudDone else Icons.Rounded.CloudOff,
+                                imageVector = when (connectionStatus) {
+                                    "CONNECTED" -> Icons.Rounded.CloudDone
+                                    "AUTH_REQUIRED" -> Icons.Rounded.WarningAmber
+                                    else -> Icons.Rounded.CloudOff
+                                },
                                 contentDescription = null,
                                 tint = statusColor,
                                 modifier = Modifier.size(22.dp)
@@ -176,7 +238,8 @@ fun CloudConnectTab(
                                     fontWeight = FontWeight.Bold
                                 )
                                 Text(
-                                    text = account?.email ?: stringResource(R.string.cloud_connect_bootstrapping),
+                                    text = account?.email?.takeIf { it.isNotBlank() }
+                                        ?: stringResource(R.string.cloud_connect_bootstrapping),
                                     style = MaterialTheme.typography.labelSmall,
                                     color = colorScheme.onSurfaceVariant,
                                     maxLines = 1,
@@ -184,22 +247,130 @@ fun CloudConnectTab(
                                 )
                             }
                         }
+                        IconButton(
+                            onClick = onRefreshStatus,
+                            enabled = !isBusy && isBackendConfigured,
+                            modifier = Modifier
+                                .size(48.dp)
+                                .testTag("cloud_connect_refresh_status_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Refresh,
+                                contentDescription = "Refresh Cloud Status",
+                                tint = RoyalBlue
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(6.dp))
+                    val lifecycleColor = when (lifecycleState) {
+                        "CONNECTED" -> StatusSuccess
+                        "AUTHENTICATED", "SYNCING" -> RoyalBlue
+                        "DEGRADED", "AUTH_REQUIRED", "SESSION_EXPIRED" -> StatusWarning
+                        else -> colorScheme.onSurfaceVariant
+                    }
+                    val healthColor = when (dataHealth) {
+                        "HEALTHY" -> StatusSuccess
+                        "DEGRADED" -> StatusWarning
+                        else -> StatusError
+                    }
+                    val healthLabel = when (dataHealth) {
+                        "HEALTHY" -> "Healthy"
+                        "DEGRADED" -> "Degraded"
+                        else -> "Unauthenticated"
+                    }
+                    val sessionBadgeColor = when (sessionState) {
+                        "ACTIVE" -> StatusSuccess
+                        "EXPIRED", "INVALID" -> StatusWarning
+                        else -> colorScheme.onSurfaceVariant
+                    }
+                    val sessionBadgeLabel = when (sessionState) {
+                        "ACTIVE" -> if (activePanel?.hasEncryptedSession == true) "Session: Active (Vault)" else "Session: Active"
+                        "EXPIRED" -> "Session: Expired"
+                        "INVALID" -> "Session: Auth Failed"
+                        else -> "Session: None"
+                    }
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
                         Surface(
                             color = statusColor.copy(alpha = 0.14f),
                             shape = RoundedCornerShape(10.dp)
                         ) {
                             Text(
-                                text = status,
+                                text = connectionStatus,
                                 style = MaterialTheme.typography.labelSmall,
                                 color = statusColor,
                                 fontWeight = FontWeight.Bold,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                modifier = Modifier
+                                    .padding(horizontal = 8.dp, vertical = 4.dp)
+                                    .testTag("cloud_connect_connection_status")
+                            )
+                        }
+                        Surface(
+                            color = syncStatusColor.copy(alpha = 0.14f),
+                            shape = RoundedCornerShape(10.dp)
+                        ) {
+                            Text(
+                                text = "Sync: $syncStatus",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = syncStatusColor,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier
+                                    .padding(horizontal = 8.dp, vertical = 4.dp)
+                                    .testTag("cloud_connect_sync_status")
+                            )
+                        }
+                        Surface(
+                            color = lifecycleColor.copy(alpha = 0.14f),
+                            shape = RoundedCornerShape(10.dp)
+                        ) {
+                            Text(
+                                text = "State: $lifecycleLabel",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = lifecycleColor,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier
+                                    .padding(horizontal = 8.dp, vertical = 4.dp)
+                                    .testTag("cloud_connect_lifecycle_state")
+                            )
+                        }
+                        Surface(
+                            color = healthColor.copy(alpha = 0.14f),
+                            shape = RoundedCornerShape(10.dp)
+                        ) {
+                            Text(
+                                text = "Data Health: $healthLabel",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = healthColor,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier
+                                    .padding(horizontal = 8.dp, vertical = 4.dp)
+                                    .testTag("cloud_connect_data_health")
+                            )
+                        }
+                        Surface(
+                            color = sessionBadgeColor.copy(alpha = 0.12f),
+                            shape = RoundedCornerShape(10.dp)
+                        ) {
+                            Text(
+                                text = sessionBadgeLabel,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = sessionBadgeColor,
+                                fontWeight = FontWeight.Medium,
+                                modifier = Modifier
+                                    .padding(horizontal = 8.dp, vertical = 4.dp)
+                                    .testTag("cloud_connect_session_state")
                             )
                         }
                     }
 
                     Spacer(modifier = Modifier.height(8.dp))
-                    val lastSyncLabel = account?.lastSyncAtMs?.takeIf { it > 0L }?.let {
+                    val lastSyncLabel = maxOf(
+                        account?.lastSyncAtMs ?: 0L,
+                        activePanel?.lastSyncAtMs ?: 0L
+                    ).takeIf { it > 0L }?.let {
                         timeFormatter.format(Date(it))
                     } ?: "Never"
                     val lastBackupLabel = account?.lastBackupAtMs?.takeIf { it > 0L }?.let {
@@ -211,12 +382,36 @@ fun CloudConnectTab(
                         fontFamily = JetBrainsMonoFontFamily,
                         color = colorScheme.onSurfaceVariant
                     )
-                    if (!account?.syncErrorMessage.isNullOrBlank()) {
+                    if (activePanel != null && (activePanel.monitoringFreshness.isNotBlank() || activePanel.totalMonitored > 0 || !activePanel.monitoringComplete || activePanel.isStale)) {
+                        Spacer(modifier = Modifier.height(4.dp))
+                        val freshnessLabel = activePanel.monitoringFreshness.ifBlank {
+                            if (activePanel.isStale || !activePanel.monitoringComplete) "STALE" else "FRESH"
+                        }
+                        val freshnessColor = if (freshnessLabel == "FRESH" && !activePanel.isStale && activePanel.monitoringComplete) {
+                            StatusSuccess
+                        } else {
+                            StatusWarning
+                        }
+                        val completenessTag = if (activePanel.monitoringComplete) "Complete" else "Incomplete"
+                        Text(
+                            text = "Monitoring: $freshnessLabel ($completenessTag)  •  Monitored: ${activePanel.totalMonitored}  •  Unknown: ${activePanel.unknownCount}  •  Unmonitored: ${activePanel.unmonitoredCount}",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontFamily = JetBrainsMonoFontFamily,
+                            color = freshnessColor,
+                            modifier = Modifier.testTag("cloud_connect_monitoring_freshness")
+                        )
+                    }
+                    if (syncError.isNotBlank()) {
                         Spacer(modifier = Modifier.height(6.dp))
                         Text(
-                            text = account.syncErrorMessage,
+                            text = when (lifecycleState) {
+                                "SESSION_EXPIRED" -> "Session Expired (Background Sync Paused): $syncError"
+                                "AUTH_REQUIRED" -> "Panel Authentication Required: $syncError"
+                                else -> "Last Sync Error: $syncError"
+                            },
                             style = MaterialTheme.typography.bodySmall,
-                            color = StatusError
+                            color = if (connectionStatus == "AUTH_REQUIRED") StatusWarning else StatusError,
+                            modifier = Modifier.testTag("cloud_connect_sync_error")
                         )
                     }
                 }
@@ -280,30 +475,62 @@ fun CloudConnectTab(
                     val diag = connectivityDiagnostic
                     val health = backendHealth
                     if (diag != null || health != null) {
+                        val effectiveHealthStatus = diag?.healthStatus?.ifBlank { null }
+                            ?: health?.healthStatus.orEmpty()
+                        val effectiveSyncLoop = diag?.syncHealthStatus?.ifBlank { null }
+                            ?: health?.syncHealthStatus.orEmpty()
+                        val effectiveSyncLoopError = diag?.syncLastError?.ifBlank { null }
+                            ?: health?.syncLastError.orEmpty()
+                        val apiReachable = diag?.healthReachable ?: health?.ok ?: false
+                        val syncLoopOk = effectiveSyncLoop == "OK" ||
+                            (effectiveSyncLoop.isBlank() && effectiveHealthStatus.equals("ok", ignoreCase = true))
+
                         FlowRow(
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                             verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             DiagnosticChip(
-                                label = "API /health",
-                                ok = diag?.healthReachable ?: health?.ok ?: false
+                                label = if (effectiveHealthStatus.isNotBlank() && effectiveHealthStatus != "ok") {
+                                    "API /health (${effectiveHealthStatus})"
+                                } else {
+                                    "API /health"
+                                },
+                                ok = apiReachable && (effectiveHealthStatus.isBlank() || effectiveHealthStatus.equals("ok", ignoreCase = true))
                             )
                             DiagnosticChip(
                                 label = "AES-256-GCM Vault",
                                 ok = diag?.vaultConfigured ?: health?.vaultConfigured ?: false
                             )
+                            if (effectiveSyncLoop.isNotBlank()) {
+                                DiagnosticChip(
+                                    label = "Scheduler: $effectiveSyncLoop",
+                                    ok = syncLoopOk
+                                )
+                            }
                             if (diag != null) {
+                                DiagnosticChip(
+                                    label = "Cloud Status API",
+                                    ok = diag.statusApiReachable
+                                )
                                 DiagnosticChip(
                                     label = "Admin Auth",
                                     ok = diag.authVerified && diag.adminAuthorized
                                 )
                             }
                         }
-                        if (!diag?.errorMessage.isNullOrBlank()) {
+                        val combinedDiagError = diag?.errorMessage?.takeIf { it.isNotBlank() }
+                            ?: effectiveSyncLoopError.takeIf { it.isNotBlank() }
+                            ?: when (effectiveSyncLoop) {
+                                "NOT_STARTED" -> "Cloud Connect scheduler has not completed an initial cycle yet."
+                                "DISABLED" -> "Background sync scheduler is disabled on Cloud Backend (ENABLE_BACKGROUND_SYNC_SCHEDULER=false)."
+                                else -> null
+                            }
+                        if (!combinedDiagError.isNullOrBlank()) {
                             Text(
-                                text = diag.errorMessage,
+                                text = combinedDiagError,
                                 style = MaterialTheme.typography.bodySmall,
-                                color = StatusError
+                                color = if (effectiveSyncLoop == "NOT_STARTED") StatusWarning else StatusError,
+                                modifier = Modifier.testTag("cloud_connect_backend_diag_note")
                             )
                         }
                     }
@@ -397,11 +624,23 @@ fun CloudConnectTab(
                             color = colorScheme.onSurfaceVariant
                         )
                         Text(
-                            text = "Vault: ${activePanel.credentialStatus} • Subscribers: ${activePanel.subscriberCount} (${activePanel.onlineCount} online)",
+                            text = "Panel: ${activePanel.status} • Vault: ${activePanel.credentialStatus} • Subscribers: ${activePanel.subscriberCount} (${activePanel.onlineCount} online)",
                             style = MaterialTheme.typography.labelSmall,
                             fontFamily = JetBrainsMonoFontFamily,
-                            color = colorScheme.primary
+                            color = if (activePanel.status == "AUTH_REQUIRED") StatusWarning else colorScheme.primary
                         )
+                        if (activePanel.status == "AUTH_REQUIRED" || lifecycleState == "SESSION_EXPIRED") {
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Text(
+                                text = if (lifecycleState == "SESSION_EXPIRED") {
+                                    "ISP Panel session expired or auto-logged out. Scheduled sync is paused to avoid login loops. Sign in again below to establish a fresh session."
+                                } else {
+                                    "ISP Panel authentication failed or credentials are missing. Enter valid credentials below to update the Cloud Vault."
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = StatusWarning
+                            )
+                        }
                         Spacer(modifier = Modifier.height(10.dp))
                         FlowRow(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -529,19 +768,29 @@ fun CloudConnectTab(
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth().testTag("cloud_connect_panel_apikey_input")
                         )
+                        val isTestingPanel = panelTestState is PanelTestUiState.Testing
                         Row(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             OutlinedButton(
                                 onClick = { onTestPanel(panelUrl, panelUser, panelPassword, panelApiKey) },
-                                enabled = !isBusy && isBackendConfigured && panelUrl.isNotBlank() && panelUser.isNotBlank() && panelPassword.isNotBlank(),
+                                enabled = !isBusy && !isTestingPanel && isBackendConfigured && panelUrl.isNotBlank() && panelUser.isNotBlank() && panelPassword.isNotBlank(),
                                 modifier = Modifier
                                     .weight(1f)
                                     .heightIn(min = 48.dp)
                                     .testTag("cloud_connect_test_panel_button")
                             ) {
-                                Text("Test")
+                                if (isTestingPanel) {
+                                    CircularProgressIndicator(
+                                        strokeWidth = 2.dp,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Testing...")
+                                } else {
+                                    Text("Test")
+                                }
                             }
                             Button(
                                 onClick = {
@@ -550,7 +799,7 @@ fun CloudConnectTab(
                                         showPanelForm = false
                                     }
                                 },
-                                enabled = !isBusy && isBackendConfigured && panelUrl.isNotBlank() && panelUser.isNotBlank() && panelPassword.isNotBlank(),
+                                enabled = !isBusy && !isTestingPanel && isBackendConfigured && panelUrl.isNotBlank() && panelUser.isNotBlank() && panelPassword.isNotBlank(),
                                 colors = ButtonDefaults.buttonColors(containerColor = RoyalBlue, contentColor = PureWhite),
                                 modifier = Modifier
                                     .weight(1.4f)
@@ -560,6 +809,171 @@ fun CloudConnectTab(
                                 Icon(Icons.Rounded.Key, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(6.dp))
                                 Text("Verify & Connect")
+                            }
+                        }
+
+                        when (panelTestState) {
+                            is PanelTestUiState.Idle -> Unit
+                            is PanelTestUiState.Testing -> {
+                                Surface(
+                                    color = RoyalBlue.copy(alpha = 0.08f),
+                                    shape = RoundedCornerShape(12.dp),
+                                    border = BorderStroke(1.dp, RoyalBlue.copy(alpha = 0.35f)),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("cloud_connect_test_result_card")
+                                ) {
+                                    Column(
+                                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                                        modifier = Modifier.padding(12.dp)
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            CircularProgressIndicator(
+                                                strokeWidth = 2.5.dp,
+                                                color = RoyalBlue,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                            Text(
+                                                text = "Testing ISP Panel Authentication...",
+                                                style = MaterialTheme.typography.labelLarge,
+                                                fontWeight = FontWeight.Bold,
+                                                color = RoyalBlue,
+                                                modifier = Modifier.testTag("cloud_connect_test_result_status")
+                                            )
+                                        }
+                                        LinearProgressIndicator(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            color = RoyalBlue
+                                        )
+                                        Text(
+                                            text = "Checking login form fields, CSRF verification token, session cookies, and dashboard access on ${panelTestState.panelUrl}...",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.testTag("cloud_connect_test_result_message")
+                                        )
+                                    }
+                                }
+                            }
+                            is PanelTestUiState.Result -> {
+                                val outcome = panelTestState.outcome
+                                val outcomeColor = when {
+                                    outcome.authenticated -> StatusSuccess
+                                    outcome.code == "CONNECTION_TIMEOUT" || outcome.code == "DASHBOARD_ACCESS_FAILED" -> StatusWarning
+                                    else -> StatusError
+                                }
+                                Surface(
+                                    color = outcomeColor.copy(alpha = 0.09f),
+                                    shape = RoundedCornerShape(12.dp),
+                                    border = BorderStroke(1.dp, outcomeColor.copy(alpha = 0.45f)),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("cloud_connect_test_result_card")
+                                ) {
+                                    Column(
+                                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                                        modifier = Modifier.padding(12.dp)
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            modifier = Modifier.fillMaxWidth()
+                                        ) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                modifier = Modifier.weight(1f)
+                                            ) {
+                                                Icon(
+                                                    imageVector = if (outcome.authenticated) Icons.Rounded.CheckCircle else Icons.Rounded.ErrorOutline,
+                                                    contentDescription = outcome.statusLabel,
+                                                    tint = outcomeColor,
+                                                    modifier = Modifier.size(20.dp)
+                                                )
+                                                Text(
+                                                    text = outcome.statusLabel,
+                                                    style = MaterialTheme.typography.labelLarge,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = outcomeColor,
+                                                    modifier = Modifier.testTag("cloud_connect_test_result_status")
+                                                )
+                                            }
+                                            IconButton(
+                                                onClick = onDismissTestResult,
+                                                modifier = Modifier
+                                                    .size(48.dp)
+                                                    .testTag("cloud_connect_test_result_dismiss")
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.Close,
+                                                    contentDescription = "Dismiss test result",
+                                                    tint = colorScheme.onSurfaceVariant
+                                                )
+                                            }
+                                        }
+                                        if (!outcome.authenticated && outcome.failedStep.isNotBlank()) {
+                                            Text(
+                                                text = "Code: ${outcome.code}  •  Step: ${outcome.failedStep}",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontFamily = JetBrainsMonoFontFamily,
+                                                color = outcomeColor
+                                            )
+                                        }
+                                        Text(
+                                            text = outcome.message,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = colorScheme.onSurface,
+                                            modifier = Modifier.testTag("cloud_connect_test_result_message")
+                                        )
+                                        if (outcome.authenticated) {
+                                            Text(
+                                                text = "Clients Found: ${outcome.clientCount}  •  Online: ${outcome.onlineCount}",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontFamily = JetBrainsMonoFontFamily,
+                                                fontWeight = FontWeight.Bold,
+                                                color = StatusSuccess,
+                                                modifier = Modifier.testTag("cloud_connect_test_result_counts")
+                                            )
+                                            Text(
+                                                text = "Test succeeded only — Cloud Connect status remains $connectionStatus until you tap 'Verify & Connect' to save encrypted credentials in Vault.",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        if (!panelConnectionError.isNullOrBlank()) {
+                            Surface(
+                                color = StatusError.copy(alpha = 0.09f),
+                                shape = RoundedCornerShape(12.dp),
+                                border = BorderStroke(1.dp, StatusError.copy(alpha = 0.45f)),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("cloud_connect_connection_error")
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier.padding(12.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.ErrorOutline,
+                                        contentDescription = "Connection Error",
+                                        tint = StatusError,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Text(
+                                        text = panelConnectionError,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = StatusError,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
                             }
                         }
                     }

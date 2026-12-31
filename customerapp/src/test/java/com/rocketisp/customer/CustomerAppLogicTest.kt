@@ -14,6 +14,7 @@ import com.rocketisp.customer.model.PaymentStatus
 import com.rocketisp.customer.model.SyncedSubscriber
 import com.rocketisp.customer.ui.CustomerPortalViewModel
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
@@ -203,30 +204,28 @@ class CustomerAppLogicTest {
     }
 
     @Test
-    fun customerSessionPrefs_cachesAndClearsBillingProfileSnapshot() {
+    fun customerSessionPrefs_keepsSubscriberSessionInMemoryAndPurgesLegacyCaches() {
         val context = ApplicationProvider.getApplicationContext<Context>()
-        CustomerSessionPrefs.clearSession(context)
-        val profile = BillingProfile(
-            userId = "uid_cache_1",
-            customerName = "SL@110 Client",
-            subscriberId = "SL@110",
-            linkedSubscriberKey = "sl_110",
-            packageName = "Rocket 50 Mbps",
-            monthlyFeeBdt = 1000L,
-            dueAmountBdt = 0L,
-            billingCycle = "Monthly • Paid",
-            connectionStatus = ConnectionStatus.ACTIVE.name,
-            bkashMerchantNumber = "01700000001"
-        )
-        CustomerSessionPrefs.saveCachedBillingProfile(context, "uid_cache_1", profile)
-        val loaded = CustomerSessionPrefs.loadCachedBillingProfile(context, "uid_cache_1")
-        assertEquals("SL@110", loaded?.subscriberId)
-        assertEquals(0L, loaded?.dueAmountBdt)
-        assertEquals("Rocket 50 Mbps", loaded?.packageName)
-        assertEquals("01700000001", loaded?.bkashMerchantNumber)
+        val prefs = context.getSharedPreferences("rocket_care_session", Context.MODE_PRIVATE)
+        prefs.edit()
+            .putString("subscriber_key", "old_subscriber")
+            .putString("subscriber_id", "old_subscriber")
+            .putString("cached_billing_profile_uid_old", "{\"subscriberId\":\"old_subscriber\"}")
+            .putString("cached_isp_telemetry_uid_old", "{\"rxRate\":\"10 Mbps\"}")
+            .putString("cached_isp_notices_v1", "[]")
+            .apply()
 
         CustomerSessionPrefs.clearSession(context)
-        assertNull(CustomerSessionPrefs.loadCachedBillingProfile(context, "uid_cache_1"))
+        assertFalse(prefs.contains("subscriber_key"))
+        assertFalse(prefs.contains("subscriber_id"))
+        assertFalse(prefs.all.keys.any { it.startsWith("cached_billing_profile_") })
+        assertFalse(prefs.all.keys.any { it.startsWith("cached_isp_telemetry_") })
+        assertFalse(prefs.contains("cached_isp_notices_v1"))
+
+        CustomerSessionPrefs.saveSession(context, "sl_110", "SL@110")
+        assertEquals("sl_110", CustomerSessionPrefs.getCurrentSession(context)?.subscriberKey)
+        assertFalse(prefs.contains("subscriber_key"))
+        assertFalse(prefs.contains("subscriber_id"))
     }
 
     @Test

@@ -6,7 +6,7 @@ import { onDocumentWritten } from "firebase-functions/v2/firestore";
 import { onRequest } from "firebase-functions/v2/https";
 import { onSchedule } from "firebase-functions/v2/scheduler";
 import { createCloudConnectApp } from "./api/server";
-import { CloudSyncEngine } from "./sync/syncEngine";
+import { CloudSyncEngine, isFirebaseSchedulerEnabled } from "./sync/syncEngine";
 
 const firebaseApp = initializeApp();
 const databaseId =
@@ -35,7 +35,13 @@ export const scheduledCloudSync = onSchedule(
     secrets: ["CLOUD_CONNECT_MASTER_KEY"],
   },
   async () => {
-    await syncEngine.runScheduledSyncAll();
+    if (!isFirebaseSchedulerEnabled(process.env)) {
+      console.log(
+        "[cloud-scheduler] Firebase scheduledCloudSync skipped (set ENABLE_FIREBASE_SCHEDULED_SYNC=true only when Render scheduler is disabled)."
+      );
+      return;
+    }
+    await syncEngine.runScheduledSyncAll({ ownerId: "firebase_scheduled_cloud_sync" });
   }
 );
 

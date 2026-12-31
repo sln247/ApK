@@ -1,0 +1,45 @@
+# Render Blueprint for Rocket ISP Cloud Backend (Express + TypeScript + Background Sync Worker)
+# NOTE: Reference configuration for operator validation/import only.
+# autoDeploy is intentionally disabled so pushes never alter production without approval.
+services:
+  - type: web
+    name: rocket-isp-cloud-backend
+    runtime: node
+    plan: free
+    rootDir: cloud-backend
+    buildCommand: npm ci && npm run build
+    startCommand: npm start
+    healthCheckPath: /health
+    autoDeploy: false
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: PORT
+        value: "10000"
+      - key: FIREBASE_PROJECT_ID
+        value: gen-lang-client-0311178457
+      - key: FIRESTORE_DATABASE_ID
+        value: ai-studio-android-rocketis-72e6d9ff-5bf5-48e3-964a-c148e6508971
+      - key: ADMIN_EMAILS
+        value: sidratulmuntahahumaysha@gmail.com
+      - key: CLOUD_SYNC_INTERVAL_MS
+        value: "180000"
+      # Scheduler overlap guards — keep Firebase scheduledCloudSync disabled when Render runs the scheduler
+      - key: ENABLE_BACKGROUND_SYNC_SCHEDULER
+        value: "true"
+      - key: ENABLE_FIREBASE_SCHEDULED_SYNC
+        value: "false"
+      # Secrets — configure exclusively in Render Dashboard (never commit values)
+      - key: CLOUD_CONNECT_MASTER_KEY
+        sync: false
+      - key: FIREBASE_SERVICE_ACCOUNT
+        sync: false
+      - key: CLOUD_CONNECT_CI_TOKEN
+        sync: false
+      # Optional monitoring filter overrides (numeric IDs from authorized live panel)
+      - key: ROCKET_MONITORING_MAC_RESELLER_ID
+        sync: false
+      - key: ROCKET_MONITORING_SERVER_ID
+        sync: false
+      - key: ROCKET_MONITORING_SERVICE_ID
+        sync: false

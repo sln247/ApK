@@ -323,7 +323,8 @@ class CustomerMainActivity : ComponentActivity() {
                                     InAppUpdateManager.shouldPromptUpdate(
                                         release = pendingUpdate,
                                         currentVersionCode = BuildConfig.VERSION_CODE,
-                                        dismissedVersionCode = dismissedUpdateVersion
+                                        dismissedVersionCode = dismissedUpdateVersion,
+                                        expectedPackageName = applicationContext.packageName
                                     ) || (forceShowUpdateDialog && pendingUpdate.versionCode > BuildConfig.VERSION_CODE)
                                 )
                             ) {

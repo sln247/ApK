@@ -50,11 +50,29 @@ object InAppUpdateManager {
     fun shouldPromptUpdate(
         release: AppReleaseInfo?,
         currentVersionCode: Int,
-        dismissedVersionCode: Int
+        dismissedVersionCode: Int,
+        expectedPackageName: String = ""
     ): Boolean {
         if (release == null || release.versionCode <= currentVersionCode) return false
         if (release.releaseStatus.equals("DISABLED", ignoreCase = true)) return false
+        if (expectedPackageName.isNotBlank() &&
+            release.packageName.isNotBlank() &&
+            !release.packageName.equals(expectedPackageName, ignoreCase = true)
+        ) {
+            return false
+        }
         return isEffectiveMandatory(release, currentVersionCode) || release.versionCode != dismissedVersionCode
+    }
+
+    fun hasVersionNameRegression(
+        release: AppReleaseInfo?,
+        currentVersionName: String
+    ): Boolean {
+        if (release == null || release.isRollback) return false
+        val candidateName = release.versionName.trim()
+        val installedName = currentVersionName.trim()
+        if (candidateName.isEmpty() || installedName.isEmpty()) return false
+        return GitHubReleaseUpdater.compareSemanticVersions(candidateName, installedName) < 0
     }
 
     fun parseCentralUpdateJson(rawJson: String, expectedAppId: String): AppReleaseInfo? {
@@ -103,8 +121,8 @@ object InAppUpdateManager {
                 "Central Update Server URL must use HTTPS."
             }
             val conn = (URL("$cleanBase/v1/updates/$appId").openConnection() as HttpURLConnection).apply {
-                connectTimeout = 12_000
-                readTimeout = 15_000
+                connectTimeout = 20_000
+                readTimeout = 30_000
                 requestMethod = "GET"
                 setRequestProperty("Accept", "application/json")
             }

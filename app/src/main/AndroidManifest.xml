@@ -65,12 +65,6 @@
             android:process=":crash"
             android:theme="@style/Theme.RocketISPManager" />
 
-        <service
-            android:name=".customer.MonitoringBackgroundSyncService"
-            android:enabled="true"
-            android:exported="false"
-            android:foregroundServiceType="dataSync" />
-
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.fileprovider"

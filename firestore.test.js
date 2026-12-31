@@ -127,6 +127,8 @@ function buildValidSyncedSubscriber(adminUid, key, claimToken, overrides = {}) {
     subscriberId: "tariq_pppoe",
     customerName: "Tariqul Islam",
     phoneNumber: "01711000111",
+    connectionDate: "2022-03-14",
+    address: "House 12, Road 4",
     packageName: "Rocket Fiber 50 Mbps",
     monthlyFeeBdt: 1200,
     dueAmountBdt: 1200,
@@ -445,6 +447,8 @@ test("Verified Admin syncs Main Panel subscribers & ISP wallets; Customer links 
       subscriberId: rawId,
       customerName: "Updated Client",
       phoneNumber: "01711000222",
+      connectionDate: "2022-04-01",
+      address: "House 15, Road 6",
       packageName: "Rocket Fiber 50 Mbps",
       monthlyFeeBdt: 1000,
       dueAmountBdt: 500,
@@ -473,18 +477,40 @@ test("Verified Admin syncs Main Panel subscribers & ISP wallets; Customer links 
   // 5. Alice knows PPPoE username + password -> computes claimToken -> claims account
   const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
   await assertSucceeds(aliceDb.collection("subscriber_claims").doc(claimToken).get());
-  await assertSucceeds(
+  // Knowing the password is not enough: self-linking is refused.
+  await assertFails(
     aliceDb.collection("subscriber_claims").doc(claimToken).update({
       linkedUserId: ALICE_UID,
       updatedAt: new Date(Date.now() - 1000),
     })
   );
-  await assertSucceeds(
+  await assertFails(
     aliceDb.collection("subscribers").doc(subKey).update({
       linkedUserId: ALICE_UID,
       updatedAt: new Date(Date.now() - 1000),
     })
   );
+  // The customer files a request, and only for herself.
+  const request = {
+    userId: ALICE_UID,
+    email: "",
+    subscriberKey: subKey,
+    claimToken,
+    createdAt: new Date(Date.now() - 1000),
+  };
+  await assertFails(aliceDb.collection("link_requests").doc("someone_else").set(request));
+  await assertSucceeds(aliceDb.collection("link_requests").doc(ALICE_UID).set(request));
+  // The admin grants the link.
+  const approval = adminDb.batch();
+  const change = {
+    linkedUserId: ALICE_UID,
+    syncedByAdminUid: ADMIN_UID,
+    updatedAt: new Date(Date.now() - 900),
+  };
+  approval.update(adminDb.collection("subscriber_claims").doc(claimToken), change);
+  approval.update(adminDb.collection("subscribers").doc(subKey), change);
+  approval.delete(adminDb.collection("link_requests").doc(ALICE_UID));
+  await assertSucceeds(approval.commit());
 
   // Now Alice can read her own synced Main Panel record and link her billing profile (matching server due)
   await assertSucceeds(aliceDb.collection("subscribers").doc(subKey).get());
@@ -1213,18 +1239,40 @@ test("Verified Admin syncs genuine ISP monitoring telemetry (peaks, timestamp, s
   );
 
   // Customer claims and reads their own telemetry, but cannot tamper with monitoring fields
-  await assertSucceeds(
+  // Knowing the password is not enough: self-linking is refused.
+  await assertFails(
     aliceDb.collection("subscriber_claims").doc(claimToken).update({
       linkedUserId: ALICE_UID,
-      updatedAt: new Date(Date.now() - 500),
+      updatedAt: new Date(Date.now() - 1000),
     })
   );
-  await assertSucceeds(
+  await assertFails(
     aliceDb.collection("subscribers").doc(subKey).update({
       linkedUserId: ALICE_UID,
-      updatedAt: new Date(Date.now() - 500),
+      updatedAt: new Date(Date.now() - 1000),
     })
   );
+  // The customer files a request, and only for herself.
+  const request = {
+    userId: ALICE_UID,
+    email: "",
+    subscriberKey: subKey,
+    claimToken,
+    createdAt: new Date(Date.now() - 1000),
+  };
+  await assertFails(aliceDb.collection("link_requests").doc("someone_else").set(request));
+  await assertSucceeds(aliceDb.collection("link_requests").doc(ALICE_UID).set(request));
+  // The admin grants the link.
+  const approval = adminDb.batch();
+  const change = {
+    linkedUserId: ALICE_UID,
+    syncedByAdminUid: ADMIN_UID,
+    updatedAt: new Date(Date.now() - 900),
+  };
+  approval.update(adminDb.collection("subscriber_claims").doc(claimToken), change);
+  approval.update(adminDb.collection("subscribers").doc(subKey), change);
+  approval.delete(adminDb.collection("link_requests").doc(ALICE_UID));
+  await assertSucceeds(approval.commit());
   await assertSucceeds(aliceDb.collection("subscribers").doc(subKey).get());
   await assertFails(
     aliceDb.collection("subscribers").doc(subKey).update({
@@ -1641,6 +1689,207 @@ test("Cloud Connect enforces server_vault lockout, role isolation, panel namespa
       noticeAlertsEnabled: true,
       updatedAtMs: nowMs,
       updatedAt: now,
+    })
+  );
+});
+
+test("Subscriber & BillingProfile rules accept EXPIRED/UNKNOWN and valid remainingDays fields while rejecting out-of-range values", async () => {
+  const adminDb = testEnv
+    .authenticatedContext(ADMIN_UID, {
+      email: ADMIN_EMAIL,
+      email_verified: true,
+    })
+    .firestore();
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+
+  const expiredToken = sha256Hex("sub_exp:pass");
+  await assertSucceeds(
+    adminDb
+      .collection("subscribers")
+      .doc("sub_exp")
+      .set(
+        buildValidSyncedSubscriber(ADMIN_UID, "sub_exp", expiredToken, {
+          subscriberId: "sub_exp",
+          connectionStatus: "EXPIRED",
+          remainingDaysText: "Expired",
+          remainingDaysCount: -2,
+          linkedUserId: ALICE_UID,
+        })
+      )
+  );
+
+  await assertSucceeds(
+    adminDb
+      .collection("subscribers")
+      .doc("sub_unk")
+      .set(
+        buildValidSyncedSubscriber(ADMIN_UID, "sub_unk", sha256Hex("sub_unk:pass"), {
+          subscriberId: "sub_unk",
+          connectionStatus: "UNKNOWN",
+          remainingDaysText: "",
+          remainingDaysCount: null,
+          billingCycle: "",
+        })
+      )
+  );
+
+  // Reject invalid status or out-of-range remainingDaysCount or oversized remainingDaysText
+  await assertFails(
+    adminDb
+      .collection("subscribers")
+      .doc("sub_bad_status")
+      .set(
+        buildValidSyncedSubscriber(ADMIN_UID, "sub_bad_status", sha256Hex("sub_bad:pass"), {
+          connectionStatus: "UNMONITORED",
+        })
+      )
+  );
+  await assertFails(
+    adminDb
+      .collection("subscribers")
+      .doc("sub_bad_days")
+      .set(
+        buildValidSyncedSubscriber(ADMIN_UID, "sub_bad_days", sha256Hex("sub_days:pass"), {
+          remainingDaysCount: 999999,
+        })
+      )
+  );
+  await assertFails(
+    adminDb
+      .collection("subscribers")
+      .doc("sub_bad_text")
+      .set(
+        buildValidSyncedSubscriber(ADMIN_UID, "sub_bad_text", sha256Hex("sub_text:pass"), {
+          remainingDaysText: "x".repeat(45),
+        })
+      )
+  );
+
+  // Owner can sync linked billing_profile matching EXPIRED subscriber
+  await assertSucceeds(
+    aliceDb
+      .collection("users")
+      .doc(ALICE_UID)
+      .collection("billing_profile")
+      .doc("current")
+      .set(
+        buildValidProfile(ALICE_UID, {
+          subscriberId: "sub_exp",
+          linkedSubscriberKey: "sub_exp",
+          connectionStatus: "EXPIRED",
+          remainingDaysText: "Expired",
+          remainingDaysCount: -2,
+        })
+      )
+  );
+});
+
+test("Rocket Care multi-customer isolation blocks Customer B from reading or writing Customer A billing_profile, payments, complaints, link_requests, support_chats, and screen_share_sessions", async () => {
+  const adminDb = testEnv
+    .authenticatedContext(ADMIN_UID, {
+      email: ADMIN_EMAIL,
+      email_verified: true,
+    })
+    .firestore();
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const now = new Date(Date.now() - 2000);
+  const subKey = "alice_sub_1";
+  const claimToken = sha256Hex("alice_sub_1:secret");
+
+  await assertSucceeds(
+    adminDb
+      .collection("subscriber_claims")
+      .doc(claimToken)
+      .set(buildValidClaim(ADMIN_UID, subKey, claimToken))
+  );
+  await assertSucceeds(
+    adminDb
+      .collection("subscribers")
+      .doc(subKey)
+      .set(
+        buildValidSyncedSubscriber(ADMIN_UID, subKey, claimToken, {
+          subscriberId: "alice_pppoe",
+          linkedUserId: ALICE_UID,
+        })
+      )
+  );
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("billing_profile").doc("current").set(
+      buildValidProfile(ALICE_UID, {
+        subscriberId: "alice_pppoe",
+        linkedSubscriberKey: subKey,
+        connectionStatus: "DUE",
+      })
+    )
+  );
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("payments").doc("pay_alice_1").set(
+      buildValidPayment(ALICE_UID)
+    )
+  );
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("complaints").doc("cmp_alice_1").set(
+      buildValidComplaint(ALICE_UID)
+    )
+  );
+  await assertSucceeds(
+    aliceDb.collection("support_chats").doc(subKey).set({
+      subscriberKey: subKey,
+      subscriberId: "alice_pppoe",
+      customerName: "Tariqul Islam",
+      linkedUserId: ALICE_UID,
+      lastMessage: "Need help with router",
+      lastSenderRole: "CUSTOMER",
+      unreadForAdmin: 1,
+      unreadForCustomer: 0,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertSucceeds(
+    adminDb.collection("screen_share_sessions").doc(subKey).set({
+      subscriberKey: subKey,
+      subscriberId: "alice_pppoe",
+      customerName: "Tariqul Islam",
+      linkedUserId: ALICE_UID,
+      status: "REQUESTED",
+      requestedByAdminUid: ADMIN_UID,
+      frameBase64: "",
+      frameSeq: 0,
+      frameWidth: 0,
+      frameHeight: 0,
+      deviceInfo: "",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Bob (Customer B) cannot read or mutate ANY of Alice's private data
+  await assertFails(bobDb.collection("users").doc(ALICE_UID).collection("billing_profile").doc("current").get());
+  await assertFails(bobDb.collection("users").doc(ALICE_UID).collection("billing_profile").doc("current").delete());
+  await assertFails(bobDb.collection("users").doc(ALICE_UID).collection("payments").get());
+  await assertFails(bobDb.collection("users").doc(ALICE_UID).collection("payments").doc("pay_alice_1").get());
+  await assertFails(bobDb.collection("users").doc(ALICE_UID).collection("complaints").get());
+  await assertFails(bobDb.collection("users").doc(ALICE_UID).collection("complaints").doc("cmp_alice_1").delete());
+  await assertFails(bobDb.collection("link_requests").doc(ALICE_UID).get());
+  await assertFails(
+    bobDb.collection("link_requests").doc(ALICE_UID).set({
+      userId: BOB_UID,
+      email: "",
+      subscriberKey: subKey,
+      claimToken,
+      createdAt: now,
+    })
+  );
+  await assertFails(bobDb.collection("support_chats").doc(subKey).get());
+  await assertFails(bobDb.collection("support_chats").doc(subKey).collection("messages").get());
+  await assertFails(bobDb.collection("screen_share_sessions").doc(subKey).get());
+  await assertFails(
+    bobDb.collection("screen_share_sessions").doc(subKey).update({
+      linkedUserId: BOB_UID,
+      status: "SHARING",
+      updatedAt: new Date(Date.now() - 500),
     })
   );
 });

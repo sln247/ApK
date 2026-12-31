@@ -83,6 +83,7 @@ fun CustomerUsageTab(
     val gaugeCenter = when {
         ispTelemetry.liveRxRate.isNotBlank() -> ispTelemetry.liveRxRate
         ispTelemetry.status == IspTelemetrySourceStatus.DISCONNECTED -> strings.statusOffline
+        ispTelemetry.status == IspTelemetrySourceStatus.UNKNOWN -> strings.statusUnknown
         else -> strings.unavailableLabel
     }
 
@@ -90,11 +91,13 @@ fun CustomerUsageTab(
         IspTelemetrySourceStatus.LIVE_ISP_PANEL -> strings.dataSourceLiveIsp
         IspTelemetrySourceStatus.STALE_DATA -> strings.dataSourceStale
         IspTelemetrySourceStatus.DISCONNECTED -> strings.dataSourceDisconnected
+        IspTelemetrySourceStatus.UNKNOWN -> strings.dataSourceUnknown
         IspTelemetrySourceStatus.UNAVAILABLE -> strings.ispTrafficUnavailable
     }
     val statusBadgeColor = when (ispTelemetry.status) {
         IspTelemetrySourceStatus.LIVE_ISP_PANEL -> StatusSuccess
         IspTelemetrySourceStatus.STALE_DATA -> StatusWarning
+        IspTelemetrySourceStatus.UNKNOWN -> InkSecondary
         IspTelemetrySourceStatus.DISCONNECTED,
         IspTelemetrySourceStatus.UNAVAILABLE -> StatusError
     }
@@ -241,7 +244,14 @@ fun CustomerUsageTab(
                             appendLine("- Panel Timestamp: $timestampLabel")
                         }
                         if (ispTelemetry.hasMonitoringSnapshot) {
-                            appendLine("- PPPoE Session: ${if (ispTelemetry.isPppoeOnline) "Online" else "Offline"}")
+                            val sessionLabel = when (ispTelemetry.status) {
+                                IspTelemetrySourceStatus.LIVE_ISP_PANEL -> "Online"
+                                IspTelemetrySourceStatus.DISCONNECTED -> "Offline"
+                                IspTelemetrySourceStatus.STALE_DATA -> "Stale"
+                                IspTelemetrySourceStatus.UNKNOWN -> "Unknown"
+                                IspTelemetrySourceStatus.UNAVAILABLE -> "Unavailable"
+                            }
+                            appendLine("- PPPoE Session: $sessionLabel")
                             if (ispTelemetry.liveIp.isNotBlank()) {
                                 appendLine("- Live IP: ${ispTelemetry.liveIp}")
                             }
@@ -313,10 +323,12 @@ fun CustomerUsageTab(
                     SessionInfoRow(
                         strings.uptimeLabel,
                         ispTelemetry.uptime.ifBlank {
-                            when {
-                                ispTelemetry.isPppoeOnline -> strings.statusOnline
-                                ispTelemetry.hasMonitoringSnapshot -> strings.statusOffline
-                                else -> strings.unavailableLabel
+                            when (ispTelemetry.status) {
+                                IspTelemetrySourceStatus.LIVE_ISP_PANEL -> strings.statusOnline
+                                IspTelemetrySourceStatus.DISCONNECTED -> strings.statusOffline
+                                IspTelemetrySourceStatus.UNKNOWN -> strings.statusUnknown
+                                IspTelemetrySourceStatus.STALE_DATA -> strings.dataSourceStale
+                                IspTelemetrySourceStatus.UNAVAILABLE -> strings.unavailableLabel
                             }
                         }
                     )

@@ -59,6 +59,9 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -194,8 +197,14 @@ class BrowserWebViewHolder(initialUrl: String = BrowserUrlHelper.HOME_URL) {
     var desktopMode: Boolean = false
         private set
 
+    var onInitialPageReady: (() -> Unit)? = null
+
     fun attach(view: WebView) {
         webView = view
+    }
+
+    fun notifyInitialPageReady() {
+        onInitialPageReady?.invoke()
     }
 
     fun canGoBack(): Boolean = webView?.canGoBack() == true
@@ -289,11 +298,17 @@ private val DEFAULT_BOOKMARKS = listOf(
 fun IspBrowserScreen(
     browserHolder: BrowserWebViewHolder,
     onShowMessage: (String) -> Unit,
+    onInitialPageReady: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     val focusManager = LocalFocusManager.current
     val colorScheme = MaterialTheme.colorScheme
+
+    SideEffect { browserHolder.onInitialPageReady = onInitialPageReady }
+    DisposableEffect(browserHolder) {
+        onDispose { browserHolder.onInitialPageReady = null }
+    }
 
     var urlBarText by remember { mutableStateOf(browserHolder.currentUrl) }
     var activeUrl by remember { mutableStateOf(browserHolder.currentUrl) }
@@ -305,6 +320,10 @@ fun IspBrowserScreen(
     var errorDescription by remember { mutableStateOf<String?>(null) }
     var webViewCreationError by remember { mutableStateOf<String?>(null) }
     var retryNonce by remember { mutableIntStateOf(0) }
+
+    LaunchedEffect(webViewCreationError) {
+        if (webViewCreationError != null) onInitialPageReady()
+    }
 
     fun submitUrl(rawInput: String) {
         focusManager.clearFocus(force = true)
@@ -661,6 +680,7 @@ fun IspBrowserScreen(
                                 }
                                 canGoBack = view?.canGoBack() == true
                                 canGoForward = view?.canGoForward() == true
+                                browserHolder.notifyInitialPageReady()
                             }
 
                             override fun onReceivedError(
@@ -673,6 +693,7 @@ fun IspBrowserScreen(
                                     errorDescription = error?.description?.toString()
                                         ?.ifBlank { "Unable to load this page." }
                                         ?: "Unable to load this page."
+                                    browserHolder.notifyInitialPageReady()
                                 }
                             }
                         }

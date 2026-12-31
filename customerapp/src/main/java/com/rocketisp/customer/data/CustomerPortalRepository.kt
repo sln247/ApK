@@ -295,12 +295,21 @@ class CustomerPortalRepository(
             }
 
             if (claimedUid.isBlank()) {
-                claimRef.update(
+                // Linking needs admin approval: record a request and stop here.
+                val requestRef = firestore.collection("link_requests").document(uid)
+                docPath = requestRef.path
+                requestRef.set(
                     mapOf(
-                        "linkedUserId" to uid,
-                        "updatedAt" to FieldValue.serverTimestamp()
+                        "userId" to uid,
+                        "email" to currentAuth()?.currentUser?.email.orEmpty(),
+                        "subscriberKey" to claimSnap.getString("subscriberKey").orEmpty(),
+                        "claimToken" to claimToken,
+                        "createdAt" to FieldValue.serverTimestamp()
                     )
                 ).await()
+                throw IllegalStateException(
+                    "Request sent to your ISP Admin. Sign in again after approval. / আপনার অনুরোধ পাঠানো হয়েছে, অনুমোদনের পর আবার login করুন।"
+                )
             }
 
             val subKey = claimSnap.getString("subscriberKey").orEmpty().ifBlank { key }
@@ -316,13 +325,8 @@ class CustomerPortalRepository(
                 )
             }
 
-            if (synced.linkedUserId.isBlank()) {
-                subRef.update(
-                    mapOf(
-                        "linkedUserId" to uid,
-                        "updatedAt" to FieldValue.serverTimestamp()
-                    )
-                ).await()
+            check(synced.linkedUserId == uid) {
+                "Account link is incomplete. Ask your ISP Admin to tap 'Reset Link', then sign in again."
             }
 
             val ispConfig = runCatching {
@@ -513,6 +517,19 @@ class CustomerPortalRepository(
             }
             require(trimmedMonth.length in 3..32) { "Billing month must be 3–32 characters." }
             require(trimmedNote.length <= 200) { "Note must be 200 characters or fewer." }
+
+            // Guard against duplicate TxnID submission
+            val existingPayments = requireDb().collection("users").document(uid).collection("payments")
+                .whereEqualTo("transactionId", trimmedTrx)
+                .get()
+                .await()
+            val hasDuplicate = existingPayments.documents.any { doc ->
+                val status = doc.getString("status")
+                status == PaymentStatus.SUBMITTED.name || status == PaymentStatus.VERIFIED.name
+            }
+            if (hasDuplicate) {
+                return Result.failure(IllegalStateException("A payment with TxnID '$trimmedTrx' has already been submitted."))
+            }
 
             val paymentRef = requireDb().collection("users").document(uid).collection("payments").document()
             docPath = paymentRef.path
@@ -1061,6 +1078,8 @@ class CustomerPortalRepository(
             dueAmountBdt = safeLong("dueAmountBdt").coerceAtLeast(0L),
             billingCycle = safeStr("billingCycle", "Monthly • Due 10th").ifBlank { "Monthly • Due 10th" },
             connectionStatus = ConnectionStatus.fromRaw(safeStr("connectionStatus", ConnectionStatus.ACTIVE.name)).name,
+            remainingDaysText = safeStr("remainingDaysText"),
+            remainingDaysCount = (get("remainingDaysCount") as? Number)?.toInt(),
             bkashMerchantNumber = safeStr("bkashMerchantNumber"),
             nagadMerchantNumber = safeStr("nagadMerchantNumber"),
             rocketMerchantNumber = safeStr("rocketMerchantNumber"),
@@ -1080,6 +1099,8 @@ class CustomerPortalRepository(
             dueAmountBdt = safeLong("dueAmountBdt").coerceAtLeast(0L),
             billingCycle = safeStr("billingCycle", "Monthly • Due 10th").ifBlank { "Monthly • Due 10th" },
             connectionStatus = ConnectionStatus.fromRaw(safeStr("connectionStatus", ConnectionStatus.ACTIVE.name)).name,
+            remainingDaysText = safeStr("remainingDaysText"),
+            remainingDaysCount = (get("remainingDaysCount") as? Number)?.toInt(),
             claimToken = safeStr("claimToken"),
             linkedUserId = safeStr("linkedUserId"),
             syncedByAdminUid = safeStr("syncedByAdminUid"),
@@ -1091,6 +1112,7 @@ class CustomerPortalRepository(
             macAddress = safeStr("macAddress"),
             activeOnline = safeBool("activeOnline"),
             hasMonitoringSnapshot = safeBool("hasMonitoringSnapshot"),
+            monitoringStatus = safeStr("monitoringStatus"),
             liveIp = safeStr("liveIp"),
             uptime = safeStr("uptime"),
             callerIdMac = safeStr("callerIdMac"),

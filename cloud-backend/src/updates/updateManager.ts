@@ -109,6 +109,21 @@ export function normalizeSha256Hex(raw: unknown): string {
   return cleaned;
 }
 
+export function compareSemverTuple(candidate: string, baseline: string): number {
+  const parseNums = (raw: string): number[] =>
+    (String(raw || "").match(/\d+/g) || []).map((n) => Number.parseInt(n, 10)).filter(Number.isFinite);
+  const a = parseNums(candidate);
+  const b = parseNums(baseline);
+  if (a.length === 0 || b.length === 0) return 0;
+  const maxLen = Math.max(a.length, b.length);
+  for (let i = 0; i < maxLen; i += 1) {
+    const av = a[i] ?? 0;
+    const bv = b[i] ?? 0;
+    if (av !== bv) return av > bv ? 1 : -1;
+  }
+  return 0;
+}
+
 export class UpdateManager {
   constructor(private readonly db: Firestore) {}
 
@@ -259,6 +274,20 @@ export class UpdateManager {
 
     const currentSnap = await this.currentConfigRef(appId).get();
     const prevCurrent = currentSnap.exists ? currentSnap.data() : null;
+    if (prevCurrent && !input.isRollback) {
+      const prevCode = Number(prevCurrent.versionCode || 0);
+      if (versionCode < prevCode) {
+        throw new Error(
+          `Version regression blocked for ${appId}: versionCode (${versionCode}) is lower than active versionCode (${prevCode}). Publish a higher versionCode or use rollback.`
+        );
+      }
+      const prevName = String(prevCurrent.versionName || "").trim();
+      if (prevName && compareSemverTuple(versionName, prevName) < 0) {
+        throw new Error(
+          `Version name regression blocked for ${appId}: versionName (${versionName}) is older than active versionName (${prevName}). Publish a sequential versionName or use rollback.`
+        );
+      }
+    }
     if (prevCurrent && Number(prevCurrent.versionCode || 0) !== versionCode) {
       const prevVersionId = formatVersionDocId(Number(prevCurrent.versionCode));
       await this.versionsCol(appId).doc(prevVersionId).set(

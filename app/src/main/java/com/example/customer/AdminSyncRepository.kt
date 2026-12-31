@@ -15,6 +15,7 @@ import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FirebaseFirestoreException
+import com.google.firebase.firestore.SetOptions
 import com.google.firebase.firestore.Source
 import com.google.firebase.firestore.snapshots
 import kotlinx.coroutines.CancellationException
@@ -28,6 +29,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
@@ -40,6 +42,13 @@ import java.io.File
 import java.io.RandomAccessFile
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
+
+data class LinkRequest(
+    val userId: String,
+    val email: String,
+    val subscriberKey: String,
+    val claimToken: String
+)
 
 class AdminSyncRepository(
     private val db: FirebaseFirestore?,
@@ -65,13 +74,28 @@ class AdminSyncRepository(
 
     suspend fun verifyAdminStatus(user: FirebaseUser?): Boolean {
         if (user == null) return false
-        if (user.isEmailVerified && user.email.equals(BOOTSTRAP_ADMIN_EMAIL, ignoreCase = true)) {
+        if (isAllowlistedAdminEmail(user.email, user.isEmailVerified)) {
             return true
         }
         val firestore = currentDb() ?: return false
         return runCatching {
             firestore.collection("admins").document(user.uid).get().await().exists()
         }.getOrDefault(false)
+    }
+
+    internal fun isAllowlistedAdminEmail(
+        email: String?,
+        emailVerified: Boolean,
+        configuredAdminEmailsCsv: String = com.example.BuildConfig.ADMIN_EMAILS
+    ): Boolean {
+        if (!emailVerified || email.isNullOrBlank()) return false
+        val normalized = email.trim().lowercase()
+        if (normalized == BOOTSTRAP_ADMIN_EMAIL.lowercase()) return true
+        val configuredList = configuredAdminEmailsCsv
+            .split(",")
+            .map { it.trim().lowercase() }
+            .filter { it.isNotEmpty() }
+        return normalized in configuredList
     }
 
     private fun requireAdminUid(): String {
@@ -111,109 +135,283 @@ class AdminSyncRepository(
         return combine(cloudFlow, localFlow) { cloud, local -> cloud ?: local }
     }
 
+    enum class SubscriberDataSource {
+        AUTHORITATIVE_BATCH,
+        PANEL_SUBCOLLECTION_FALLBACK,
+        UNAVAILABLE
+    }
+
+    data class SnapshotFilterDiagnostics(
+        val batchQueryCount: Int = 0,
+        val fallbackQueryCount: Int = 0,
+        val postFilterCount: Int = 0,
+        val droppedBlankKey: Int = 0,
+        val droppedWrongAdmin: Int = 0,
+        val droppedMonitoringOnly: Int = 0,
+        val droppedCrossPanel: Int = 0,
+        val droppedStaleBatch: Int = 0,
+        val dedupedDuplicates: Int = 0,
+        val clientExpectedPages: Int = 0,
+        val clientPagesFetched: Int = 0,
+        val clientRowsParsed: Int = 0,
+        val clientExpectedTotalEntries: Int = 0,
+        val clientUniqueSubscribers: Int = 0,
+        val clientRejectedRows: Int = 0,
+        val clientDuplicateRows: Int = 0,
+        val panelBatchCount: Int = 0,
+        val globalBatchCount: Int = 0,
+        val monitoringPagesFetched: Int = 0,
+        val headerFound: Boolean? = null,
+        val usedAjaxFallback: Boolean? = null,
+        val completenessReason: String = ""
+    )
+
+    data class ActivePanelSnapshotState(
+        val subscribers: List<SyncedSubscriber> = emptyList(),
+        val activePanelId: String = "",
+        val lastSyncBatchId: String = "",
+        val lastSyncStatus: String = "",
+        val lastSyncError: String = "",
+        val lastSyncAtMs: Long = 0L,
+        val lastSuccessfulSnapshotAtMs: Long = 0L,
+        val reportedSubscriberCount: Int = 0,
+        val isStale: Boolean = false,
+        val monitoringComplete: Boolean = false,
+        val dataSource: SubscriberDataSource = SubscriberDataSource.UNAVAILABLE,
+        val isUsingFallback: Boolean = false,
+        val diagnostics: SnapshotFilterDiagnostics = SnapshotFilterDiagnostics()
+    )
+
     @OptIn(ExperimentalCoroutinesApi::class)
-    fun observeSyncedSubscribers(): Flow<List<SyncedSubscriber>> {
-        val cloudFlow = FirestoreCacheManager.cacheEpoch.flatMapLatest {
+    fun observeActivePanelSnapshotState(): Flow<ActivePanelSnapshotState> =
+        FirestoreCacheManager.cacheEpoch.flatMapLatest {
             flow {
                 val firestore = currentDb()
                 if (firestore == null) {
-                    emit(emptyList())
+                    emit(ActivePanelSnapshotState())
                     return@flow
                 }
-                val colRef = firestore.collection("subscribers")
+                val adminUid = currentAuth()?.currentUser?.uid.orEmpty()
+                if (adminUid.isBlank()) {
+                    emit(ActivePanelSnapshotState())
+                    return@flow
+                }
+                // Cloud Connect Firestore is the subscriber source of truth.
+                // Read the latest complete snapshot for the account's active panel.
+                // When lastSyncBatchId is blank or yields no docs (e.g. partial/empty sync or legacy panel),
+                // fall back to the active panel's saved subscribers subcollection and mark as stale/fallback
+                // instead of silently presenting a confirmed zero.
+                val accountRef = firestore.collection("cloud_accounts").document(adminUid)
                 emitAll(
-                    colRef.snapshots()
-                        .map { snapshot ->
-                            val rawList = snapshot.toObjects(
-                                SyncedSubscriber::class.java,
-                                DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
-                            )
-                            val store = localStore
-                            val filtered = if (store != null && store.hasAuthoritativeSyncSnapshot()) {
-                                val allowed = store.getAuthoritativeKeysSnapshot()
-                                rawList.filter { it.subscriberKey in allowed }
+                    accountRef.snapshots()
+                        .flatMapLatest { accountSnapshot ->
+                            val activePanelId = accountSnapshot.getString("activePanelId").orEmpty()
+                            val accountLastSyncStatus = accountSnapshot.getString("lastSyncStatus").orEmpty()
+                            val accountSyncError = accountSnapshot.getString("syncErrorMessage").orEmpty()
+                            val accountIsStale = accountSnapshot.getBoolean("isStale") == true
+                            if (activePanelId.isBlank()) {
+                                flowOf(
+                                    ActivePanelSnapshotState(
+                                        lastSyncStatus = accountLastSyncStatus,
+                                        lastSyncError = accountSyncError,
+                                        isStale = accountIsStale,
+                                        dataSource = SubscriberDataSource.UNAVAILABLE
+                                    )
+                                )
                             } else {
-                                rawList
+                                val panelRef = accountRef.collection("panels").document(activePanelId)
+                                val panelSubsFallbackFlow = panelRef.collection("subscribers").snapshots()
+                                    .map { snapshot ->
+                                        snapshot.toObjects(
+                                            SyncedSubscriber::class.java,
+                                            DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                                        )
+                                    }
+                                    .catch { error ->
+                                        if (error is CancellationException) throw error
+                                        emit(emptyList())
+                                    }
+
+                                panelRef.snapshots()
+                                    .flatMapLatest { panelSnapshot ->
+                                        val syncBatchId = panelSnapshot.getString("lastSyncBatchId").orEmpty()
+                                        val panelSyncStatus = panelSnapshot.getString("lastSyncStatus")
+                                            .orEmpty()
+                                            .ifBlank { accountLastSyncStatus }
+                                        val panelSyncError = panelSnapshot.getString("lastSyncError")
+                                            .orEmpty()
+                                            .ifBlank { accountSyncError }
+                                        val panelLastSyncAtMs = panelSnapshot.getLong("lastSyncAtMs") ?: 0L
+                                        val panelLastSuccessfulAtMs =
+                                            panelSnapshot.getLong("lastSuccessfulSnapshotAtMs") ?: 0L
+                                        val reportedCount = (panelSnapshot.getLong("subscriberCount") ?: 0L)
+                                            .coerceAtLeast(0L)
+                                            .toInt()
+                                        val monitoringComplete = panelSnapshot.getBoolean("monitoringComplete") == true
+                                        val panelDataHealth = panelSnapshot.getString("dataHealth").orEmpty()
+                                        val panelLifecycle = panelSnapshot.getString("cloudConnectState").orEmpty()
+                                        val panelIsStale = panelSnapshot.getBoolean("isStale") == true ||
+                                            accountIsStale ||
+                                            !monitoringComplete ||
+                                            panelSyncStatus.equals("PARTIAL", ignoreCase = true) ||
+                                            panelSyncStatus.equals("AUTH_REQUIRED", ignoreCase = true) ||
+                                            panelLifecycle.equals("SESSION_EXPIRED", ignoreCase = true) ||
+                                            panelLifecycle.equals("AUTH_REQUIRED", ignoreCase = true) ||
+                                            (panelDataHealth.isNotBlank() && !panelDataHealth.equals("HEALTHY", ignoreCase = true))
+                                        val panelDiagnostics = SnapshotFilterDiagnostics(
+                                            clientExpectedPages = (panelSnapshot.getLong("clientExpectedPages") ?: 0L).toInt().coerceAtLeast(0),
+                                            clientPagesFetched = (panelSnapshot.getLong("clientPagesFetched") ?: 0L).toInt().coerceAtLeast(0),
+                                            clientRowsParsed = (panelSnapshot.getLong("clientRowsParsed") ?: 0L).toInt().coerceAtLeast(0),
+                                            clientExpectedTotalEntries = (panelSnapshot.getLong("clientExpectedTotalEntries") ?: 0L).toInt().coerceAtLeast(0),
+                                            clientUniqueSubscribers = (panelSnapshot.getLong("clientUniqueSubscribers") ?: 0L).toInt().coerceAtLeast(0),
+                                            clientRejectedRows = (panelSnapshot.getLong("clientRejectedRows") ?: 0L).toInt().coerceAtLeast(0),
+                                            clientDuplicateRows = (panelSnapshot.getLong("clientDuplicateRows") ?: 0L).toInt().coerceAtLeast(0),
+                                            panelBatchCount = (panelSnapshot.getLong("panelBatchCount") ?: 0L).toInt().coerceAtLeast(0),
+                                            globalBatchCount = (panelSnapshot.getLong("globalBatchCount") ?: 0L).toInt().coerceAtLeast(0),
+                                            monitoringPagesFetched = (panelSnapshot.getLong("monitoringPagesFetched") ?: 0L).toInt().coerceAtLeast(0),
+                                            headerFound = panelSnapshot.getBoolean("headerFound"),
+                                            usedAjaxFallback = panelSnapshot.getBoolean("usedAjaxFallback"),
+                                            completenessReason = panelSnapshot.getString("completenessReason").orEmpty()
+                                        )
+
+                                        val baseState = ActivePanelSnapshotState(
+                                            activePanelId = activePanelId,
+                                            lastSyncBatchId = syncBatchId,
+                                            lastSyncStatus = panelSyncStatus,
+                                            lastSyncError = panelSyncError,
+                                            lastSyncAtMs = panelLastSyncAtMs,
+                                            lastSuccessfulSnapshotAtMs = panelLastSuccessfulAtMs,
+                                            reportedSubscriberCount = reportedCount,
+                                            isStale = panelIsStale,
+                                            monitoringComplete = monitoringComplete,
+                                            diagnostics = panelDiagnostics
+                                        )
+
+                                        if (syncBatchId.isBlank()) {
+                                            panelSubsFallbackFlow.map { fallbackRows ->
+                                                val (cleaned, filterDiag) = filterAndDeduplicateSubscribersWithDiagnostics(
+                                                    candidates = fallbackRows,
+                                                    adminUid = adminUid,
+                                                    activePanelId = activePanelId,
+                                                    expectedBatchId = "",
+                                                    baseDiagnostics = panelDiagnostics.copy(
+                                                        fallbackQueryCount = fallbackRows.size
+                                                    )
+                                                )
+                                                baseState.copy(
+                                                    subscribers = cleaned,
+                                                    isStale = true,
+                                                    dataSource = if (cleaned.isNotEmpty()) {
+                                                        SubscriberDataSource.PANEL_SUBCOLLECTION_FALLBACK
+                                                    } else {
+                                                        SubscriberDataSource.UNAVAILABLE
+                                                    },
+                                                    isUsingFallback = cleaned.isNotEmpty(),
+                                                    diagnostics = filterDiag
+                                                )
+                                            }
+                                        } else {
+                                            val currentBatch: Flow<List<SyncedSubscriber>> = firestore.collection("subscribers")
+                                                .whereEqualTo("syncBatchId", syncBatchId)
+                                                .snapshots()
+                                                .map { snap ->
+                                                    snap.toObjects(
+                                                        SyncedSubscriber::class.java,
+                                                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                                                    )
+                                                }
+                                                .catch { error ->
+                                                    if (error is CancellationException) throw error
+                                                    emit(emptyList())
+                                                }
+                                            val previousBatch: Flow<List<SyncedSubscriber>> = firestore.collection("subscribers")
+                                                .whereEqualTo("previousSyncBatchId", syncBatchId)
+                                                .snapshots()
+                                                .map { snap ->
+                                                    snap.toObjects(
+                                                        SyncedSubscriber::class.java,
+                                                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                                                    )
+                                                }
+                                                .catch { error ->
+                                                    if (error is CancellationException) throw error
+                                                    emit(emptyList())
+                                                }
+                                            combine(
+                                                currentBatch,
+                                                previousBatch,
+                                                panelSubsFallbackFlow
+                                            ) { currentDocs, previousDocs, fallbackRows ->
+                                                val batchCandidates = currentDocs + previousDocs
+                                                val (batchCleaned, batchDiag) = filterAndDeduplicateSubscribersWithDiagnostics(
+                                                    candidates = batchCandidates,
+                                                    adminUid = adminUid,
+                                                    activePanelId = activePanelId,
+                                                    expectedBatchId = syncBatchId,
+                                                    baseDiagnostics = panelDiagnostics.copy(
+                                                        batchQueryCount = batchCandidates.size,
+                                                        fallbackQueryCount = fallbackRows.size
+                                                    )
+                                                )
+                                                if (batchCleaned.isNotEmpty()) {
+                                                    baseState.copy(
+                                                        subscribers = batchCleaned,
+                                                        dataSource = SubscriberDataSource.AUTHORITATIVE_BATCH,
+                                                        isUsingFallback = false,
+                                                        diagnostics = batchDiag
+                                                    )
+                                                } else {
+                                                    val (fallbackCleaned, fallbackDiag) = filterAndDeduplicateSubscribersWithDiagnostics(
+                                                        candidates = fallbackRows,
+                                                        adminUid = adminUid,
+                                                        activePanelId = activePanelId,
+                                                        expectedBatchId = "",
+                                                        baseDiagnostics = panelDiagnostics.copy(
+                                                            batchQueryCount = batchCandidates.size,
+                                                            fallbackQueryCount = fallbackRows.size
+                                                        )
+                                                    )
+                                                    baseState.copy(
+                                                        subscribers = fallbackCleaned,
+                                                        isStale = true,
+                                                        dataSource = if (fallbackCleaned.isNotEmpty()) {
+                                                            SubscriberDataSource.PANEL_SUBCOLLECTION_FALLBACK
+                                                        } else {
+                                                            SubscriberDataSource.UNAVAILABLE
+                                                        },
+                                                        isUsingFallback = fallbackCleaned.isNotEmpty(),
+                                                        diagnostics = fallbackDiag
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
                             }
-                            filtered
-                                .distinctBy { it.subscriberKey }
-                                .sortedBy { it.subscriberKey }
                         }
                         .distinctUntilChanged()
-                        .onEach { list ->
-                            if (list.isNotEmpty()) localStore?.mirrorSyncedSubscribers(list)
-                        }
                         .catch { error ->
-                            unwrapFirestoreFlowError(error, OperationType.LIST, colRef.path)
+                            unwrapFirestoreFlowError(error, OperationType.LIST, "subscribers")
                         }
                 )
             }
-        }
-        val localFlow = localStore?.observeLocalSubscribers() ?: flowOf(emptyList())
-        return combine(cloudFlow, localFlow) { cloud, local ->
-            val store = localStore
-            val allowed = if (store != null && store.hasAuthoritativeSyncSnapshot()) {
-                store.getAuthoritativeKeysSnapshot()
-            } else {
-                null
-            }
-            val mergedByKey = linkedMapOf<String, SyncedSubscriber>()
-            local.forEach { sub ->
-                if (allowed == null || sub.subscriberKey in allowed) {
-                    mergedByKey[sub.subscriberKey] = sub
-                }
-            }
-            cloud.forEach { c ->
-                if (allowed != null && c.subscriberKey !in allowed) return@forEach
-                val existing = mergedByKey[c.subscriberKey]
-                mergedByKey[c.subscriberKey] = if (existing != null && !c.hasMonitoringSnapshot && existing.hasMonitoringSnapshot) {
-                    c.copy(
-                        activeOnline = existing.activeOnline,
-                        hasMonitoringSnapshot = true,
-                        liveIp = c.liveIp.ifBlank { existing.liveIp },
-                        uptime = c.uptime.ifBlank { existing.uptime },
-                        callerIdMac = c.callerIdMac.ifBlank { existing.callerIdMac },
-                        rxRate = c.rxRate.ifBlank { existing.rxRate },
-                        txRate = c.txRate.ifBlank { existing.txRate },
-                        rxTotal = c.rxTotal.ifBlank { existing.rxTotal },
-                        txTotal = c.txTotal.ifBlank { existing.txTotal },
-                        nasInterface = c.nasInterface.ifBlank { existing.nasInterface },
-                        pingDetails = c.pingDetails.ifBlank { existing.pingDetails },
-                        peakRxRate = IspRateUtils.pickHigherRate(c.peakRxRate, existing.peakRxRate),
-                        peakTxRate = IspRateUtils.pickHigherRate(c.peakTxRate, existing.peakTxRate),
-                        monitoringUpdatedAtMs = maxOf(c.monitoringUpdatedAtMs, existing.monitoringUpdatedAtMs),
-                        trafficSamplesCsv = if (c.monitoringUpdatedAtMs >= existing.monitoringUpdatedAtMs && c.trafficSamplesCsv.isNotBlank()) {
-                            c.trafficSamplesCsv
-                        } else {
-                            existing.trafficSamplesCsv.ifBlank { c.trafficSamplesCsv }
-                        }
-                    )
-                } else {
-                    c
-                }
-            }
-            mergedByKey.values.sortedBy { it.subscriberKey }
         }.distinctUntilChanged()
-    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun observeSyncedSubscribers(): Flow<List<SyncedSubscriber>> =
+        observeActivePanelSnapshotState()
+            .map { it.subscribers }
+            .distinctUntilChanged()
 
     suspend fun refreshSubscribersFromCloud(): Result<Int> {
         val currentUser = currentAuth()?.currentUser ?: return Result.success(0)
         if (!verifyAdminStatus(currentUser)) return Result.success(0)
         return try {
-            val snapshot = requireDb().collection("subscribers").get().await()
-            val rawList = snapshot.toObjects(
-                SyncedSubscriber::class.java,
-                DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
-            )
-            val store = localStore
-            val list = if (store != null && store.hasAuthoritativeSyncSnapshot()) {
-                val allowed = store.getAuthoritativeKeysSnapshot()
-                rawList.filter { it.subscriberKey in allowed }
-            } else {
-                rawList
-            }.sortedByDescending { it.updatedAt ?: Timestamp(0, 0) }
+            // Use the exact same active-batch Cloud Connect stream as Dashboard.
+            // Never count stale documents left from previous/auxiliary batches.
+            val list = observeSyncedSubscribers().first()
+                .sortedByDescending { it.updatedAt ?: Timestamp(0, 0) }
             if (list.isNotEmpty()) {
-                store?.mirrorSyncedSubscribers(list)
+                localStore?.mirrorSyncedSubscribers(list)
             }
             Result.success(list.size)
         } catch (e: CancellationException) {
@@ -372,6 +570,8 @@ class AdminSyncRepository(
         billingCycle: String,
         connectionStatus: ConnectionStatus,
         rawPanelStatus: String = "",
+        remainingDaysText: String = "",
+        remainingDaysCount: Int? = null,
         zoneArea: String = "",
         subZoneBox: String = "",
         connectionType: String = "",
@@ -418,9 +618,14 @@ class AdminSyncRepository(
                 .ifBlank { existingSnap.getString("ipAddress").orEmpty().take(64) }
             val resolvedMac = macAddress.trim().take(32)
                 .ifBlank { existingSnap.getString("macAddress").orEmpty().take(32) }
+            // Preserve existing panel-derived metadata when this upsert does not carry it.
+            // The current list endpoint does not expose connection date or street address.
+            val resolvedConnectionDate = existingSnap.getString("connectionDate").orEmpty().take(48)
+            val resolvedAddress = existingSnap.getString("address").orEmpty().take(180)
 
             val existingActiveOnline = existingSnap.getBoolean("activeOnline") ?: false
             val existingHasMon = existingSnap.getBoolean("hasMonitoringSnapshot") ?: false
+            val existingMonitoringStatus = existingSnap.getString("monitoringStatus").orEmpty().take(32)
             val existingLiveIp = existingSnap.getString("liveIp").orEmpty().take(64)
             val existingUptime = existingSnap.getString("uptime").orEmpty().take(40)
             val existingCallerIdMac = existingSnap.getString("callerIdMac").orEmpty().take(40)
@@ -481,6 +686,8 @@ class AdminSyncRepository(
                         "dueAmountBdt" to dueAmountBdt,
                         "billingCycle" to trimmedCycle,
                         "connectionStatus" to connectionStatus.name,
+                        "remainingDaysText" to remainingDaysText.trim().take(40),
+                        "remainingDaysCount" to remainingDaysCount,
                         "claimToken" to claimToken,
                         "linkedUserId" to "",
                         "syncedByAdminUid" to adminUid,
@@ -490,8 +697,11 @@ class AdminSyncRepository(
                         "connectionType" to resolvedConnType,
                         "ipAddress" to resolvedIp,
                         "macAddress" to resolvedMac,
+                        "connectionDate" to resolvedConnectionDate,
+                        "address" to resolvedAddress,
                         "activeOnline" to false,
                         "hasMonitoringSnapshot" to false,
+                        "monitoringStatus" to "",
                         "liveIp" to "",
                         "uptime" to "",
                         "callerIdMac" to "",
@@ -521,6 +731,8 @@ class AdminSyncRepository(
                         "dueAmountBdt" to dueAmountBdt,
                         "billingCycle" to trimmedCycle,
                         "connectionStatus" to connectionStatus.name,
+                        "remainingDaysText" to remainingDaysText.trim().take(40),
+                        "remainingDaysCount" to remainingDaysCount,
                         "claimToken" to claimToken,
                         "linkedUserId" to existingLinkedUid,
                         "syncedByAdminUid" to adminUid,
@@ -530,6 +742,8 @@ class AdminSyncRepository(
                         "connectionType" to resolvedConnType,
                         "ipAddress" to resolvedIp,
                         "macAddress" to resolvedMac,
+                        "connectionDate" to resolvedConnectionDate,
+                        "address" to resolvedAddress,
                         "updatedAt" to FieldValue.serverTimestamp()
                     )
                 )
@@ -547,6 +761,8 @@ class AdminSyncRepository(
                     dueAmountBdt = dueAmountBdt,
                     billingCycle = trimmedCycle,
                     connectionStatus = connectionStatus.name,
+                    remainingDaysText = remainingDaysText.trim().take(40),
+                    remainingDaysCount = remainingDaysCount,
                     claimToken = claimToken,
                     linkedUserId = existingLinkedUid,
                     syncedByAdminUid = adminUid,
@@ -556,8 +772,11 @@ class AdminSyncRepository(
                     connectionType = resolvedConnType,
                     ipAddress = resolvedIp,
                     macAddress = resolvedMac,
+                    connectionDate = resolvedConnectionDate,
+                    address = resolvedAddress,
                     activeOnline = existingActiveOnline,
                     hasMonitoringSnapshot = existingHasMon,
+                    monitoringStatus = existingMonitoringStatus,
                     liveIp = existingLiveIp,
                     uptime = existingUptime,
                     callerIdMac = existingCallerIdMac,
@@ -716,7 +935,7 @@ class AdminSyncRepository(
 
     suspend fun syncAutoCapturedSnapshotToCloud(
         snapshot: AutoSyncSnapshot,
-        fallbackPortalPassword: String = MainPanelDomBridge.defaultPppoePortalPassword()
+        fallbackPortalPassword: String = ""
     ): CloudAutoSyncOutcome {
         val currentUser = currentAuth()?.currentUser ?: return CloudAutoSyncOutcome(needsAdminAuth = true)
         if (!verifyAdminStatus(currentUser)) return CloudAutoSyncOutcome(needsAdminAuth = true)
@@ -807,49 +1026,41 @@ class AdminSyncRepository(
                     val row = validRowByKey[subKey]
                     if (doc == null && row == null) return@forEach
 
-                    val effectiveConnStatus = row?.connectionStatus?.name
-                        ?: doc?.getString("connectionStatus").orEmpty()
-                    val effectiveRawStatus = row?.rawPanelStatus?.ifBlank {
-                        doc?.getString("rawPanelStatus").orEmpty()
-                    } ?: doc?.getString("rawPanelStatus").orEmpty()
-                    val isSuspended = com.example.admin.PppoeDashboardViewModel.isSubscriberSuspendedRaw(
-                        connectionStatus = effectiveConnStatus,
-                        rawPanelStatus = effectiveRawStatus
-                    )
+                    // Strictly never fabricate Offline or fresh timestamps when a subscriber is absent from monitoring.
+                    val entry = monitoringByKey[subKey] ?: return@forEach
 
-                    val entry = monitoringByKey[subKey]
-                    val isOnlineNow = (entry?.isConnected == true) && !isSuspended
-                    val nextLiveIp = if (isOnlineNow) {
-                        entry?.liveIp?.trim()?.ifBlank { doc?.getString("liveIp").orEmpty() }?.take(64).orEmpty()
-                    } else ""
-                    val nextUptime = if (isOnlineNow) {
-                        entry?.uptime?.trim()?.ifBlank { doc?.getString("uptime").orEmpty() }?.take(40).orEmpty()
-                    } else ""
-                    val nextCallerMac = entry?.callerIdMac?.trim()?.ifBlank { doc?.getString("callerIdMac").orEmpty() }?.take(40).orEmpty()
-                    val nextRxRate = if (isOnlineNow) entry?.rxRate?.trim()?.take(32).orEmpty() else ""
-                    val nextTxRate = if (isOnlineNow) entry?.txRate?.trim()?.take(32).orEmpty() else ""
-                    val nextRxTotal = entry?.rxTotal?.trim()?.ifBlank { doc?.getString("rxTotal").orEmpty() }?.take(32).orEmpty()
-                    val nextTxTotal = entry?.txTotal?.trim()?.ifBlank { doc?.getString("txTotal").orEmpty() }?.take(32).orEmpty()
-                    val nextNas = entry?.nasInterface?.trim()?.ifBlank { doc?.getString("nasInterface").orEmpty() }?.take(60).orEmpty()
-                    val nextPingDetails = if (isOnlineNow) entry?.pingDetails?.trim()?.take(120).orEmpty() else ""
+                    val nextMonitoringStatus = entry.monitoringStatus.trim().take(32)
+                    val classification = com.example.admin.PppoeDashboardViewModel.classifyMonitoringStatus(nextMonitoringStatus)
+                    val isOnlineNow = classification == com.example.admin.PppoeDashboardViewModel.MonitoringClassification.ONLINE
+
+                    val nextLiveIp = if (isOnlineNow) entry.liveIp.trim().take(64) else ""
+                    val nextUptime = if (isOnlineNow) entry.uptime.trim().take(40) else ""
+                    val nextCallerMac = entry.callerIdMac.trim().take(40)
+                    val nextRxRate = if (isOnlineNow) entry.rxRate.trim().take(32) else ""
+                    val nextTxRate = if (isOnlineNow) entry.txRate.trim().take(32) else ""
+                    val nextRxTotal = entry.rxTotal.trim().take(32)
+                    val nextTxTotal = entry.txTotal.trim().take(32)
+                    val nextNas = entry.nasInterface.trim().take(60)
+                    val nextPingDetails = if (isOnlineNow) entry.pingDetails.trim().take(120) else ""
 
                     val existingPeakRx = doc?.getString("peakRxRate").orEmpty().take(32)
                     val existingPeakTx = doc?.getString("peakTxRate").orEmpty().take(32)
                     val existingSamplesCsv = doc?.getString("trafficSamplesCsv").orEmpty().take(512)
                     val existingMonTs = (doc?.getLong("monitoringUpdatedAtMs") ?: 0L).coerceAtLeast(0L)
-
-                    val hasGenuineTelemetry = if (entry != null) {
-                        !isOnlineNow ||
-                            nextRxRate.isNotBlank() ||
-                            nextTxRate.isNotBlank() ||
-                            nextPingDetails.isNotBlank() ||
-                            nextLiveIp.isNotBlank() ||
-                            nextUptime.isNotBlank() ||
-                            nextRxTotal.isNotBlank() ||
-                            nextTxTotal.isNotBlank()
-                    } else {
-                        true // Confirmed absent from online monitoring list -> disconnected at captureNowMs
+                    if (existingMonTs > captureNowMs) {
+                        // Preserve newer snapshot written by authoritative Cloud Backend or another session.
+                        return@forEach
                     }
+
+                    val hasGenuineTelemetry = nextMonitoringStatus.isNotBlank() ||
+                        nextRxRate.isNotBlank() ||
+                        nextTxRate.isNotBlank() ||
+                        nextPingDetails.isNotBlank() ||
+                        nextLiveIp.isNotBlank() ||
+                        nextUptime.isNotBlank() ||
+                        nextRxTotal.isNotBlank() ||
+                        nextTxTotal.isNotBlank() ||
+                        nextCallerMac.isNotBlank()
                     val nextMonTs = if (hasGenuineTelemetry) captureNowMs else existingMonTs
                     val nextPeakRx = if (isOnlineNow && nextRxRate.isNotBlank()) {
                         IspRateUtils.pickHigherRate(nextRxRate, existingPeakRx)
@@ -872,21 +1083,22 @@ class AdminSyncRepository(
                         existingSamplesCsv
                     }
 
-                    val backfillIp = if (entry != null) {
+                    val backfillIp = run {
                         val existingIp = row?.ipAddress?.ifBlank { doc?.getString("ipAddress").orEmpty() }
                             ?: doc?.getString("ipAddress").orEmpty()
                         if (existingIp.isBlank() && entry.liveIp.isNotBlank()) entry.liveIp.trim().take(64) else null
-                    } else null
-                    val backfillMac = if (entry != null) {
+                    }
+                    val backfillMac = run {
                         val existingMac = row?.macAddress?.ifBlank { doc?.getString("macAddress").orEmpty() }
                             ?: doc?.getString("macAddress").orEmpty()
                         if (existingMac.isBlank() && entry.callerIdMac.isNotBlank()) entry.callerIdMac.trim().take(32) else null
-                    } else null
+                    }
 
                     val heartbeatDue = hasGenuineTelemetry && (captureNowMs - existingMonTs >= 20_000L)
                     val monChanged = doc == null ||
                         (doc.getBoolean("hasMonitoringSnapshot") ?: false) != true ||
                         (doc.getBoolean("activeOnline") ?: false) != isOnlineNow ||
+                        doc.getString("monitoringStatus").orEmpty() != nextMonitoringStatus ||
                         doc.getString("liveIp").orEmpty() != nextLiveIp ||
                         doc.getString("uptime").orEmpty() != nextUptime ||
                         doc.getString("callerIdMac").orEmpty() != nextCallerMac ||
@@ -907,6 +1119,7 @@ class AdminSyncRepository(
                         val monUpdates = mutableMapOf<String, Any>(
                             "hasMonitoringSnapshot" to true,
                             "activeOnline" to isOnlineNow,
+                            "monitoringStatus" to nextMonitoringStatus,
                             "liveIp" to nextLiveIp,
                             "uptime" to nextUptime,
                             "callerIdMac" to nextCallerMac,
@@ -926,7 +1139,13 @@ class AdminSyncRepository(
                         if (backfillIp != null) monUpdates["ipAddress"] = backfillIp
                         if (backfillMac != null) monUpdates["macAddress"] = backfillMac
                         val targetRef = doc?.reference ?: firestore.collection("subscribers").document(subKey)
-                        ops += { batch -> batch.update(targetRef, monUpdates) }
+                        ops += { batch ->
+                            if (doc != null) {
+                                batch.update(targetRef, monUpdates)
+                            } else {
+                                batch.set(targetRef, monUpdates, SetOptions.merge())
+                            }
+                        }
                         uploadedCount++
                     }
                 }
@@ -949,14 +1168,14 @@ class AdminSyncRepository(
     }
 
     suspend fun syncLocalBridgeToCloud(
-        fallbackPortalPassword: String = MainPanelDomBridge.defaultPppoePortalPassword()
+        fallbackPortalPassword: String = ""
     ): CloudAutoSyncOutcome {
         val store = localStore ?: return CloudAutoSyncOutcome()
         val currentUser = currentAuth()?.currentUser ?: return CloudAutoSyncOutcome(needsAdminAuth = true)
         if (!verifyAdminStatus(currentUser)) return CloudAutoSyncOutcome(needsAdminAuth = true)
         val firestore = currentDb()
             ?: return CloudAutoSyncOutcome(errorMessage = "Firebase Cloud Sync is not configured in this build.")
-        val safeFallback = fallbackPortalPassword.trim().takeIf { it.length in 4..64 } ?: "1133"
+        val safeFallback = fallbackPortalPassword.trim().takeIf { it.length in 4..64 }.orEmpty()
 
         return try {
             val localConfig = store.getIspPublicConfigSnapshot()
@@ -1020,11 +1239,16 @@ class AdminSyncRepository(
                 val existingSnap = existingSubsByKey[key]
                 val subRef = firestore.collection("subscribers").document(key)
                 if (existingSnap == null || !existingSnap.exists()) {
+                    val hasExplicitProvision = sub.claimToken.matches(CLAIM_TOKEN_REGEX) || safeFallback.length in 4..64
                     val claimToken = sub.claimToken.takeIf { it.matches(CLAIM_TOKEN_REGEX) }
-                        ?: MainPanelDomBridge.computeClaimToken(key, safeFallback)
+                        ?: if (safeFallback.length in 4..64) {
+                            MainPanelDomBridge.computeClaimToken(key, safeFallback)
+                        } else {
+                            MainPanelDomBridge.generateUnprovisionedClaimToken()
+                        }
                     val claimRef = firestore.collection("subscriber_claims").document(claimToken)
                     val claimExists = existingClaimsByToken[claimToken]?.exists() == true
-                    if (!claimExists) {
+                    if (hasExplicitProvision && !claimExists) {
                         ops += { batch ->
                             batch.set(
                                 claimRef,
@@ -1052,6 +1276,8 @@ class AdminSyncRepository(
                                 "dueAmountBdt" to safeDue,
                                 "billingCycle" to safeCycle,
                                 "connectionStatus" to safeStatus.name,
+                                "remainingDaysText" to sub.remainingDaysText.trim().take(40),
+                                "remainingDaysCount" to sub.remainingDaysCount,
                                 "claimToken" to claimToken,
                                 "linkedUserId" to "",
                                 "syncedByAdminUid" to currentUser.uid,
@@ -1061,8 +1287,9 @@ class AdminSyncRepository(
                                 "connectionType" to sub.connectionType.trim().take(30),
                                 "ipAddress" to sub.ipAddress.trim().take(64),
                                 "macAddress" to sub.macAddress.trim().take(32),
-                                "activeOnline" to sub.activeOnline,
+                                "activeOnline" to (com.example.admin.PppoeDashboardViewModel.classifyMonitoringStatus(sub.monitoringStatus) == com.example.admin.PppoeDashboardViewModel.MonitoringClassification.ONLINE),
                                 "hasMonitoringSnapshot" to sub.hasMonitoringSnapshot,
+                                "monitoringStatus" to sub.monitoringStatus.trim().take(32),
                                 "liveIp" to sub.liveIp.trim().take(64),
                                 "uptime" to sub.uptime.trim().take(40),
                                 "callerIdMac" to sub.callerIdMac.trim().take(40),
@@ -1085,19 +1312,31 @@ class AdminSyncRepository(
                 } else {
                     val existingClaim = existingSnap.getString("claimToken").orEmpty()
                     val existingLinkedUid = existingSnap.getString("linkedUserId").orEmpty()
+                    val hasExistingValidClaim = existingClaim.matches(CLAIM_TOKEN_REGEX)
+                    val hasIncomingValidClaim = sub.claimToken.matches(CLAIM_TOKEN_REGEX)
+                    val shouldCreateMissingClaim =
+                        (hasExistingValidClaim && existingLinkedUid.isNotBlank()) ||
+                            (!hasExistingValidClaim && hasIncomingValidClaim) ||
+                            safeFallback.length in 4..64
                     val claimToken = existingClaim.takeIf { it.matches(CLAIM_TOKEN_REGEX) }
                         ?: sub.claimToken.takeIf { it.matches(CLAIM_TOKEN_REGEX) }
-                        ?: MainPanelDomBridge.computeClaimToken(key, safeFallback)
+                        ?: if (safeFallback.length in 4..64) {
+                            MainPanelDomBridge.computeClaimToken(key, safeFallback)
+                        } else {
+                            MainPanelDomBridge.generateUnprovisionedClaimToken()
+                        }
                     val claimRef = firestore.collection("subscriber_claims").document(claimToken)
                     val claimExists = existingClaimsByToken[claimToken]?.exists() == true
                     val localSeconds = sub.updatedAt?.seconds ?: 0L
                     val cloudSeconds = existingSnap.getTimestamp("updatedAt")?.seconds ?: 0L
                     val localIsNewer = localSeconds > cloudSeconds
-                    val isLocalSuspended = com.example.admin.PppoeDashboardViewModel.isSubscriberSuspendedRaw(
-                        connectionStatus = safeStatus.name,
-                        rawPanelStatus = sub.rawPanelStatus
-                    )
-                    val effectiveOnline = sub.activeOnline && !isLocalSuspended
+                    val localMonitoringStatus = sub.monitoringStatus.trim().take(32)
+                    val effectiveOnline = com.example.admin.PppoeDashboardViewModel.classifyMonitoringStatus(localMonitoringStatus) ==
+                        com.example.admin.PppoeDashboardViewModel.MonitoringClassification.ONLINE
+                    val existingMonTs = (existingSnap.getLong("monitoringUpdatedAtMs") ?: 0L).coerceAtLeast(0L)
+                    val canWriteLocalMonitoring = sub.hasMonitoringSnapshot &&
+                        sub.monitoringUpdatedAtMs > 0L &&
+                        sub.monitoringUpdatedAtMs >= existingMonTs
                     val fieldChanged = existingSnap.getString("customerName").orEmpty() != safeName ||
                         existingSnap.getString("packageName").orEmpty() != safePkg ||
                         (existingSnap.getLong("monthlyFeeBdt") ?: 0L) != safeMonthly ||
@@ -1106,9 +1345,10 @@ class AdminSyncRepository(
                         existingSnap.getString("phoneNumber").orEmpty() != safePhone ||
                         existingSnap.getString("billingCycle").orEmpty() != safeCycle ||
                         existingSnap.getString("rawPanelStatus").orEmpty() != sub.rawPanelStatus.trim().take(40) ||
-                        (sub.hasMonitoringSnapshot && (
+                        (canWriteLocalMonitoring && (
                             (existingSnap.getBoolean("hasMonitoringSnapshot") ?: false) != true ||
                                 (existingSnap.getBoolean("activeOnline") ?: false) != effectiveOnline ||
+                                existingSnap.getString("monitoringStatus").orEmpty() != localMonitoringStatus ||
                                 existingSnap.getString("liveIp").orEmpty() != (if (effectiveOnline) sub.liveIp.trim().take(64) else "") ||
                                 existingSnap.getString("uptime").orEmpty() != (if (effectiveOnline) sub.uptime.trim().take(40) else "") ||
                                 existingSnap.getString("rxRate").orEmpty() != (if (effectiveOnline) sub.rxRate.trim().take(32) else "") ||
@@ -1118,7 +1358,7 @@ class AdminSyncRepository(
                                 existingSnap.getString("pingDetails").orEmpty() != (if (effectiveOnline) sub.pingDetails.trim().take(120) else "") ||
                                 existingSnap.getString("peakRxRate").orEmpty() != sub.peakRxRate.trim().take(32) ||
                                 existingSnap.getString("peakTxRate").orEmpty() != sub.peakTxRate.trim().take(32) ||
-                                (existingSnap.getLong("monitoringUpdatedAtMs") ?: 0L) < sub.monitoringUpdatedAtMs ||
+                                existingMonTs < sub.monitoringUpdatedAtMs ||
                                 existingSnap.getString("trafficSamplesCsv").orEmpty() != sub.trafficSamplesCsv.trim().take(512)
                             ))
                     val shouldUpdateFields = localIsNewer || fieldChanged
@@ -1126,8 +1366,9 @@ class AdminSyncRepository(
                         existingClaim != claimToken ||
                         shouldUpdateFields
 
-                    if (!claimExists || needsSubUpdate) {
-                        if (!claimExists) {
+                    val needsClaimCreate = !claimExists && shouldCreateMissingClaim
+                    if (needsClaimCreate || needsSubUpdate) {
+                        if (needsClaimCreate) {
                             ops += { batch ->
                                 batch.set(
                                     claimRef,
@@ -1157,15 +1398,20 @@ class AdminSyncRepository(
                                 subUpdates["dueAmountBdt"] = safeDue
                                 subUpdates["billingCycle"] = safeCycle
                                 subUpdates["connectionStatus"] = safeStatus.name
+                                val resDaysText = sub.remainingDaysText.trim().take(40).ifBlank { existingSnap.getString("remainingDaysText").orEmpty() }
+                                if (resDaysText.isNotBlank()) subUpdates["remainingDaysText"] = resDaysText
+                                val resDaysCount = sub.remainingDaysCount ?: existingSnap.getLong("remainingDaysCount")?.toInt()
+                                if (resDaysCount != null) subUpdates["remainingDaysCount"] = resDaysCount
                                 subUpdates["rawPanelStatus"] = sub.rawPanelStatus.trim().take(40)
                                 subUpdates["zoneArea"] = sub.zoneArea.trim().take(60)
                                 subUpdates["subZoneBox"] = sub.subZoneBox.trim().take(60)
                                 subUpdates["connectionType"] = sub.connectionType.trim().take(30)
                                 subUpdates["ipAddress"] = sub.ipAddress.trim().take(64)
                                 subUpdates["macAddress"] = sub.macAddress.trim().take(32)
-                                if (sub.hasMonitoringSnapshot) {
+                                if (canWriteLocalMonitoring) {
                                     subUpdates["hasMonitoringSnapshot"] = true
                                     subUpdates["activeOnline"] = effectiveOnline
+                                    subUpdates["monitoringStatus"] = localMonitoringStatus
                                     subUpdates["liveIp"] = if (effectiveOnline) sub.liveIp.trim().take(64) else ""
                                     subUpdates["uptime"] = if (effectiveOnline) sub.uptime.trim().take(40) else ""
                                     subUpdates["callerIdMac"] = sub.callerIdMac.trim().take(40)
@@ -1177,7 +1423,7 @@ class AdminSyncRepository(
                                     subUpdates["pingDetails"] = if (effectiveOnline) sub.pingDetails.trim().take(120) else ""
                                     subUpdates["peakRxRate"] = IspRateUtils.pickHigherRate(sub.peakRxRate, existingSnap.getString("peakRxRate").orEmpty()).take(32)
                                     subUpdates["peakTxRate"] = IspRateUtils.pickHigherRate(sub.peakTxRate, existingSnap.getString("peakTxRate").orEmpty()).take(32)
-                                    subUpdates["monitoringUpdatedAtMs"] = maxOf(sub.monitoringUpdatedAtMs.coerceAtLeast(0L), (existingSnap.getLong("monitoringUpdatedAtMs") ?: 0L).coerceAtLeast(0L))
+                                    subUpdates["monitoringUpdatedAtMs"] = sub.monitoringUpdatedAtMs.coerceAtLeast(0L)
                                     subUpdates["trafficSamplesCsv"] = sub.trafficSamplesCsv.trim().take(512).ifBlank { existingSnap.getString("trafficSamplesCsv").orEmpty().take(512) }
                                 }
                             }
@@ -1273,12 +1519,18 @@ class AdminSyncRepository(
         val resolvedConnType = row.connectionType.trim().take(30).ifBlank { existingSubSnap?.getString("connectionType").orEmpty().take(30) }
         val resolvedIp = row.ipAddress.trim().take(64).ifBlank { existingSubSnap?.getString("ipAddress").orEmpty().take(64) }
         val resolvedMac = row.macAddress.trim().take(32).ifBlank { existingSubSnap?.getString("macAddress").orEmpty().take(32) }
+        val resolvedConnectionDate = row.connectionDate.trim().take(48).ifBlank { existingSubSnap?.getString("connectionDate").orEmpty().take(48) }
+        val resolvedAddress = row.address.trim().take(180).ifBlank { existingSubSnap?.getString("address").orEmpty().take(180) }
 
         val firestore = requireDb()
         val ops = mutableListOf<(com.google.firebase.firestore.WriteBatch) -> Unit>()
         val claimRef = firestore.collection("subscriber_claims").document(chosenToken)
         val claimSnap = existingClaimsByToken[chosenToken]
-        if (claimSnap == null || !claimSnap.exists()) {
+        val canCreateMissingClaim =
+            (!explicitPass.isNullOrBlank() && explicitPass.length in 4..64) ||
+                fallbackPass.length in 4..64 ||
+                existingLinkedUid.isNotBlank()
+        if ((claimSnap == null || !claimSnap.exists()) && canCreateMissingClaim) {
             ops += { batch ->
                 batch.set(
                     claimRef,
@@ -1292,7 +1544,7 @@ class AdminSyncRepository(
                     )
                 )
             }
-        } else if (claimSnap.getString("linkedUserId").orEmpty() != existingLinkedUid && existingLinkedUid.isNotBlank()) {
+        } else if (claimSnap != null && claimSnap.exists() && claimSnap.getString("linkedUserId").orEmpty() != existingLinkedUid && existingLinkedUid.isNotBlank()) {
             ops += { batch ->
                 batch.update(
                     claimRef,
@@ -1328,6 +1580,8 @@ class AdminSyncRepository(
                         "dueAmountBdt" to safeDue,
                         "billingCycle" to resolvedCycle,
                         "connectionStatus" to row.connectionStatus.name,
+                        "remainingDaysText" to (row.remainingDaysText.ifBlank { existingSubSnap?.getString("remainingDaysText").orEmpty() }).take(40),
+                        "remainingDaysCount" to (row.remainingDaysCount ?: existingSubSnap?.getLong("remainingDaysCount")?.toInt()),
                         "claimToken" to chosenToken,
                         "linkedUserId" to "",
                         "syncedByAdminUid" to adminUid,
@@ -1337,8 +1591,11 @@ class AdminSyncRepository(
                         "connectionType" to resolvedConnType,
                         "ipAddress" to resolvedIp,
                         "macAddress" to resolvedMac,
+                        "connectionDate" to resolvedConnectionDate,
+                        "address" to resolvedAddress,
                         "activeOnline" to false,
                         "hasMonitoringSnapshot" to false,
+                        "monitoringStatus" to "",
                         "liveIp" to "",
                         "uptime" to "",
                         "callerIdMac" to "",
@@ -1370,6 +1627,8 @@ class AdminSyncRepository(
                         "dueAmountBdt" to safeDue,
                         "billingCycle" to resolvedCycle,
                         "connectionStatus" to row.connectionStatus.name,
+                        "remainingDaysText" to (row.remainingDaysText.ifBlank { existingSubSnap?.getString("remainingDaysText").orEmpty() }).take(40),
+                        "remainingDaysCount" to (row.remainingDaysCount ?: existingSubSnap?.getLong("remainingDaysCount")?.toInt()),
                         "claimToken" to chosenToken,
                         "linkedUserId" to existingLinkedUid,
                         "syncedByAdminUid" to adminUid,
@@ -1379,6 +1638,8 @@ class AdminSyncRepository(
                         "connectionType" to resolvedConnType,
                         "ipAddress" to resolvedIp,
                         "macAddress" to resolvedMac,
+                        "connectionDate" to resolvedConnectionDate,
+                        "address" to resolvedAddress,
                         "updatedAt" to FieldValue.serverTimestamp()
                     )
                 )
@@ -1395,6 +1656,8 @@ class AdminSyncRepository(
             dueAmountBdt = safeDue,
             billingCycle = resolvedCycle,
             connectionStatus = row.connectionStatus.name,
+            remainingDaysText = row.remainingDaysText.ifBlank { existingSubSnap?.getString("remainingDaysText").orEmpty() },
+            remainingDaysCount = row.remainingDaysCount ?: existingSubSnap?.getLong("remainingDaysCount")?.toInt(),
             claimToken = chosenToken,
             linkedUserId = existingLinkedUid,
             syncedByAdminUid = adminUid,
@@ -1404,8 +1667,11 @@ class AdminSyncRepository(
             connectionType = resolvedConnType,
             ipAddress = resolvedIp,
             macAddress = resolvedMac,
+            connectionDate = resolvedConnectionDate,
+            address = resolvedAddress,
             activeOnline = existingSubSnap?.getBoolean("activeOnline") ?: false,
             hasMonitoringSnapshot = existingSubSnap?.getBoolean("hasMonitoringSnapshot") ?: false,
+            monitoringStatus = existingSubSnap?.getString("monitoringStatus").orEmpty().take(32),
             liveIp = existingSubSnap?.getString("liveIp").orEmpty(),
             uptime = existingSubSnap?.getString("uptime").orEmpty(),
             callerIdMac = existingSubSnap?.getString("callerIdMac").orEmpty(),
@@ -1421,6 +1687,62 @@ class AdminSyncRepository(
             trafficSamplesCsv = existingSubSnap?.getString("trafficSamplesCsv").orEmpty()
         )
         return ops to syncedSub
+    }
+
+    /** Pending customer requests to link a Google account to a subscriber. */
+    fun observeLinkRequests(): Flow<List<LinkRequest>> {
+        val firestore = currentDb() ?: return flowOf(emptyList())
+        return firestore.collection("link_requests").snapshots()
+            .map { query ->
+                query.documents.map { doc ->
+                    LinkRequest(
+                        userId = doc.id,
+                        email = doc.getString("email").orEmpty(),
+                        subscriberKey = doc.getString("subscriberKey").orEmpty(),
+                        claimToken = doc.getString("claimToken").orEmpty()
+                    )
+                }
+            }
+            .catch { emit(emptyList()) }
+    }
+
+    suspend fun adminApproveLinkRequest(request: LinkRequest): Result<Unit> = runCatching {
+        val user = currentAuth()?.currentUser
+        check(user != null && verifyAdminStatus(user)) { "Admin sign-in required." }
+        val firestore = requireDb()
+        val requestRef = firestore.collection("link_requests").document(request.userId)
+        val subRef = firestore.collection("subscribers").document(request.subscriberKey)
+        val claimRef = firestore.collection("subscriber_claims").document(request.claimToken)
+        firestore.runTransaction { tx ->
+            val pending = tx.get(requestRef)
+            val sub = tx.get(subRef)
+            val claim = tx.get(claimRef)
+            check(pending.getString("claimToken") == request.claimToken) { "Request changed. Review it again." }
+            check(sub.exists() && claim.exists() && claim.getString("subscriberKey") == request.subscriberKey) {
+                "Subscriber record not found. Sync again."
+            }
+            val linked = sub.getString("linkedUserId").orEmpty()
+            check(linked.isBlank() || linked == request.userId) {
+                "Already linked to another account. Reset the link first."
+            }
+            val change = mapOf(
+                "linkedUserId" to request.userId,
+                "syncedByAdminUid" to user.uid,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            tx.update(claimRef, change)
+            tx.update(subRef, change)
+            tx.delete(requestRef)
+            null
+        }.await()
+        Unit
+    }
+
+    suspend fun adminRejectLinkRequest(request: LinkRequest): Result<Unit> = runCatching {
+        val user = currentAuth()?.currentUser
+        check(user != null && verifyAdminStatus(user)) { "Admin sign-in required." }
+        requireDb().collection("link_requests").document(request.userId).delete().await()
+        Unit
     }
 
     suspend fun adminUnlinkSubscriberDevice(subscriber: SyncedSubscriber): Result<Unit> = runCatching {
@@ -1546,23 +1868,30 @@ class AdminSyncRepository(
                 }
                 subRef.update(updates).await()
             } else if (updatedLocal != null) {
-                upsertSyncedSubscriber(
-                    subscriberId = updatedLocal.subscriberId,
-                    pppoePassword = MainPanelDomBridge.defaultPppoePortalPassword(),
-                    customerName = updatedLocal.customerName,
-                    phoneNumber = updatedLocal.phoneNumber,
-                    packageName = updatedLocal.packageName,
-                    monthlyFeeBdt = updatedLocal.monthlyFeeBdt,
-                    dueAmountBdt = 0L,
-                    billingCycle = updatedLocal.billingCycle,
-                    connectionStatus = ConnectionStatus.ACTIVE,
-                    rawPanelStatus = updatedLocal.rawPanelStatus,
-                    zoneArea = updatedLocal.zoneArea,
-                    subZoneBox = updatedLocal.subZoneBox,
-                    connectionType = updatedLocal.connectionType,
-                    ipAddress = updatedLocal.ipAddress,
-                    macAddress = updatedLocal.macAddress
-                )
+                val configuredPassword = MainPanelDomBridge.defaultPppoePortalPassword()
+                if (configuredPassword.length in 4..64) {
+                    upsertSyncedSubscriber(
+                        subscriberId = updatedLocal.subscriberId,
+                        pppoePassword = configuredPassword,
+                        customerName = updatedLocal.customerName,
+                        phoneNumber = updatedLocal.phoneNumber,
+                        packageName = updatedLocal.packageName,
+                        monthlyFeeBdt = updatedLocal.monthlyFeeBdt,
+                        dueAmountBdt = 0L,
+                        billingCycle = updatedLocal.billingCycle,
+                        connectionStatus = ConnectionStatus.ACTIVE,
+                        rawPanelStatus = updatedLocal.rawPanelStatus,
+                        zoneArea = updatedLocal.zoneArea,
+                        subZoneBox = updatedLocal.subZoneBox,
+                        connectionType = updatedLocal.connectionType,
+                        ipAddress = updatedLocal.ipAddress,
+                        macAddress = updatedLocal.macAddress
+                    ).getOrThrow()
+                } else {
+                    throw IllegalStateException(
+                        "Subscriber is not provisioned in cloud yet. Set a per-subscriber portal password before syncing."
+                    )
+                }
             }
         }
         Unit
@@ -1698,7 +2027,9 @@ class AdminSyncRepository(
                 val newDue = (curDue - payment.amountBdt).coerceAtLeast(0L)
                 val newStatus = if (newDue == 0L) ConnectionStatus.ACTIVE.name
                 else profileSnap.getString("connectionStatus")?.takeIf {
-                    it == ConnectionStatus.ACTIVE.name || it == ConnectionStatus.DUE.name || it == ConnectionStatus.SUSPENDED.name
+                    it == ConnectionStatus.ACTIVE.name || it == ConnectionStatus.DUE.name ||
+                        it == ConnectionStatus.SUSPENDED.name || it == ConnectionStatus.EXPIRED.name ||
+                        it == ConnectionStatus.UNKNOWN.name
                 } ?: ConnectionStatus.DUE.name
                 val curCycle = profileSnap.getString("billingCycle").orEmpty().trim()
                 val curName = profileSnap.getString("customerName").orEmpty().trim()
@@ -1732,7 +2063,9 @@ class AdminSyncRepository(
                 val newSubDue = (curSubDue - payment.amountBdt).coerceAtLeast(0L)
                 val newSubStatus = if (newSubDue == 0L) ConnectionStatus.ACTIVE.name
                 else subSnap.getString("connectionStatus")?.takeIf {
-                    it == ConnectionStatus.ACTIVE.name || it == ConnectionStatus.DUE.name || it == ConnectionStatus.SUSPENDED.name
+                    it == ConnectionStatus.ACTIVE.name || it == ConnectionStatus.DUE.name ||
+                        it == ConnectionStatus.SUSPENDED.name || it == ConnectionStatus.EXPIRED.name ||
+                        it == ConnectionStatus.UNKNOWN.name
                 } ?: ConnectionStatus.DUE.name
                 val subName = subSnap.getString("customerName")?.takeIf { it.length >= 2 }
                     ?: payment.subscriberId.trim().take(80).takeIf { it.length >= 2 }
@@ -1768,7 +2101,9 @@ class AdminSyncRepository(
                 val newSubDue = (curSubDue - payment.amountBdt).coerceAtLeast(0L)
                 val newSubStatus = if (newSubDue == 0L) ConnectionStatus.ACTIVE.name
                 else subSnap.getString("connectionStatus")?.takeIf {
-                    it == ConnectionStatus.ACTIVE.name || it == ConnectionStatus.DUE.name || it == ConnectionStatus.SUSPENDED.name
+                    it == ConnectionStatus.ACTIVE.name || it == ConnectionStatus.DUE.name ||
+                        it == ConnectionStatus.SUSPENDED.name || it == ConnectionStatus.EXPIRED.name ||
+                        it == ConnectionStatus.UNKNOWN.name
                 } ?: ConnectionStatus.DUE.name
                 val curSubCycle = subSnap.getString("billingCycle").orEmpty().trim()
                 val curSubName = subSnap.getString("customerName").orEmpty().trim()
@@ -1943,6 +2278,8 @@ class AdminSyncRepository(
                         "dueAmountBdt" to safeDue,
                         "billingCycle" to safeCycle,
                         "connectionStatus" to safeStatus,
+                        "remainingDaysText" to (row.remainingDaysText.ifBlank { existingSnap?.getString("remainingDaysText").orEmpty() }).take(40),
+                        "remainingDaysCount" to ((row.remainingDaysCount ?: existingSnap?.getLong("remainingDaysCount")?.toInt()) ?: 0),
                         "rawPanelStatus" to row.rawPanelStatus.trim().take(40),
                         "zoneArea" to row.zoneArea.trim().take(60),
                         "subZoneBox" to row.subZoneBox.trim().take(60),
@@ -1965,6 +2302,8 @@ class AdminSyncRepository(
                         "dueAmountBdt" to safeDue,
                         "billingCycle" to safeCycle,
                         "connectionStatus" to safeStatus,
+                        "remainingDaysText" to (row.remainingDaysText.ifBlank { existingSnap?.getString("remainingDaysText").orEmpty() }).take(40),
+                        "remainingDaysCount" to ((row.remainingDaysCount ?: existingSnap?.getLong("remainingDaysCount")?.toInt()) ?: 0),
                         "rawPanelStatus" to row.rawPanelStatus.trim().take(40),
                         "zoneArea" to row.zoneArea.trim().take(60),
                         "subZoneBox" to row.subZoneBox.trim().take(60),
@@ -2017,7 +2356,7 @@ class AdminSyncRepository(
         bkashNumber: String = "",
         nagadNumber: String = "",
         rocketNumber: String = "",
-        fallbackPortalPassword: String = MainPanelDomBridge.defaultPppoePortalPassword(),
+        fallbackPortalPassword: String = "",
         includeAtomicPppoeUsers: Boolean = true
     ): CloudAutoSyncOutcome {
         val authoritativeSnapshot = AutoSyncSnapshot(
@@ -2922,5 +3261,108 @@ class AdminSyncRepository(
         const val FIRESTORE_MAX_BATCH_OPS = 500
         const val BOOTSTRAP_ADMIN_EMAIL = "sidratulmuntahahumaysha@gmail.com"
         private val CLAIM_TOKEN_REGEX = Regex("^[a-f0-9]{64}$")
+
+        internal fun filterAndDeduplicateSubscribersWithDiagnostics(
+            candidates: List<SyncedSubscriber>,
+            adminUid: String,
+            activePanelId: String = "",
+            expectedBatchId: String = "",
+            baseDiagnostics: SnapshotFilterDiagnostics = SnapshotFilterDiagnostics()
+        ): Pair<List<SyncedSubscriber>, SnapshotFilterDiagnostics> {
+            if (adminUid.isBlank()) {
+                return emptyList<SyncedSubscriber>() to baseDiagnostics.copy(postFilterCount = 0)
+            }
+            val cleanPanelId = activePanelId.trim()
+            val cleanExpectedBatch = expectedBatchId.trim()
+            val bestByKey = LinkedHashMap<String, SyncedSubscriber>()
+            var droppedBlankKey = 0
+            var droppedWrongAdmin = 0
+            var droppedMonitoringOnly = 0
+            var droppedCrossPanel = 0
+            var droppedStaleBatch = 0
+            var dedupedDuplicates = 0
+
+            for (row in candidates) {
+                val key = row.subscriberKey.trim()
+                if (key.isEmpty()) {
+                    droppedBlankKey++
+                    continue
+                }
+                if (row.syncedByAdminUid != adminUid) {
+                    droppedWrongAdmin++
+                    continue
+                }
+                if (row.isMonitoringOnly) {
+                    droppedMonitoringOnly++
+                    continue
+                }
+                if (cleanPanelId.isNotEmpty() && row.panelId.isNotBlank() && row.panelId != cleanPanelId) {
+                    droppedCrossPanel++
+                    continue
+                }
+                if (cleanExpectedBatch.isNotEmpty()) {
+                    val matchesCurrent = row.syncBatchId == cleanExpectedBatch
+                    val matchesPrevious = row.previousSyncBatchId == cleanExpectedBatch && row.syncBatchId.isNotBlank()
+                    if (!matchesCurrent && !matchesPrevious) {
+                        droppedStaleBatch++
+                        continue
+                    }
+                }
+
+                val existing = bestByKey[key]
+                if (existing == null) {
+                    bestByKey[key] = row
+                    continue
+                }
+
+                dedupedDuplicates++
+                val rowIsCurrent = cleanExpectedBatch.isNotEmpty() && row.syncBatchId == cleanExpectedBatch
+                val existingIsCurrent = cleanExpectedBatch.isNotEmpty() && existing.syncBatchId == cleanExpectedBatch
+                val rowScore = (if (rowIsCurrent) 4 else 0) +
+                    (if (row.customerName.isNotBlank()) 2 else 0) +
+                    (if (row.phoneNumber.isNotBlank()) 1 else 0) +
+                    (if (row.address.isNotBlank()) 1 else 0)
+                val existingScore = (if (existingIsCurrent) 4 else 0) +
+                    (if (existing.customerName.isNotBlank()) 2 else 0) +
+                    (if (existing.phoneNumber.isNotBlank()) 1 else 0) +
+                    (if (existing.address.isNotBlank()) 1 else 0)
+
+                val rowUpdatedMs = row.updatedAt?.toDate()?.time ?: 0L
+                val existingUpdatedMs = existing.updatedAt?.toDate()?.time ?: 0L
+                val replace = when {
+                    rowIsCurrent != existingIsCurrent -> rowIsCurrent
+                    row.monitoringUpdatedAtMs != existing.monitoringUpdatedAtMs ->
+                        row.monitoringUpdatedAtMs > existing.monitoringUpdatedAtMs
+                    rowUpdatedMs != existingUpdatedMs -> rowUpdatedMs > existingUpdatedMs
+                    else -> rowScore > existingScore
+                }
+                if (replace) {
+                    bestByKey[key] = row
+                }
+            }
+            val result = bestByKey.values.sortedBy { it.subscriberKey }
+            return result to baseDiagnostics.copy(
+                postFilterCount = result.size,
+                droppedBlankKey = droppedBlankKey,
+                droppedWrongAdmin = droppedWrongAdmin,
+                droppedMonitoringOnly = droppedMonitoringOnly,
+                droppedCrossPanel = droppedCrossPanel,
+                droppedStaleBatch = droppedStaleBatch,
+                dedupedDuplicates = dedupedDuplicates
+            )
+        }
+
+        internal fun filterAndDeduplicateSubscribers(
+            candidates: List<SyncedSubscriber>,
+            adminUid: String,
+            activePanelId: String = "",
+            expectedBatchId: String = ""
+        ): List<SyncedSubscriber> =
+            filterAndDeduplicateSubscribersWithDiagnostics(
+                candidates = candidates,
+                adminUid = adminUid,
+                activePanelId = activePanelId,
+                expectedBatchId = expectedBatchId
+            ).first
     }
 }

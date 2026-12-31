@@ -148,12 +148,15 @@ fun VersionCheckDialog(
                 GitHubReleaseUpdater.fetchLatestGitHubSnapshot(
                     repo = cleanRepo,
                     currentManagerCode = currentVersionCode,
-                    currentManagerName = currentVersionName
+                    currentManagerName = currentVersionName,
+                    targetAppId = AppUpdateConstants.APP_ID_MANAGER
                 )
             } else null
 
-            val centralRel = centralDeferred.await().getOrNull()
-            val fsRel = fsDeferred?.await()?.getOrNull()
+            val centralResult = centralDeferred.await()
+            val fsResult = fsDeferred?.await()
+            val centralRel = centralResult.getOrNull()
+            val fsRel = fsResult?.getOrNull()
             val ghSnap = ghResult?.getOrNull()
             val ghRel = ghSnap?.managerRelease
 
@@ -169,61 +172,15 @@ fun VersionCheckDialog(
                 activeRepo = effectiveRepoAfterResolve
             }
 
-            val bestRelease = GitHubReleaseUpdater.pickBestRelease(
-                centralRel,
-                GitHubReleaseUpdater.pickBestRelease(ghRel, fsRel ?: initialKnownRelease)
-            )
-            val resolvedTag = ghSnap?.tagName?.takeIf { it.isNotBlank() }
-                ?: bestRelease?.releaseTag?.takeIf { it.isNotBlank() }
-                ?: bestRelease?.versionName?.let { "v$it" }
-                .orEmpty()
-
-            if (bestRelease == null && ghResult == null && effectiveRepoAfterResolve.isBlank()) {
-                uiState = VersionCheckUiState.Error(
-                    repo = "",
-                    message = "No GitHub repository is configured in project settings (GITHUB_RELEASES_REPO). Enter owner/repo below to check releases."
-                )
-                return@launch
-            }
-
-            if (bestRelease == null && ghResult?.isFailure == true && resolvedTag.isBlank()) {
-                uiState = VersionCheckUiState.Error(
-                    repo = effectiveRepoAfterResolve,
-                    message = ghResult.exceptionOrNull()?.message
-                        ?: "Unable to fetch latest release tag from GitHub."
-                )
-                return@launch
-            }
-
-            val isActiveDownloadableUpdate = bestRelease != null &&
-                bestRelease.versionCode > currentVersionCode &&
-                !bestRelease.releaseStatus.equals("DISABLED", ignoreCase = true)
-
-            val isTagNewerWithoutApk = !isActiveDownloadableUpdate &&
-                resolvedTag.isNotBlank() &&
-                GitHubReleaseUpdater.compareSemanticVersions(
-                    GitHubReleaseUpdater.extractVersionNameFromTag(resolvedTag),
-                    currentVersionName
-                ) > 0
-
-            val sourceLabel = when {
-                bestRelease == ghRel && ghRel != null -> "GitHub Releases ($effectiveRepoAfterResolve)"
-                bestRelease == centralRel && centralRel != null -> "Central Cloud Update Server"
-                bestRelease != null -> "Cloud Release Registry"
-                else -> "GitHub Releases ($effectiveRepoAfterResolve)"
-            }
-
-            uiState = VersionCheckUiState.Loaded(
-                VersionCheckSummary(
-                    configuredRepo = effectiveRepoAfterResolve,
-                    latestReleaseTag = resolvedTag,
-                    releaseTitle = ghSnap?.releaseTitle.orEmpty().ifBlank { bestRelease?.appName.orEmpty() },
-                    publishedAt = ghSnap?.publishedAt.orEmpty(),
-                    candidateRelease = bestRelease,
-                    isUpdateAvailable = isActiveDownloadableUpdate,
-                    isTagNewerWithoutApk = isTagNewerWithoutApk,
-                    sourceLabel = sourceLabel
-                )
+            uiState = GitHubReleaseUpdater.resolveVersionCheckUiState(
+                effectiveRepo = effectiveRepoAfterResolve,
+                currentVersionCode = currentVersionCode,
+                currentVersionName = currentVersionName,
+                expectedPackageName = context.packageName,
+                centralResult = centralResult,
+                firestoreResult = fsResult,
+                githubResult = ghResult,
+                initialKnownRelease = initialKnownRelease
             )
         }
     }

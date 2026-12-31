@@ -115,6 +115,7 @@ object CustomerAuthHelper {
 
         val activity = context.findActivity()
         if (activity == null) {
+            Log.e(TAG, "Unable to locate host Activity for Credential Manager sign-in.")
             onAuthError("Unable to launch sign-in from current context.")
             return
         }
@@ -129,11 +130,19 @@ object CustomerAuthHelper {
                 val cred = credentialManager.getCredential(activity, request).credential
                 if (cred is CustomCredential && cred.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
                     val token = GoogleIdTokenCredential.createFrom(cred.data).idToken
-                    auth.signInWithCredential(
+                    val result = auth.signInWithCredential(
                         GoogleAuthProvider.getCredential(token, null)
                     ).await()
+                    val signedInUser = result.user ?: auth.currentUser
+                    if (signedInUser == null) {
+                        Log.e(TAG, "Firebase signInWithCredential completed but currentUser is null.")
+                        onAuthError("Google Sign-In completed, but Firebase session could not be initialized. Please try again.")
+                        return@launch
+                    }
+                    Log.i(TAG, "Firebase Google Sign-In succeeded (emailVerified=${signedInUser.isEmailVerified}).")
                     onAuthSuccess()
                 } else {
+                    Log.w(TAG, "Unexpected credential type returned by Google Sign-In: ${cred.type}")
                     onAuthError("Unexpected credential type returned by Google Sign-In.")
                 }
             } catch (e: GetCredentialCancellationException) {
@@ -148,7 +157,7 @@ object CustomerAuthHelper {
             } catch (e: GetCredentialException) {
                 val rawMsg = e.errorMessage?.toString()?.ifBlank { null } ?: e.localizedMessage.orEmpty()
                 Log.e(TAG, "Google Sign-In credential error: $rawMsg", e)
-                val friendlyMsg = if (rawMsg.contains("10") || rawMsg.contains("DEVELOPER_ERROR", ignoreCase = true)) {
+                val friendlyMsg = if (isDeveloperErrorMessage(rawMsg)) {
                     val sha1Hint = FirebaseSafety.diagnoseConfiguration(context).signingCertSha1
                         ?.let { " App SHA-1: $it" }
                         .orEmpty()
@@ -163,6 +172,13 @@ object CustomerAuthHelper {
             }
         }
     }
+
+    internal fun isDeveloperErrorMessage(rawMsg: String): Boolean {
+        if (rawMsg.isBlank()) return false
+        return DEVELOPER_ERROR_REGEX.containsMatchIn(rawMsg)
+    }
+
+    private val DEVELOPER_ERROR_REGEX = Regex("""\bDEVELOPER_ERROR\b|\b10\s*:|\bstatus\s*code\s*10\b|^10$""", RegexOption.IGNORE_CASE)
 
     fun signOut(
         credentialManager: CredentialManager?,

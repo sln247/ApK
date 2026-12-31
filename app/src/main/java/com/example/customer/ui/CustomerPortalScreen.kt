@@ -1716,6 +1716,8 @@ private fun BillingDetailsHeroCard(
         ConnectionStatus.ACTIVE -> StatusSuccess
         ConnectionStatus.DUE -> StatusWarning
         ConnectionStatus.SUSPENDED -> StatusError
+        ConnectionStatus.EXPIRED -> StatusWarning
+        ConnectionStatus.UNKNOWN -> MaterialTheme.colorScheme.onSurfaceVariant
     }
     val isMainPanelSynced = profile.linkedSubscriberKey.isNotBlank()
 
