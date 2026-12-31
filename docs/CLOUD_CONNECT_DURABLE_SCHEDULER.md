@@ -39,3 +39,7 @@ Do not set these on production until the PR has been reviewed and the user separ
 ## Monitoring data blocker remains separate
 
 Live logs still show 52 subscribers parsed from Client List, while monitoring is incomplete because the legacy monitoring request receives HTTP 500 with required `macResellerId` null. Draft PR #36 prevents guessed IDs but does not yet discover the live page's actual request parameters. Do not mark Monitoring fixed based on scheduler work.
+
+## Existing Firebase scheduled function must be checked
+
+The repository also contains `scheduledCloudSync` in `cloud-backend/src/functions.ts` using Firebase `onSchedule("every 5 minutes")`. The current GitHub deployment workflow defaults to deploying Firestore Rules on push; it does not establish whether that scheduled function is currently deployed. Before enabling this external Render trigger, an authorized read-only Firebase Functions inventory must confirm whether `scheduledCloudSync` is active. If it is active, choose exactly one scheduler and explicitly disable the other in a separately reviewed deployment. Do not assume there is only one scheduler.
