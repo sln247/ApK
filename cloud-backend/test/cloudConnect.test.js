@@ -4543,3 +4543,71 @@ test("IspPanelClient strips cookies/CSRF on cross-origin redirect and rejects CS
   }
 });
 
+
+test("IspPanelClient fetchFullSnapshot reuses one panel login and logs in again once after session expiry", async () => {
+  const originalFetch = globalThis.fetch;
+  const makeResponse = ({ status = 200, body = "", headers = {} }) => {
+    const map = new Map(Object.entries(headers).map(([k, v]) => [k.toLowerCase(), v]));
+    const setCookies = headers["Set-Cookie"] ? [headers["Set-Cookie"]] : [];
+    return {
+      status,
+      headers: { get: (k) => map.get(k.toLowerCase()) ?? null, getSetCookie: () => setCookies },
+      text: async () => body,
+    };
+  };
+  let logins = 0;
+  let validSession = "";
+  globalThis.fetch = async (url, init = {}) => {
+    const u = new URL(url);
+    if (u.pathname === "/Account/Login") {
+      return makeResponse({
+        headers: { "Set-Cookie": "__RequestVerificationToken=csrf; Path=/" },
+        body: `<form action="/Account/LoginChecker" method="post"><input type="hidden" name="__RequestVerificationToken" value="csrf"/><input type="text" name="Username"/><input type="password" name="Password"/></form>`,
+      });
+    }
+    if (u.pathname === "/Account/LoginChecker") {
+      logins += 1;
+      validSession = `s${logins}`;
+      return makeResponse({
+        status: 302,
+        headers: { Location: "/", "Set-Cookie": `.AspNet.ApplicationCookie=${validSession}; Path=/` },
+      });
+    }
+    const cookie = (init.headers && init.headers.Cookie) || "";
+    if (!cookie.includes(`.AspNet.ApplicationCookie=${validSession}`)) {
+      return makeResponse({ status: 302, headers: { Location: "/Account/Login?ReturnUrl=%2F" } });
+    }
+    if (u.pathname === "/") return makeResponse({ body: "<html>Dashboard</html>" });
+    if (u.pathname === "/MACResellerClient/Index") {
+      return makeResponse({
+        body: `<table><tr><th>SL</th><th>ID/IP</th><th>Customer Name</th><th>Phone</th><th>Package</th><th>Monthly Bill</th><th>Due</th><th>Status</th></tr><tr><td>1</td><td>u1</td><td>One</td><td>017</td><td>20M</td><td>500</td><td>0</td><td>Active</td></tr></table>`,
+      });
+    }
+    if (u.pathname === "/MACResellerMonitoring/Index") {
+      return makeResponse({
+        body: `<table><tr><th>SL</th><th>PPPoE ID</th><th>Status</th></tr><tr><td>1</td><td>u1</td><td>Online</td></tr></table>`,
+      });
+    }
+    return makeResponse({ status: 404, body: "Not Found" });
+  };
+
+  try {
+    const client = new IspPanelClient();
+    const creds = { panelUrl: "https://rocketinternet.ispdigital.cloud", username: "a", password: "b" };
+
+    const first = await client.fetchFullSnapshot(creds);
+    assert.equal(first.monitoringComplete, true);
+    await client.fetchFullSnapshot(creds);
+    assert.equal(logins, 1, "a healthy session must be reused");
+
+    validSession = "expired-by-panel";
+    const third = await client.fetchFullSnapshot(creds);
+    assert.equal(logins, 2, "an expired session triggers exactly one new login");
+    assert.equal(third.monitoringComplete, true);
+
+    await client.fetchFullSnapshot({ ...creds, password: "changed" });
+    assert.equal(logins, 3, "different credentials never reuse another session");
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
