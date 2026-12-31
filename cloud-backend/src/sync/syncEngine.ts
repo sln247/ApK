@@ -1044,139 +1044,156 @@ export class CloudSyncEngine {
 
   async runScheduledSyncAll(opts?: { ownerId?: string; nowMs?: number }): Promise<number> {
     if (this.scheduledSyncInFlight) {
+      syncHealth.recordSkippedCycle(Date.now(), "IN_FLIGHT");
       return 0;
     }
     this.scheduledSyncInFlight = true;
-    const ownerId = opts?.ownerId || `scheduler_${crypto.randomBytes(4).toString("hex")}`;
-    const lockNowMs = opts?.nowMs ?? Date.now();
-    const lockRef = this.db.collection(SCHEDULER_LOCK_COLLECTION).doc(SCHEDULER_LOCK_DOC_ID);
-    let lockAcquired = false;
+    try {
+      const ownerId = opts?.ownerId || `scheduler_${crypto.randomBytes(4).toString("hex")}`;
+      const lockNowMs = opts?.nowMs ?? Date.now();
+      const lockRef = this.db.collection(SCHEDULER_LOCK_COLLECTION).doc(SCHEDULER_LOCK_DOC_ID);
+      syncHealth.setLeaseOwnerId(ownerId);
+      let lockAcquired = false;
 
+      try {
+        const dbWithTx = this.db as Firestore & {
+          runTransaction?: <T>(fn: (tx: { get: (r: typeof lockRef) => Promise<{ exists: boolean; get: (f: string) => unknown }>; set: (r: typeof lockRef, d: Record<string, unknown>) => void }) => Promise<T>) => Promise<T>;
+        };
+        if (typeof dbWithTx.runTransaction === "function") {
+          lockAcquired = await dbWithTx.runTransaction(async (tx) => {
+            const snap = await tx.get(lockRef);
+            const expiresAtMs = snap.exists ? Number(snap.get("expiresAtMs") || 0) : 0;
+            if (snap.exists && expiresAtMs > lockNowMs) {
+              return false;
+            }
+            tx.set(lockRef, {
+              ownerId,
+              acquiredAtMs: lockNowMs,
+              expiresAtMs: lockNowMs + SCHEDULER_LOCK_TTL_MS,
+            });
+            return true;
+          });
+        } else {
+          const snap = await lockRef.get();
+          const expiresAtMs = snap.exists ? Number(snap.get("expiresAtMs") || 0) : 0;
+          if (snap.exists && expiresAtMs > lockNowMs) {
+            lockAcquired = false;
+          } else {
+            await lockRef.set({
+              ownerId,
+              acquiredAtMs: lockNowMs,
+              expiresAtMs: lockNowMs + SCHEDULER_LOCK_TTL_MS,
+            });
+            lockAcquired = true;
+          }
+        }
+        if (!lockAcquired) {
+          syncHealth.recordSkippedCycle(Date.now(), "LOCK_HELD");
+          console.log("[cloud-scheduler] Skipped cycle: another scheduler instance holds an active lease.");
+          return 0;
+        }
+      } catch (lockErr) {
+        const rawMsg = lockErr instanceof Error ? lockErr.message : "Scheduler lock acquisition failed";
+        const safeMsg = sanitizeMonitoringHealthNote(rawMsg) || rawMsg.replace(/[\r\n\t]+/g, " ").slice(0, 160);
+        syncHealth.recordPreCycleError(Date.now(), `LOCK_ERROR: ${safeMsg}`);
+        throw lockErr;
+      }
+
+      syncHealth.startCycle(Date.now());
+      let attempted = 0;
+      let succeeded = 0;
+      let lastCycleError = "";
+      try {
+        const accountsSnap = await this.db
+          .collection("cloud_accounts")
+          .where("role", "==", "ADMIN")
+          .get();
+        let syncedAccounts = 0;
+
+        for (const acc of accountsSnap.docs) {
+          const activePanelId = acc.get("activePanelId") as string;
+          if (!activePanelId) continue;
+          attempted += 1;
+          try {
+            const syncResult = await this.syncPanelWithRetry(acc.id, activePanelId, "CLOUD_SCHEDULER", 2);
+            // A PARTIAL sync (monitoring incomplete) is not a healthy cycle.
+            if (syncResult.monitoringComplete) {
+              succeeded += 1;
+            } else {
+              const safeDetail = sanitizeMonitoringHealthNote(syncResult.monitoringNote);
+              lastCycleError = `PARTIAL: ${String(syncResult.completenessReason || "monitoring incomplete")}${safeDetail ? ` (${safeDetail})` : ""}`;
+            }
+            // Never create an automatic backup from an empty or partial snapshot.
+            // This prevents transient ISP panel responses from filling backup history
+            // with zero-subscriber backups while preserving the last valid records.
+            if (
+              acc.get("autoBackupEnabled") === true &&
+              syncResult.syncedCount > 0 &&
+              syncResult.monitoringComplete
+            ) {
+              await this.createBackupSnapshot({
+                userId: acc.id,
+                panelId: activePanelId,
+                backupType: "AUTO",
+                reason: "Automated scheduled backup after complete subscriber sync",
+              });
+            }
+            syncedAccounts += 1;
+          } catch (err) {
+            // Error already logged to sync_logs and account syncStatus.
+            lastCycleError = err instanceof Error ? err.message : "sync failed";
+          }
+        }
+        syncHealth.finishCycle(Date.now(), attempted, succeeded, lastCycleError);
+        return syncedAccounts;
+      } catch (err) {
+        syncHealth.finishCycle(Date.now(), Math.max(attempted, 1), 0, err instanceof Error ? err.message : "cycle failed");
+        throw err;
+      } finally {
+        if (lockAcquired) {
+          await this.releaseSchedulerLease(ownerId, lockNowMs);
+        }
+      }
+    } finally {
+      this.scheduledSyncInFlight = false;
+    }
+  }
+
+  async releaseSchedulerLease(ownerId: string, acquiredAtMs = 0): Promise<boolean> {
+    if (!ownerId) return false;
+    const lockRef = this.db.collection(SCHEDULER_LOCK_COLLECTION).doc(SCHEDULER_LOCK_DOC_ID);
     try {
       const dbWithTx = this.db as Firestore & {
         runTransaction?: <T>(fn: (tx: { get: (r: typeof lockRef) => Promise<{ exists: boolean; get: (f: string) => unknown }>; set: (r: typeof lockRef, d: Record<string, unknown>) => void }) => Promise<T>) => Promise<T>;
       };
       if (typeof dbWithTx.runTransaction === "function") {
-        lockAcquired = await dbWithTx.runTransaction(async (tx) => {
+        return await dbWithTx.runTransaction(async (tx) => {
           const snap = await tx.get(lockRef);
-          const expiresAtMs = snap.exists ? Number(snap.get("expiresAtMs") || 0) : 0;
-          if (snap.exists && expiresAtMs > lockNowMs) {
-            return false;
+          if (snap.exists && String(snap.get("ownerId") || "") === ownerId) {
+            tx.set(lockRef, {
+              ownerId,
+              acquiredAtMs: acquiredAtMs || Number(snap.get("acquiredAtMs") || 0),
+              expiresAtMs: 0,
+              releasedAtMs: Date.now(),
+            });
+            return true;
           }
-          tx.set(lockRef, {
-            ownerId,
-            acquiredAtMs: lockNowMs,
-            expiresAtMs: lockNowMs + SCHEDULER_LOCK_TTL_MS,
-          });
-          return true;
+          return false;
         });
-      } else {
-        const snap = await lockRef.get();
-        const expiresAtMs = snap.exists ? Number(snap.get("expiresAtMs") || 0) : 0;
-        if (snap.exists && expiresAtMs > lockNowMs) {
-          lockAcquired = false;
-        } else {
-          await lockRef.set({
-            ownerId,
-            acquiredAtMs: lockNowMs,
-            expiresAtMs: lockNowMs + SCHEDULER_LOCK_TTL_MS,
-          });
-          lockAcquired = true;
-        }
       }
-      if (!lockAcquired) {
-        console.log("[cloud-scheduler] Skipped cycle: another scheduler instance holds an active lease.");
-        return 0;
+      const snap = await lockRef.get();
+      if (snap.exists && String(snap.get("ownerId") || "") === ownerId) {
+        await lockRef.set({
+          ownerId,
+          acquiredAtMs: acquiredAtMs || Number(snap.get("acquiredAtMs") || 0),
+          expiresAtMs: 0,
+          releasedAtMs: Date.now(),
+        });
+        return true;
       }
-    } catch (lockErr) {
-      this.scheduledSyncInFlight = false;
-      throw lockErr;
-    }
-
-    syncHealth.startCycle(Date.now());
-    let attempted = 0;
-    let succeeded = 0;
-    let lastCycleError = "";
-    try {
-      const accountsSnap = await this.db
-        .collection("cloud_accounts")
-        .where("role", "==", "ADMIN")
-        .get();
-      let syncedAccounts = 0;
-
-      for (const acc of accountsSnap.docs) {
-        const activePanelId = acc.get("activePanelId") as string;
-        if (!activePanelId) continue;
-        attempted += 1;
-        try {
-          const syncResult = await this.syncPanelWithRetry(acc.id, activePanelId, "CLOUD_SCHEDULER", 2);
-          // A PARTIAL sync (monitoring incomplete) is not a healthy cycle.
-          if (syncResult.monitoringComplete) {
-            succeeded += 1;
-          } else {
-            const safeDetail = sanitizeMonitoringHealthNote(syncResult.monitoringNote);
-            lastCycleError = `PARTIAL: ${String(syncResult.completenessReason || "monitoring incomplete")}${safeDetail ? ` (${safeDetail})` : ""}`;
-          }
-          // Never create an automatic backup from an empty or partial snapshot.
-          // This prevents transient ISP panel responses from filling backup history
-          // with zero-subscriber backups while preserving the last valid records.
-          if (
-            acc.get("autoBackupEnabled") === true &&
-            syncResult.syncedCount > 0 &&
-            syncResult.monitoringComplete
-          ) {
-            await this.createBackupSnapshot({
-              userId: acc.id,
-              panelId: activePanelId,
-              backupType: "AUTO",
-              reason: "Automated scheduled backup after complete subscriber sync",
-            });
-          }
-          syncedAccounts += 1;
-        } catch (err) {
-          // Error already logged to sync_logs and account syncStatus.
-          lastCycleError = err instanceof Error ? err.message : "sync failed";
-        }
-      }
-      syncHealth.finishCycle(Date.now(), attempted, succeeded, lastCycleError);
-      return syncedAccounts;
-    } catch (err) {
-      syncHealth.finishCycle(Date.now(), Math.max(attempted, 1), 0, err instanceof Error ? err.message : "cycle failed");
-      throw err;
-    } finally {
-      if (lockAcquired) {
-        try {
-          const dbWithTx = this.db as Firestore & {
-            runTransaction?: <T>(fn: (tx: { get: (r: typeof lockRef) => Promise<{ exists: boolean; get: (f: string) => unknown }>; set: (r: typeof lockRef, d: Record<string, unknown>) => void }) => Promise<T>) => Promise<T>;
-          };
-          if (typeof dbWithTx.runTransaction === "function") {
-            await dbWithTx.runTransaction(async (tx) => {
-              const snap = await tx.get(lockRef);
-              if (snap.exists && String(snap.get("ownerId") || "") === ownerId) {
-                tx.set(lockRef, {
-                  ownerId,
-                  acquiredAtMs: lockNowMs,
-                  expiresAtMs: 0,
-                  releasedAtMs: Date.now(),
-                });
-              }
-            });
-          } else {
-            const snap = await lockRef.get();
-            if (snap.exists && String(snap.get("ownerId") || "") === ownerId) {
-              await lockRef.set({
-                ownerId,
-                acquiredAtMs: lockNowMs,
-                expiresAtMs: 0,
-                releasedAtMs: Date.now(),
-              });
-            }
-          }
-        } catch {
-          // Lease naturally expires after SCHEDULER_LOCK_TTL_MS if release fails.
-        }
-      }
-      this.scheduledSyncInFlight = false;
+      return false;
+    } catch {
+      return false;
     }
   }
 

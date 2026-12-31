@@ -974,4 +974,59 @@ class CloudConnectTest {
             .assertTextContains("Unknown: 5", substring = true)
             .assertTextContains("Unmonitored: 2", substring = true)
     }
+
+    @Test
+    fun cloudConnectTab_surfacesStartingAndDisabledSchedulerHealthInsteadOfGreenOk() {
+        val startingHealthJson = """
+            {
+              "ok": true,
+              "status": "starting",
+              "service": "rocket-cloud-connect",
+              "vaultConfigured": true,
+              "sync": {
+                "status": "NOT_STARTED",
+                "schedulerEnabled": true,
+                "inProgress": false,
+                "lastSkipReason": "LOCK_HELD",
+                "lastError": ""
+              }
+            }
+        """.trimIndent()
+        val parsed = CloudConnectRepository.parseHealthResponse("https://example.com", startingHealthJson).getOrThrow()
+        assertEquals("starting", parsed.healthStatus)
+        assertEquals("NOT_STARTED", parsed.syncHealthStatus)
+        assertTrue(parsed.schedulerEnabled)
+        assertEquals("LOCK_HELD", parsed.syncSkipReason)
+
+        composeRule.setContent {
+            RocketIspTheme {
+                CloudConnectTab(
+                    account = null,
+                    panels = emptyList(),
+                    devices = emptyList(),
+                    backups = emptyList(),
+                    syncLogs = emptyList(),
+                    currentDeviceId = "dev_1",
+                    isBackendConfigured = true,
+                    isBusy = false,
+                    onTestPanel = { _, _, _, _ -> },
+                    onConnectOrReplacePanel = { _, _, _, _, _, _ -> },
+                    onSwitchPanel = {},
+                    onDisconnectPanel = {},
+                    onTriggerServerSync = {},
+                    onCreateBackup = {},
+                    onRestoreBackup = { _, _ -> },
+                    onRevokeDevice = {},
+                    onDeleteCloudData = {},
+                    backendBaseUrl = "https://rocket-isp-cloud-backend.onrender.com",
+                    backendHealth = parsed
+                )
+            }
+        }
+        composeRule.onNodeWithText("FAIL: API /health (starting)").assertIsDisplayed()
+        composeRule.onNodeWithText("FAIL: Scheduler: NOT_STARTED").assertIsDisplayed()
+        composeRule.onNodeWithTag("cloud_connect_backend_diag_note")
+            .assertIsDisplayed()
+            .assertTextContains("not completed an initial cycle", substring = true)
+    }
 }

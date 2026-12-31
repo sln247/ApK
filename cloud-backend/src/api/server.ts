@@ -156,6 +156,8 @@ export function createCloudConnectApp(deps: {
       ? "ok"
       : sync.status === "NOT_STARTED"
       ? "starting"
+      : sync.status === "DISABLED"
+      ? "disabled"
       : "degraded";
     res.json({
       ok: true, // process liveness only; see `status`, `vaultConfigured`, and `sync`

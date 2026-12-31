@@ -83,7 +83,8 @@ data class IspTelemetrySnapshot(
  */
 object IspTelemetryResolver {
 
-    const val STALE_THRESHOLD_MS: Long = 45_000L
+    // Cloud Connect scheduler runs every 180s; allow 300s before flagging a live snapshot stale.
+    const val STALE_THRESHOLD_MS: Long = 300_000L
     private const val MAX_GRAPH_SAMPLES = 12
     private const val MAX_CSV_CHARS = 512
 

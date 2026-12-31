@@ -153,7 +153,18 @@ class CustomerRedesignAndTelemetryTest {
         assertEquals(IspTelemetrySourceStatus.LIVE_ISP_PANEL, wsConnected.status)
         assertTrue(wsConnected.isPppoeOnline)
 
-        // 3. Aged snapshot (> 45s) -> STALE_DATA preserving last valid timestamp & cached speeds
+        // 2c. Live snapshot within 180s Cloud Connect sync cycle must stay LIVE_ISP_PANEL (not prematurely stale at 45s)
+        assertTrue(IspTelemetryResolver.STALE_THRESHOLD_MS >= 180_000L)
+        val midCycleLive = IspTelemetryResolver.resolve(
+            synced = liveSub,
+            cached = cached,
+            nowMs = nowMs + 180_000L
+        )
+        assertEquals(IspTelemetrySourceStatus.LIVE_ISP_PANEL, midCycleLive.status)
+        assertTrue(midCycleLive.isPppoeOnline)
+        assertFalse(midCycleLive.isRatesStale)
+
+        // 3. Aged snapshot (> STALE_THRESHOLD_MS) -> STALE_DATA preserving last valid timestamp & cached speeds
         val staleResolved = IspTelemetryResolver.resolve(
             synced = liveSub,
             cached = cached,

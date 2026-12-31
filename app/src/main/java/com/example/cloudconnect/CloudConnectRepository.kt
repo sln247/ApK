@@ -160,7 +160,11 @@ class CloudConnectRepository(
                         authVerified = false,
                         adminAuthorized = false,
                         errorMessage = bootstrapRes.exceptionOrNull()?.message
-                            ?: "Firebase Auth bootstrap failed."
+                            ?: "Firebase Auth bootstrap failed.",
+                        healthStatus = health.healthStatus,
+                        syncHealthStatus = health.syncHealthStatus,
+                        syncLastError = health.syncLastError,
+                        schedulerEnabled = health.schedulerEnabled
                     )
                 )
             }
@@ -182,7 +186,11 @@ class CloudConnectRepository(
                             syncStatus = json.optString("syncStatus", "DISCONNECTED"),
                             connectionStatus = json.optString("connectionStatus", json.optString("syncStatus", "DISCONNECTED")),
                             lastSyncStatus = json.optString("lastSyncStatus", "IDLE"),
-                            errorMessage = json.optString("syncErrorMessage", "")
+                            errorMessage = json.optString("syncErrorMessage", ""),
+                            healthStatus = health.healthStatus,
+                            syncHealthStatus = health.syncHealthStatus,
+                            syncLastError = health.syncLastError,
+                            schedulerEnabled = health.schedulerEnabled
                         )
                     )
                 },
@@ -202,7 +210,11 @@ class CloudConnectRepository(
                             syncStatus = "",
                             connectionStatus = "",
                             lastSyncStatus = "",
-                            errorMessage = err.message.orEmpty()
+                            errorMessage = err.message.orEmpty(),
+                            healthStatus = health.healthStatus,
+                            syncHealthStatus = health.syncHealthStatus,
+                            syncLastError = health.syncLastError,
+                            schedulerEnabled = health.schedulerEnabled
                         )
                     )
                 }
@@ -1008,7 +1020,10 @@ class CloudConnectRepository(
                     timestampMs = json.optLong("timestampMs", System.currentTimeMillis()),
                     healthStatus = json.optString("status", if (json.optBoolean("vaultConfigured", false)) "ok" else "degraded"),
                     syncHealthStatus = syncJson?.optString("status", "").orEmpty(),
-                    syncLastError = syncJson?.optString("lastError", "").orEmpty()
+                    syncLastError = syncJson?.optString("lastError", "").orEmpty(),
+                    schedulerEnabled = syncJson?.optBoolean("schedulerEnabled", true) ?: true,
+                    syncInProgress = syncJson?.optBoolean("inProgress", false) ?: false,
+                    syncSkipReason = syncJson?.optString("lastSkipReason", "").orEmpty()
                 )
             )
         }

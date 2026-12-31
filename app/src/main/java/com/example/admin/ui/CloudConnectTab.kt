@@ -385,18 +385,38 @@ fun CloudConnectTab(
                     val diag = connectivityDiagnostic
                     val health = backendHealth
                     if (diag != null || health != null) {
+                        val effectiveHealthStatus = diag?.healthStatus?.ifBlank { null }
+                            ?: health?.healthStatus.orEmpty()
+                        val effectiveSyncLoop = diag?.syncHealthStatus?.ifBlank { null }
+                            ?: health?.syncHealthStatus.orEmpty()
+                        val effectiveSyncLoopError = diag?.syncLastError?.ifBlank { null }
+                            ?: health?.syncLastError.orEmpty()
+                        val apiReachable = diag?.healthReachable ?: health?.ok ?: false
+                        val syncLoopOk = effectiveSyncLoop == "OK" ||
+                            (effectiveSyncLoop.isBlank() && effectiveHealthStatus.equals("ok", ignoreCase = true))
+
                         FlowRow(
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                             verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             DiagnosticChip(
-                                label = "API /health",
-                                ok = diag?.healthReachable ?: health?.ok ?: false
+                                label = if (effectiveHealthStatus.isNotBlank() && effectiveHealthStatus != "ok") {
+                                    "API /health (${effectiveHealthStatus})"
+                                } else {
+                                    "API /health"
+                                },
+                                ok = apiReachable && (effectiveHealthStatus.isBlank() || effectiveHealthStatus.equals("ok", ignoreCase = true))
                             )
                             DiagnosticChip(
                                 label = "AES-256-GCM Vault",
                                 ok = diag?.vaultConfigured ?: health?.vaultConfigured ?: false
                             )
+                            if (effectiveSyncLoop.isNotBlank()) {
+                                DiagnosticChip(
+                                    label = "Scheduler: $effectiveSyncLoop",
+                                    ok = syncLoopOk
+                                )
+                            }
                             if (diag != null) {
                                 DiagnosticChip(
                                     label = "Cloud Status API",
@@ -408,11 +428,19 @@ fun CloudConnectTab(
                                 )
                             }
                         }
-                        if (!diag?.errorMessage.isNullOrBlank()) {
+                        val combinedDiagError = diag?.errorMessage?.takeIf { it.isNotBlank() }
+                            ?: effectiveSyncLoopError.takeIf { it.isNotBlank() }
+                            ?: when (effectiveSyncLoop) {
+                                "NOT_STARTED" -> "Cloud Connect scheduler has not completed an initial cycle yet."
+                                "DISABLED" -> "Background sync scheduler is disabled on Cloud Backend (ENABLE_BACKGROUND_SYNC_SCHEDULER=false)."
+                                else -> null
+                            }
+                        if (!combinedDiagError.isNullOrBlank()) {
                             Text(
-                                text = diag.errorMessage,
+                                text = combinedDiagError,
                                 style = MaterialTheme.typography.bodySmall,
-                                color = StatusError
+                                color = if (effectiveSyncLoop == "NOT_STARTED") StatusWarning else StatusError,
+                                modifier = Modifier.testTag("cloud_connect_backend_diag_note")
                             )
                         }
                     }

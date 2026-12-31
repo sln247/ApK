@@ -5888,3 +5888,109 @@ test("P0-B: missing or invalid macResellerId fails closed without sending MacRes
   );
   assert.ok(invEnvErr.includes("macResellerId=invalid"), `Expected macResellerId=invalid for env=0, got: ${invEnvErr}`);
 });
+
+test("Scheduler Observability: disabled flag, lock acquisition error -> DEGRADED, and /health status mapping", async () => {
+  const { syncHealth } = require("../dist/sync/syncHealth");
+  const { createCloudConnectApp } = require("../dist/api/server");
+  const { startBackgroundSchedulerLoop } = require("../dist/serverEntry");
+
+  const prevMasterKey = process.env.CLOUD_CONNECT_MASTER_KEY;
+  process.env.CLOUD_CONNECT_MASTER_KEY = require("node:crypto").randomBytes(32).toString("base64");
+  syncHealth.resetForTests();
+
+  const authStub = {
+    async verifyIdToken() {
+      throw new Error("unused");
+    },
+  };
+  const db = createMemoryFirestore();
+  const app = createCloudConnectApp({ db, auth: authStub, messaging: null, panelClient: new IspPanelClient() });
+  const srv = await new Promise((resolve) => {
+    const s = app.listen(0, "127.0.0.1", () => resolve({ s, baseUrl: `http://127.0.0.1:${s.address().port}` }));
+  });
+
+  try {
+    // 1. Disabled scheduler sets status = "disabled" & sync.status = "DISABLED" instead of misleading "starting"
+    const disabledCtrl = startBackgroundSchedulerLoop(
+      new CloudSyncEngine(db, null, new IspPanelClient()),
+      { ENABLE_BACKGROUND_SYNC_SCHEDULER: "false" }
+    );
+    assert.equal(disabledCtrl.enabled, false);
+    const disabledRes = await fetch(`${srv.baseUrl}/health`);
+    const disabledJson = await disabledRes.json();
+    assert.equal(disabledJson.status, "disabled");
+    assert.equal(disabledJson.sync.status, "DISABLED");
+    assert.equal(disabledJson.sync.schedulerEnabled, false);
+    await disabledCtrl.stop();
+
+    // 2. Lock transaction failure transitions NOT_STARTED -> DEGRADED (never stays NOT_STARTED with empty error)
+    syncHealth.resetForTests();
+    const brokenDb = createMemoryFirestore();
+    brokenDb.runTransaction = async () => {
+      throw new Error("Could not load default credentials for token=secret123");
+    };
+    const brokenEngine = new CloudSyncEngine(brokenDb, null, new IspPanelClient());
+    await assert.rejects(() => brokenEngine.runScheduledSyncAll({ ownerId: "render_bg_test" }));
+    const errRes = await fetch(`${srv.baseUrl}/health`);
+    const errJson = await errRes.json();
+    assert.equal(errJson.status, "degraded");
+    assert.equal(errJson.sync.status, "DEGRADED");
+    assert.equal(errJson.sync.consecutiveLockErrors, 1);
+    assert.equal(errJson.sync.lastSuccessAtMs, 0);
+    assert.ok(errJson.sync.lastError.includes("LOCK_ERROR:"));
+  } finally {
+    syncHealth.resetForTests();
+    await new Promise((resolve) => srv.s.close(resolve));
+    if (prevMasterKey === undefined) delete process.env.CLOUD_CONNECT_MASTER_KEY;
+    else process.env.CLOUD_CONNECT_MASTER_KEY = prevMasterKey;
+  }
+});
+
+test("Scheduler Lifecycle: startBackgroundSchedulerLoop generates unique ownerId, retries LOCK_HELD fast, and releases lease on stop()", async () => {
+  const { syncHealth } = require("../dist/sync/syncHealth");
+  const { startBackgroundSchedulerLoop } = require("../dist/serverEntry");
+  syncHealth.resetForTests();
+
+  const db = createMemoryFirestore({
+    "system_locks/cloud_sync_scheduler": {
+      ownerId: "previous_deploy_container",
+      acquiredAtMs: Date.now() - 5_000,
+      expiresAtMs: Date.now() + 20_000,
+    },
+  });
+  const engine = new CloudSyncEngine(db, null, new IspPanelClient());
+  let calls = 0;
+  const originalRun = engine.runScheduledSyncAll.bind(engine);
+  engine.runScheduledSyncAll = async (opts) => {
+    calls += 1;
+    if (calls === 2) {
+      // Simulate previous container releasing lease before retry tick
+      db.store.set("system_locks/cloud_sync_scheduler", {
+        ownerId: "previous_deploy_container",
+        acquiredAtMs: 0,
+        expiresAtMs: 0,
+      });
+    }
+    return originalRun(opts);
+  };
+
+  const ctrl = startBackgroundSchedulerLoop(
+    engine,
+    { ENABLE_BACKGROUND_SYNC_SCHEDULER: "true" },
+    { initialDelayMs: 10, intervalMs: 60_000, lockRetryDelayMs: 25, maxLockRetries: 2 }
+  );
+  try {
+    assert.equal(ctrl.enabled, true);
+    assert.ok(ctrl.ownerId.startsWith("render_bg_") && ctrl.ownerId !== "render_background_scheduler");
+    await new Promise((r) => setTimeout(r, 120));
+    assert.ok(calls >= 2, `Expected fast retry after LOCK_HELD, got ${calls} call(s)`);
+    const snap = syncHealth.snapshot(Date.now(), 180_000);
+    assert.equal(snap.status, "OK");
+    assert.equal(snap.cyclesRun >= 1, true);
+    assert.equal(snap.lastSkipReason, "");
+  } finally {
+    await ctrl.stop();
+    syncHealth.resetForTests();
+  }
+});
+

@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import fs from "node:fs";
 import {
   AppOptions,
@@ -12,6 +13,7 @@ import { getFirestore } from "firebase-admin/firestore";
 import { getMessaging } from "firebase-admin/messaging";
 import { createCloudConnectApp } from "./api/server";
 import { CloudSyncEngine, isBackgroundSchedulerEnabled } from "./sync/syncEngine";
+import { expectedSyncIntervalMs, syncHealth } from "./sync/syncHealth";
 import { IspPanelClient } from "./panel/ispPanelClient";
 import { isMasterKeyConfigured } from "./crypto/vault";
 
@@ -186,24 +188,99 @@ export function startServer(): void {
   });
 
   // Background worker loop when hosted on Render / Cloud Run / VPS
-  if (!isBackgroundSchedulerEnabled(process.env)) {
+  const controller = startBackgroundSchedulerLoop(syncEngine, process.env);
+  const shutdown = () => {
+    void controller.stop();
+  };
+  process.once("SIGTERM", shutdown);
+  process.once("SIGINT", shutdown);
+}
+
+export interface BackgroundSchedulerController {
+  enabled: boolean;
+  ownerId: string;
+  stop: () => Promise<void>;
+}
+
+export function startBackgroundSchedulerLoop(
+  syncEngine: Pick<CloudSyncEngine, "runScheduledSyncAll" | "releaseSchedulerLease">,
+  env: NodeJS.ProcessEnv = process.env,
+  opts?: {
+    initialDelayMs?: number;
+    intervalMs?: number;
+    lockRetryDelayMs?: number;
+    maxLockRetries?: number;
+    ownerId?: string;
+  }
+): BackgroundSchedulerController {
+  if (!isBackgroundSchedulerEnabled(env)) {
+    syncHealth.setSchedulerEnabled(false);
     console.log(
       "Background sync scheduler disabled via ENABLE_BACKGROUND_SYNC_SCHEDULER=false."
     );
-    return;
+    return {
+      enabled: false,
+      ownerId: "",
+      stop: async () => {},
+    };
   }
-  const intervalMs = Number.parseInt(process.env.CLOUD_SYNC_INTERVAL_MS || "180000", 10);
-  const runScheduledCycle = () => {
-    syncEngine
-      .runScheduledSyncAll({ ownerId: "render_background_scheduler" })
-      .catch((err) => {
-        console.error("Scheduled cloud sync cycle error:", err);
-      });
+
+  const ownerId =
+    opts?.ownerId || `render_bg_${crypto.randomBytes(4).toString("hex")}`;
+  const intervalMs = opts?.intervalMs ?? expectedSyncIntervalMs();
+  const initialDelayMs = opts?.initialDelayMs ?? 5_000;
+  const lockRetryDelayMs = opts?.lockRetryDelayMs ?? 20_000;
+  const maxLockRetries = opts?.maxLockRetries ?? 3;
+
+  syncHealth.setSchedulerEnabled(true);
+  syncHealth.setLeaseOwnerId(ownerId);
+
+  let stopped = false;
+  let lockRetries = 0;
+  let startupTimer: ReturnType<typeof setTimeout> | null = null;
+  let retryTimer: ReturnType<typeof setTimeout> | null = null;
+  let intervalTimer: ReturnType<typeof setInterval> | null = null;
+
+  const runScheduledCycle = async () => {
+    if (stopped) return;
+    try {
+      await syncEngine.runScheduledSyncAll({ ownerId });
+      const snap = syncHealth.snapshot(Date.now(), intervalMs);
+      if (snap.lastSkipReason === "LOCK_HELD" && lockRetries < maxLockRetries && !stopped) {
+        lockRetries += 1;
+        if (retryTimer) clearTimeout(retryTimer);
+        retryTimer = setTimeout(() => {
+          void runScheduledCycle();
+        }, lockRetryDelayMs);
+        retryTimer.unref?.();
+      } else {
+        lockRetries = 0;
+      }
+    } catch (err) {
+      console.error("Scheduled cloud sync cycle error:", err);
+    }
   };
-  const startupTimer = setTimeout(runScheduledCycle, 5_000);
-  startupTimer.unref();
-  const intervalTimer = setInterval(runScheduledCycle, intervalMs);
-  intervalTimer.unref();
+
+  startupTimer = setTimeout(() => {
+    void runScheduledCycle();
+  }, initialDelayMs);
+  startupTimer.unref?.();
+  intervalTimer = setInterval(() => {
+    void runScheduledCycle();
+  }, intervalMs);
+  intervalTimer.unref?.();
+
+  return {
+    enabled: true,
+    ownerId,
+    stop: async () => {
+      stopped = true;
+      if (startupTimer) clearTimeout(startupTimer);
+      if (retryTimer) clearTimeout(retryTimer);
+      if (intervalTimer) clearInterval(intervalTimer);
+      await syncEngine.releaseSchedulerLease(ownerId);
+    },
+  };
 }
 
 if (require.main === module) {

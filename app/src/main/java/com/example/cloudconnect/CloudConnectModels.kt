@@ -121,7 +121,10 @@ data class BackendHealthReport(
     val timestampMs: Long,
     val healthStatus: String = "ok",
     val syncHealthStatus: String = "",
-    val syncLastError: String = ""
+    val syncLastError: String = "",
+    val schedulerEnabled: Boolean = true,
+    val syncInProgress: Boolean = false,
+    val syncSkipReason: String = ""
 )
 
 data class CloudConnectivityDiagnostic(
@@ -137,7 +140,11 @@ data class CloudConnectivityDiagnostic(
     val syncStatus: String = "DISCONNECTED",
     val connectionStatus: String = "DISCONNECTED",
     val lastSyncStatus: String = "IDLE",
-    val errorMessage: String = ""
+    val errorMessage: String = "",
+    val healthStatus: String = "",
+    val syncHealthStatus: String = "",
+    val syncLastError: String = "",
+    val schedulerEnabled: Boolean = true
 )
 
 data class PanelConnectOutcome(
