@@ -3506,6 +3506,7 @@ test("legacy DataTables aaData, iTotalRecords, array-of-arrays, expanded safe ta
 test("IspPanelClient sends X-Requested-With and same-origin Referer on client & monitoring AJAX fallbacks", async () => {
   const originalFetch = global.fetch;
   const recordedAjaxHeaders = [];
+  let exposeMonitoringIds = true;
   const base = "https://rocketinternet.ispdigital.cloud";
   const resp = (body, status = 200, headers = {}) =>
     new Response(body, { status, headers: { "content-type": "text/html", ...headers } });
@@ -3577,6 +3578,7 @@ test("IspPanelClient sends X-Requested-With and same-origin Referer on client & 
             <tbody></tbody>
           </table>
           <script>
+            ${exposeMonitoringIds ? 'var macResellerId = 27; var server = 3; var service = 30;' : ''}
             $('#onlineClientMonitoringList').dataTable({
               // This action-like helper must be rejected; client should use the safe known GET fallback.
             sAjaxSource: '/MACResellerMonitoring/AjaxEnableInSoftwareDisableInMikrotikList'
@@ -3631,6 +3633,22 @@ test("IspPanelClient sends X-Requested-With and same-origin Referer on client & 
       assert.equal(req.xRequestedWith, "XMLHttpRequest");
       assert.equal(req.referer.startsWith(base), true);
     }
+
+    // When the authenticated page no longer exposes the three scope identifiers,
+    // the legacy monitoring endpoint must not be called with guessed values.
+    exposeMonitoringIds = false;
+    const guarded = await client.fetchFullSnapshot({
+      panelUrl: base,
+      username: "synthetic_user",
+      password: "synthetic_password",
+    });
+    assert.equal(guarded.monitoringComplete, false);
+    assert.match(guarded.monitoringError || "", /refusing guessed panel\/server\/service identifiers/);
+    assert.equal(
+      recordedAjaxHeaders.filter((req) => req.url.includes("MacResellerMonitorAjax")).length,
+      1,
+      "the unscoped legacy monitoring endpoint must not be requested a second time"
+    );
   } finally {
     global.fetch = originalFetch;
   }
