@@ -10,7 +10,7 @@
     "typecheck": "tsc --noEmit",
     "build": "tsc",
     "start": "node dist/serverEntry.js",
-    "test": "node --test test/cloudConnect.test.js",
+    "test": "npm run build && node --test test/cloudConnect.test.js dist/autopilot/*.test.js",
     "deploy": "bash deploy.sh"
   },
   "dependencies": {

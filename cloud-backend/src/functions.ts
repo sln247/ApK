@@ -23,7 +23,7 @@ const syncEngine = new CloudSyncEngine(db, messaging);
 export const cloudConnectApi = onRequest(
   {
     region: "asia-southeast1",
-    secrets: ["CLOUD_CONNECT_MASTER_KEY"],
+    secrets: ["CLOUD_CONNECT_MASTER_KEY", "CLOUD_AUTOPILOT_WORKER_SECRET"],
   },
   expressApp
 );
