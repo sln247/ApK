@@ -2372,34 +2372,44 @@ export class IspPanelClient {
         );
       if (probeMonCount === 0) {
         const monAjaxReqs = extractMonitoringDataTableAjaxRequests(monitoringPage.body, baseMonitoringUrl);
-        // The captured Rocket ISP page may expose an action-like helper URL that is
-        // intentionally rejected by the read-only allowlist. If no safe DataTables
-        // URL remains, fall back only to the previously observed read-only monitor
-        // endpoint on this exact panel host. Prefer IDs embedded in the page; the
-        // numeric defaults are the user's previously supplied live curl parameters.
+        // Never synthesize tenant/server/service identifiers: stale IDs can
+        // silently return another scope or an incomplete monitoring snapshot.
         const isOnlineSource = (u: string): boolean => /online|macresellermonitorajax/i.test(safePath(u));
         monAjaxReqs.sort((a, b) => Number(isOnlineSource(b.url)) - Number(isOnlineSource(a.url)));
         if (
           !monAjaxReqs.some((r) => isOnlineSource(r.url)) &&
           new URL(baseUrl).hostname.toLowerCase() === "rocketinternet.ispdigital.cloud"
         ) {
-          const readPanelId = (key: string, fallback: string): string => {
-            const match = monitoringPage.body.match(new RegExp(key + "\\s*[:=]\\s*[\"']?(\\d+)\\b", "i"));
-            return match?.[1] || fallback;
+          const readPanelId = (key: string): string | undefined => {
+            const match = monitoringPage.body.match(
+              new RegExp(key + "\\s*[:=]\\s*[\"']?(\\d+)\\b", "i")
+            );
+            return match?.[1];
           };
-          const fallbackUrl = new URL("/MACResellerMonitoring/MacResellerMonitorAjax/", baseUrl);
-          fallbackUrl.searchParams.set("macResellerId", readPanelId("macResellerId", "27"));
-          fallbackUrl.searchParams.set("server", readPanelId("server", "3"));
-          fallbackUrl.searchParams.set("service", readPanelId("service", "30"));
-          fallbackUrl.searchParams.set("zone", "");
-          fallbackUrl.searchParams.set("subZone", "");
-          fallbackUrl.searchParams.set("box", "");
-          fallbackUrl.searchParams.set("connectionType", "");
-          fallbackUrl.searchParams.set("status", "0");
-          fallbackUrl.searchParams.set("orderBy", "");
-          fallbackUrl.searchParams.set("_", String(Date.now()));
-          if (isSafeReadOnlyMonitoringPath(fallbackUrl.pathname)) {
-            monAjaxReqs.unshift({ url: fallbackUrl.toString(), method: "GET" });
+          const macResellerId = readPanelId("macResellerId");
+          const serverId = readPanelId("server");
+          const serviceId = readPanelId("service");
+          // Construct the legacy read-only URL only when all identifiers are
+          // discoverable from this authenticated page.
+          if (macResellerId && serverId && serviceId) {
+            const fallbackUrl = new URL("/MACResellerMonitoring/MacResellerMonitorAjax/", baseUrl);
+            fallbackUrl.searchParams.set("macResellerId", macResellerId);
+            fallbackUrl.searchParams.set("server", serverId);
+            fallbackUrl.searchParams.set("service", serviceId);
+            fallbackUrl.searchParams.set("zone", "");
+            fallbackUrl.searchParams.set("subZone", "");
+            fallbackUrl.searchParams.set("box", "");
+            fallbackUrl.searchParams.set("connectionType", "");
+            fallbackUrl.searchParams.set("status", "0");
+            fallbackUrl.searchParams.set("orderBy", "");
+            fallbackUrl.searchParams.set("_", String(Date.now()));
+            if (isSafeReadOnlyMonitoringPath(fallbackUrl.pathname)) {
+              monAjaxReqs.unshift({ url: fallbackUrl.toString(), method: "GET" });
+            }
+          } else {
+            monitoringComplete = false;
+            monitoringError =
+              "Monitoring AJAX source was not exposed by the page; refusing guessed panel/server/service identifiers.";
           }
         }
         const monCsrfToken = extractRequestVerificationToken(monitoringPage.body);
