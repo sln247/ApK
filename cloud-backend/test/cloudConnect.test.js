@@ -31,6 +31,7 @@ const {
 
 const {
   CloudSyncEngine,
+  resolveSubscriberClaimToken,
   shouldAcceptMonitoringUpdate,
 } = require("../dist/sync/syncEngine");
 
@@ -815,6 +816,14 @@ test("CloudSyncEngine encrypts vault credentials, preserves custom claimToken, m
     assert.ok(raihanClaimDoc.exists);
     assert.equal(raihanClaimDoc.get("subscriberKey"), "rocket_raihan");
     assert.equal(raihanClaimDoc.get("linkedUserId"), "alice_uid");
+
+    // Brand-new subscriber must NOT receive predictable default PIN token or claim index doc
+    const karimGlobal = await db.collection("subscribers").doc("rocket_karim").get();
+    const karimToken = karimGlobal.get("claimToken");
+    assert.match(karimToken, /^[a-f0-9]{64}$/);
+    assert.notEqual(karimToken, sha256Hex("rocket_karim:1133"));
+    const karimClaimDoc = await db.collection("subscriber_claims").doc(karimToken).get();
+    assert.equal(karimClaimDoc.exists, false);
 
     // Set preference, take backup, modify, and verify restore writes canonical schema only
     await db.collection("cloud_accounts").doc("admin_1").collection("preferences").doc("default").set({
@@ -4654,3 +4663,172 @@ test("syncHealth reports NOT_STARTED, OK, DEGRADED and STALE honestly", () => {
   assert.equal(syncHealth.snapshot(1_400_000 + interval * 3 + 61_000, interval).status, "STALE");
   syncHealth.resetForTests();
 });
+
+test("Phase 1: resolveSubscriberClaimToken never falls back to shared default password and CloudSyncEngine does not expose unprovisioned claims across repeated syncs", async () => {
+  const prevKey = process.env.CLOUD_CONNECT_MASTER_KEY;
+  const prevDefault = process.env.DEFAULT_PPPOE_PORTAL_PASSWORD;
+  process.env.CLOUD_CONNECT_MASTER_KEY = TEST_MASTER_KEY;
+  process.env.DEFAULT_PPPOE_PORTAL_PASSWORD = "SharedEnvPasswordShouldBeIgnored";
+  try {
+    const existingHex = sha256Hex("existing_unclaimed:UniquePass99");
+    const preserved = resolveSubscriberClaimToken(existingHex);
+    assert.equal(preserved.claimToken, existingHex);
+    assert.equal(preserved.hasExistingValidToken, true);
+
+    const randA = resolveSubscriberClaimToken("");
+    const randB = resolveSubscriberClaimToken("not-a-valid-hex");
+    assert.equal(randA.hasExistingValidToken, false);
+    assert.equal(randB.hasExistingValidToken, false);
+    assert.match(randA.claimToken, /^[a-f0-9]{64}$/);
+    assert.match(randB.claimToken, /^[a-f0-9]{64}$/);
+    assert.notEqual(randA.claimToken, randB.claimToken);
+    assert.notEqual(randA.claimToken, sha256Hex("new_sub:1133"));
+    assert.notEqual(randA.claimToken, sha256Hex("new_sub:SharedEnvPasswordShouldBeIgnored"));
+
+    const linkedHex = sha256Hex("existing_linked:LinkedPass88");
+    const db = createMemoryFirestore({
+      "cloud_accounts/admin_1": {
+        userId: "admin_1",
+        email: "sidratulmuntahahumaysha@gmail.com",
+        role: "ADMIN",
+        activePanelId: "pnl_p1",
+        syncStatus: "CONNECTED",
+      },
+      "cloud_accounts/admin_1/panels/pnl_p1": {
+        panelId: "pnl_p1",
+        userId: "admin_1",
+        panelUrl: "https://rocketinternet.ispdigital.cloud",
+        panelUsername: "reseller_admin",
+        status: "ACTIVE",
+        subscriberCount: 2,
+      },
+      "server_vault/admin_1/panels/pnl_p1": {
+        encryptedCredentials: encryptVaultSecret(
+          JSON.stringify({
+            panelUrl: "https://rocketinternet.ispdigital.cloud",
+            username: "reseller_admin",
+            password: "panel-secret-password",
+          })
+        ),
+      },
+      "subscribers/existing_linked": {
+        subscriberKey: "existing_linked",
+        subscriberId: "existing_linked",
+        claimToken: linkedHex,
+        linkedUserId: "uid_linked",
+      },
+      "subscribers/existing_unclaimed": {
+        subscriberKey: "existing_unclaimed",
+        subscriberId: "existing_unclaimed",
+        claimToken: existingHex,
+        linkedUserId: "",
+      },
+      [`subscriber_claims/${existingHex}`]: {
+        subscriberKey: "existing_unclaimed",
+        subscriberId: "existing_unclaimed",
+        linkedUserId: "",
+        syncedByAdminUid: "admin_1",
+      },
+    });
+
+    const makeSnap = (ts) => ({
+      normalizedBaseUrl: "https://rocketinternet.ispdigital.cloud",
+      fetchedAtMs: ts,
+      subscribers: [
+        {
+          subscriberKey: "existing_linked",
+          subscriberId: "existing_linked",
+          customerName: "Linked User",
+          phoneNumber: "",
+          packageName: "30 Mbps",
+          monthlyFeeBdt: 800,
+          dueAmountBdt: 0,
+          billingCycle: "Monthly • Due 10th",
+          connectionStatus: "ACTIVE",
+          rawPanelStatus: "Active",
+          zoneArea: "",
+          subZoneBox: "",
+          connectionType: "PPPoE",
+          ipAddress: "",
+          macAddress: "",
+        },
+        {
+          subscriberKey: "existing_unclaimed",
+          subscriberId: "existing_unclaimed",
+          customerName: "Unclaimed Existing",
+          phoneNumber: "",
+          packageName: "20 Mbps",
+          monthlyFeeBdt: 600,
+          dueAmountBdt: 0,
+          billingCycle: "Monthly • Due 10th",
+          connectionStatus: "ACTIVE",
+          rawPanelStatus: "Active",
+          zoneArea: "",
+          subZoneBox: "",
+          connectionType: "PPPoE",
+          ipAddress: "",
+          macAddress: "",
+        },
+        {
+          subscriberKey: "brand_new_sub",
+          subscriberId: "brand_new_sub",
+          customerName: "Brand New",
+          phoneNumber: "",
+          packageName: "20 Mbps",
+          monthlyFeeBdt: 600,
+          dueAmountBdt: 600,
+          billingCycle: "Monthly • Due 10th",
+          connectionStatus: "DUE",
+          rawPanelStatus: "Active",
+          zoneArea: "",
+          subZoneBox: "",
+          connectionType: "PPPoE",
+          ipAddress: "",
+          macAddress: "",
+        },
+      ],
+      monitoringByKey: {},
+      clientListComplete: true,
+      monitoringComplete: true,
+    });
+
+    let callNum = 0;
+    const engine = new CloudSyncEngine(db, null, {
+      async verifyAndProbe(creds) {
+        return { authenticated: true, normalizedBaseUrl: creds.panelUrl, clientCount: 3, onlineCount: 0, message: "ok" };
+      },
+      async fetchFullSnapshot() {
+        callNum += 1;
+        return makeSnap(1_700_000_200_000 + callNum * 1000);
+      },
+    });
+
+    const first = await engine.syncPanelOnce("admin_1", "pnl_p1", "MANUAL");
+    assert.deepEqual(first.claimProvisioning, { preservedExisting: 2, pendingAdminProvision: 1 });
+
+    const newSubAfterFirst = await db.collection("subscribers").doc("brand_new_sub").get();
+    const newToken = newSubAfterFirst.get("claimToken");
+    assert.match(newToken, /^[a-f0-9]{64}$/);
+    assert.notEqual(newToken, sha256Hex("brand_new_sub:1133"));
+    assert.notEqual(newToken, sha256Hex("brand_new_sub:SharedEnvPasswordShouldBeIgnored"));
+    assert.equal((await db.collection("subscriber_claims").doc(newToken).get()).exists, false);
+
+    // Existing valid claims remain untouched and preserved
+    assert.equal((await db.collection("subscribers").doc("existing_linked").get()).get("claimToken"), linkedHex);
+    assert.equal((await db.collection("subscriber_claims").doc(linkedHex).get()).exists, true);
+    assert.equal((await db.collection("subscribers").doc("existing_unclaimed").get()).get("claimToken"), existingHex);
+    assert.equal((await db.collection("subscriber_claims").doc(existingHex).get()).exists, true);
+
+    // Second sync must preserve the random token AND still refuse to create a claim index entry for it
+    await engine.syncPanelOnce("admin_1", "pnl_p1", "MANUAL");
+    const newSubAfterSecond = await db.collection("subscribers").doc("brand_new_sub").get();
+    assert.equal(newSubAfterSecond.get("claimToken"), newToken);
+    assert.equal((await db.collection("subscriber_claims").doc(newToken).get()).exists, false);
+  } finally {
+    if (prevKey === undefined) delete process.env.CLOUD_CONNECT_MASTER_KEY;
+    else process.env.CLOUD_CONNECT_MASTER_KEY = prevKey;
+    if (prevDefault === undefined) delete process.env.DEFAULT_PPPOE_PORTAL_PASSWORD;
+    else process.env.DEFAULT_PPPOE_PORTAL_PASSWORD = prevDefault;
+  }
+});
+

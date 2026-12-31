@@ -172,7 +172,7 @@ class CustomerLocalBridgeStore(private val storageFile: File) {
         bkashNumber: String = "",
         nagadNumber: String = "",
         rocketNumber: String = "",
-        fallbackPortalPassword: String = MainPanelDomBridge.defaultPppoePortalPassword()
+        fallbackPortalPassword: String = ""
     ): AutoSyncApplyResult {
         val trimmedFallback = fallbackPortalPassword.trim()
         val validRows = rows

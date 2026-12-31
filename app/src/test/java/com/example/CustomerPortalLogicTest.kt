@@ -343,9 +343,17 @@ class CustomerPortalLogicTest {
     }
 
     @Test
-    fun defaultPppoePortalPassword_resolves1133_andEnablesImmediateLoginForAutoSyncedClients() = runTest {
-        val defaultPin = MainPanelDomBridge.defaultPppoePortalPassword()
-        assertEquals("1133", defaultPin)
+    fun defaultPppoePortalPassword_doesNotFallbackTo1133_andExplicitProvisioningWorksWithoutOverwritingCustomPassword() = runTest {
+        assertEquals("", MainPanelDomBridge.defaultPppoePortalPassword())
+
+        val generatedA = MainPanelDomBridge.generateUnprovisionedClaimToken()
+        val generatedB = MainPanelDomBridge.generateUnprovisionedClaimToken()
+        assertTrue(MainPanelDomBridge.isValidClaimToken(generatedA))
+        assertTrue(MainPanelDomBridge.isValidClaimToken(generatedB))
+        assertNotEquals(generatedA, generatedB)
+        assertNotEquals(MainPanelDomBridge.computeClaimToken("SL-120", "1133"), generatedA)
+
+        val defaultPin = "adminSet99"
 
         val rawPayload = """
             {
@@ -395,18 +403,26 @@ class CustomerPortalLogicTest {
             )
         )
 
-        // Applying auto-sync with default fallback unlocks SL-120 immediately while keeping SL-161's custom pass
+        // Applying auto-sync with explicit admin-supplied password provisions SL-120 while keeping SL-161's custom pass
         val applyResult = store.applyAutoSyncSnapshot(snapshot, fallbackPortalPassword = defaultPin)
         assertEquals(2, applyResult.totalSubscribersSynced)
-        assertTrue(store.authenticateWithPppoe("SL-120", "1133").isSuccess)
+        assertTrue(store.authenticateWithPppoe("SL-120", defaultPin).isSuccess)
+        assertTrue(store.authenticateWithPppoe("SL-120", "1133").isFailure)
         assertTrue(store.authenticateWithPppoe("SL-120", "9999").isFailure)
         assertTrue(store.authenticateWithPppoe("SL-161", "customPass99").isSuccess)
-        assertTrue(store.authenticateWithPppoe("SL-161", "1133").isFailure)
+        assertTrue(store.authenticateWithPppoe("SL-161", defaultPin).isFailure)
 
-        // Startup unclaimed backfill upgrades legacy SL-50 to 1133
+        // Explicit admin backfill provisions legacy SL-50
         val upgradedLegacy = store.applyPortalPasswordToUnclaimed(defaultPin)
         assertEquals(1, upgradedLegacy)
-        assertTrue(store.authenticateWithPppoe("SL-50", "1133").isSuccess)
+        assertTrue(store.authenticateWithPppoe("SL-50", defaultPin).isSuccess)
+        assertTrue(store.authenticateWithPppoe("SL-50", "1133").isFailure)
+
+        // When no default password is configured, usesDefaultPortalPassword must not hash an empty secret
+        val provisionedSub = store.getLocalSubscribersSnapshot().first { it.subscriberKey == "sl-161" }
+        val unprovisionedSub = provisionedSub.copy(claimToken = "")
+        assertFalse(PppoeDashboardViewModel.usesDefaultPortalPassword(provisionedSub, ""))
+        assertTrue(PppoeDashboardViewModel.usesDefaultPortalPassword(unprovisionedSub, ""))
     }
 
     @Test
@@ -534,10 +550,10 @@ class CustomerPortalLogicTest {
         tempFile.deleteOnExit()
         val store = CustomerLocalBridgeStore(tempFile)
 
-        // Create subscriber directly from Dashboard with default '1133'
+        // Create subscriber directly from Dashboard with an explicit per-subscriber password
         val createdRes = store.upsertLocalSubscriber(
             subscriberId = "jamal_pppoe",
-            pppoePassword = MainPanelDomBridge.defaultPppoePortalPassword(),
+            pppoePassword = "JamalPass99",
             customerName = "Jamal Uddin",
             phoneNumber = "01719000111",
             packageName = "50 Mbps Fiber",
@@ -551,9 +567,10 @@ class CustomerPortalLogicTest {
         assertEquals("jamal_pppoe", created.subscriberId)
         assertEquals(1200L, created.dueAmountBdt)
 
-        // Customer logs in immediately using ID/IP + '1133'
-        val loginRes = store.authenticateWithPppoe("jamal_pppoe", "1133")
+        // Customer logs in immediately using ID/IP + provisioned password (never hardcoded '1133')
+        val loginRes = store.authenticateWithPppoe("jamal_pppoe", "JamalPass99")
         assertTrue(loginRes.isSuccess)
+        assertTrue(store.authenticateWithPppoe("jamal_pppoe", "1133").isFailure)
 
         // Admin marks bill paid -> due becomes 0 and status becomes ACTIVE in both subscriber & profile
         val paidSub = store.markLocalSubscriberPaid(created.subscriberKey)
@@ -593,7 +610,7 @@ class CustomerPortalLogicTest {
             panelCallbackInvoked = true
             store.upsertLocalSubscriber(
                 subscriberId = "sl-201",
-                pppoePassword = MainPanelDomBridge.defaultPppoePortalPassword(),
+                pppoePassword = "ClientPass99",
                 customerName = "Refreshed Client",
                 phoneNumber = "01711223399",
                 packageName = "50 Mbps",
@@ -1299,7 +1316,9 @@ class CustomerPortalLogicTest {
         val dashState = dashboardViewModel.uiState.first { it.totalCount == 0 }
         assertEquals(0, dashState.totalCount)
         assertTrue(dashState.allSubscribers.isEmpty())
-        assertTrue(store.authenticateWithPppoe("SL@25", "1133").isSuccess)
+        // Without explicit per-subscriber provisioning, hardcoded '1133' login must fail
+        assertTrue(store.authenticateWithPppoe("SL@25", "1133").isFailure)
+        assertEquals("", saved.first { it.subscriberId == "SL@25" }.claimToken)
     }
 
     @Test

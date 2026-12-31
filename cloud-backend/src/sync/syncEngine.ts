@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import { syncHealth } from "./syncHealth";
 import { FieldValue, Firestore } from "firebase-admin/firestore";
 import { Messaging } from "firebase-admin/messaging";
@@ -76,6 +77,33 @@ export interface SyncSnapshotDiagnostics {
   lastSuccessfulSnapshotAtMs: number;
 }
 
+export interface ResolvedClaimToken {
+  claimToken: string;
+  hasExistingValidToken: boolean;
+}
+
+/**
+ * Resolves a subscriber's claimToken without falling back to any shared default password.
+ * Existing valid 64-hex claim tokens are preserved verbatim for backward compatibility.
+ * Subscribers without a valid token receive a cryptographically random 64-hex placeholder
+ * (no subscriber_claims entry is created until an admin provisions a per-subscriber password).
+ */
+export function resolveSubscriberClaimToken(existingClaimTokenRaw: unknown): ResolvedClaimToken {
+  const existingClaimToken = String(existingClaimTokenRaw ?? "").trim();
+  if (/^[a-f0-9]{64}$/.test(existingClaimToken)) {
+    return { claimToken: existingClaimToken, hasExistingValidToken: true };
+  }
+  return {
+    claimToken: crypto.randomBytes(32).toString("hex"),
+    hasExistingValidToken: false,
+  };
+}
+
+export interface ClaimProvisioningSummary {
+  preservedExisting: number;
+  pendingAdminProvision: number;
+}
+
 export interface SyncPanelResult {
   syncedCount: number;
   onlineCount: number;
@@ -87,6 +115,7 @@ export interface SyncPanelResult {
   completenessReason: string;
   /** Short, credential-free note from the panel client about why monitoring was incomplete. */
   monitoringNote?: string;
+  claimProvisioning?: ClaimProvisioningSummary;
   snapshotDiagnostics: SyncSnapshotDiagnostics;
 }
 
@@ -543,6 +572,9 @@ export class CloudSyncEngine {
       })),
     ];
 
+    let preservedClaimTokenCount = 0;
+    let pendingAdminProvisionCount = 0;
+
     for (const item of combinedRows) {
       const { row, mon, isMonitoringOnly } = item;
       if (mon) {
@@ -573,12 +605,17 @@ export class CloudSyncEngine {
       );
       const incomingMonTs = mon && mon.observedAtMs > 0 ? mon.observedAtMs : 0;
 
-      const existingClaimToken = String(
-        existingSubSnap.get("claimToken") || globalSubSnap.get("claimToken") || ""
-      ).trim();
-      const resolvedClaimToken = /^[a-f0-9]{64}$/.test(existingClaimToken)
-        ? existingClaimToken
-        : sha256Hex(`${row.subscriberKey}:${process.env.DEFAULT_PPPOE_PORTAL_PASSWORD || "1133"}`);
+      const resolvedClaim = resolveSubscriberClaimToken(
+        existingSubSnap.get("claimToken") || globalSubSnap.get("claimToken")
+      );
+      const resolvedClaimToken = resolvedClaim.claimToken;
+      if (!isMonitoringOnly) {
+        if (resolvedClaim.hasExistingValidToken) {
+          preservedClaimTokenCount += 1;
+        } else {
+          pendingAdminProvisionCount += 1;
+        }
+      }
       const resolvedLinkedUserId = String(
         globalSubSnap.get("linkedUserId") || existingSubSnap.get("linkedUserId") || ""
       );
@@ -687,21 +724,25 @@ export class CloudSyncEngine {
       batch.set(globalSubRef, globalPayload, { merge: true });
       ops += 1;
 
-      if (!isMonitoringOnly) {
+      if (!isMonitoringOnly && resolvedClaim.hasExistingValidToken) {
         const claimRef = this.db.collection("subscriber_claims").doc(resolvedClaimToken);
         const claimSnap = await claimRef.get();
-        const claimPayload: Record<string, unknown> = {
-          subscriberKey: row.subscriberKey,
-          subscriberId: row.subscriberId,
-          linkedUserId: resolvedLinkedUserId,
-          syncedByAdminUid: userId,
-          updatedAt: FieldValue.serverTimestamp(),
-        };
-        if (!claimSnap.exists) {
-          claimPayload.createdAt = FieldValue.serverTimestamp();
+        // Only mirror existing claim index docs or repair docs for already-linked subscribers.
+        // Never create a claimable index entry for an unprovisioned/random token.
+        if (claimSnap.exists || resolvedLinkedUserId.length > 0) {
+          const claimPayload: Record<string, unknown> = {
+            subscriberKey: row.subscriberKey,
+            subscriberId: row.subscriberId,
+            linkedUserId: resolvedLinkedUserId,
+            syncedByAdminUid: userId,
+            updatedAt: FieldValue.serverTimestamp(),
+          };
+          if (!claimSnap.exists) {
+            claimPayload.createdAt = FieldValue.serverTimestamp();
+          }
+          batch.set(claimRef, claimPayload, { merge: true });
+          ops += 1;
         }
-        batch.set(claimRef, claimPayload, { merge: true });
-        ops += 1;
       }
 
       if (ops >= 390) {
@@ -932,6 +973,10 @@ export class CloudSyncEngine {
       monitoringComplete: finalSnapshotComplete,
       completenessReason,
       monitoringNote: String(snapshot.monitoringError || "").slice(0, 900),
+      claimProvisioning: {
+        preservedExisting: preservedClaimTokenCount,
+        pendingAdminProvision: pendingAdminProvisionCount,
+      },
       snapshotDiagnostics: {
         expectedPages: clientExpectedPages,
         pagesFetched: clientPagesFetched,

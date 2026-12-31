@@ -656,6 +656,7 @@ class PppoeDashboardViewModel(
             defaultPassword: String = MainPanelDomBridge.defaultPppoePortalPassword()
         ): Boolean {
             if (subscriber.claimToken.isBlank()) return true
+            if (defaultPassword.isBlank()) return false
             val defaultToken = MainPanelDomBridge.computeClaimToken(
                 subscriberKey = subscriber.subscriberKey,
                 pppoePassword = defaultPassword

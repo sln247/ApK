@@ -91,7 +91,7 @@ internal fun AdminSyncMainPanelTab(
         onSuccess: () -> Unit
     ) -> Unit
 ) {
-    var batchUnclaimedPass by remember { mutableStateOf(MainPanelDomBridge.defaultPppoePortalPassword()) }
+    var batchUnclaimedPass by remember { mutableStateOf("") }
     var showAddForm by remember { mutableStateOf(false) }
     var subscriberPendingDelete by remember { mutableStateOf<SyncedSubscriber?>(null) }
     var showClearAllDialog by remember { mutableStateOf(false) }
@@ -382,7 +382,7 @@ internal fun AdminSyncMainPanelTab(
                     .fillMaxWidth()
                     .clickable {
                         subId = item.subscriberId
-                        pass = if (item.claimToken.isBlank()) MainPanelDomBridge.defaultPppoePortalPassword() else ""
+                        pass = ""
                         custName = item.customerName
                         phone = item.phoneNumber
                         pkg = item.packageName

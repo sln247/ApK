@@ -12,7 +12,8 @@ object MainPanelDomBridge {
     private const val USERNAME_PLACEHOLDER = "YOUR_MAIN_PANEL_USERNAME"
     private const val PASSWORD_PLACEHOLDER = "YOUR_MAIN_PANEL_PASSWORD"
     private const val DEFAULT_PPPOE_PASSWORD_PLACEHOLDER = "YOUR_DEFAULT_PPPOE_PASSWORD"
-    private const val FALLBACK_PPPOE_PORTAL_PIN = "1133"
+    private val CLAIM_TOKEN_HEX_REGEX = Regex("^[a-f0-9]{64}$")
+    private val secureRandom = java.security.SecureRandom()
 
     fun configuredMainPanelCredentials(): Pair<String, String>? {
         val user = BuildConfig.MAIN_PANEL_USERNAME.trim()
@@ -22,12 +23,28 @@ object MainPanelDomBridge {
         return user to pass
     }
 
+    /**
+     * Returns an explicitly configured default portal password, or empty string when unset.
+     * Never falls back to a hardcoded shared PIN.
+     */
     fun defaultPppoePortalPassword(): String {
         val configured = BuildConfig.DEFAULT_PPPOE_PORTAL_PASSWORD.trim()
         if (configured.length in 4..64 && configured != DEFAULT_PPPOE_PASSWORD_PLACEHOLDER) {
             return configured
         }
-        return FALLBACK_PPPOE_PORTAL_PIN
+        return ""
+    }
+
+    fun isValidClaimToken(token: String): Boolean = CLAIM_TOKEN_HEX_REGEX.matches(token.trim())
+
+    /**
+     * Generates a cryptographically random 64-hex unprovisioned placeholder token so Firestore
+     * schema validation succeeds without creating a guessable or claimable credential.
+     */
+    fun generateUnprovisionedClaimToken(): String {
+        val bytes = ByteArray(32)
+        secureRandom.nextBytes(bytes)
+        return bytes.joinToString("") { byte -> "%02x".format(byte) }
     }
 
     fun normalizeSubscriberKey(raw: String): String {

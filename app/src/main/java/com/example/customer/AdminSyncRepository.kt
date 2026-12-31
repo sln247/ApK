@@ -921,7 +921,7 @@ class AdminSyncRepository(
 
     suspend fun syncAutoCapturedSnapshotToCloud(
         snapshot: AutoSyncSnapshot,
-        fallbackPortalPassword: String = MainPanelDomBridge.defaultPppoePortalPassword()
+        fallbackPortalPassword: String = ""
     ): CloudAutoSyncOutcome {
         val currentUser = currentAuth()?.currentUser ?: return CloudAutoSyncOutcome(needsAdminAuth = true)
         if (!verifyAdminStatus(currentUser)) return CloudAutoSyncOutcome(needsAdminAuth = true)
@@ -1154,14 +1154,14 @@ class AdminSyncRepository(
     }
 
     suspend fun syncLocalBridgeToCloud(
-        fallbackPortalPassword: String = MainPanelDomBridge.defaultPppoePortalPassword()
+        fallbackPortalPassword: String = ""
     ): CloudAutoSyncOutcome {
         val store = localStore ?: return CloudAutoSyncOutcome()
         val currentUser = currentAuth()?.currentUser ?: return CloudAutoSyncOutcome(needsAdminAuth = true)
         if (!verifyAdminStatus(currentUser)) return CloudAutoSyncOutcome(needsAdminAuth = true)
         val firestore = currentDb()
             ?: return CloudAutoSyncOutcome(errorMessage = "Firebase Cloud Sync is not configured in this build.")
-        val safeFallback = fallbackPortalPassword.trim().takeIf { it.length in 4..64 } ?: "1133"
+        val safeFallback = fallbackPortalPassword.trim().takeIf { it.length in 4..64 }.orEmpty()
 
         return try {
             val localConfig = store.getIspPublicConfigSnapshot()
@@ -1225,11 +1225,16 @@ class AdminSyncRepository(
                 val existingSnap = existingSubsByKey[key]
                 val subRef = firestore.collection("subscribers").document(key)
                 if (existingSnap == null || !existingSnap.exists()) {
+                    val hasExplicitProvision = sub.claimToken.matches(CLAIM_TOKEN_REGEX) || safeFallback.length in 4..64
                     val claimToken = sub.claimToken.takeIf { it.matches(CLAIM_TOKEN_REGEX) }
-                        ?: MainPanelDomBridge.computeClaimToken(key, safeFallback)
+                        ?: if (safeFallback.length in 4..64) {
+                            MainPanelDomBridge.computeClaimToken(key, safeFallback)
+                        } else {
+                            MainPanelDomBridge.generateUnprovisionedClaimToken()
+                        }
                     val claimRef = firestore.collection("subscriber_claims").document(claimToken)
                     val claimExists = existingClaimsByToken[claimToken]?.exists() == true
-                    if (!claimExists) {
+                    if (hasExplicitProvision && !claimExists) {
                         ops += { batch ->
                             batch.set(
                                 claimRef,
@@ -1291,9 +1296,19 @@ class AdminSyncRepository(
                 } else {
                     val existingClaim = existingSnap.getString("claimToken").orEmpty()
                     val existingLinkedUid = existingSnap.getString("linkedUserId").orEmpty()
+                    val hasExistingValidClaim = existingClaim.matches(CLAIM_TOKEN_REGEX)
+                    val hasIncomingValidClaim = sub.claimToken.matches(CLAIM_TOKEN_REGEX)
+                    val shouldCreateMissingClaim =
+                        (hasExistingValidClaim && existingLinkedUid.isNotBlank()) ||
+                            (!hasExistingValidClaim && hasIncomingValidClaim) ||
+                            safeFallback.length in 4..64
                     val claimToken = existingClaim.takeIf { it.matches(CLAIM_TOKEN_REGEX) }
                         ?: sub.claimToken.takeIf { it.matches(CLAIM_TOKEN_REGEX) }
-                        ?: MainPanelDomBridge.computeClaimToken(key, safeFallback)
+                        ?: if (safeFallback.length in 4..64) {
+                            MainPanelDomBridge.computeClaimToken(key, safeFallback)
+                        } else {
+                            MainPanelDomBridge.generateUnprovisionedClaimToken()
+                        }
                     val claimRef = firestore.collection("subscriber_claims").document(claimToken)
                     val claimExists = existingClaimsByToken[claimToken]?.exists() == true
                     val localSeconds = sub.updatedAt?.seconds ?: 0L
@@ -1335,8 +1350,9 @@ class AdminSyncRepository(
                         existingClaim != claimToken ||
                         shouldUpdateFields
 
-                    if (!claimExists || needsSubUpdate) {
-                        if (!claimExists) {
+                    val needsClaimCreate = !claimExists && shouldCreateMissingClaim
+                    if (needsClaimCreate || needsSubUpdate) {
+                        if (needsClaimCreate) {
                             ops += { batch ->
                                 batch.set(
                                     claimRef,
@@ -1490,7 +1506,11 @@ class AdminSyncRepository(
         val ops = mutableListOf<(com.google.firebase.firestore.WriteBatch) -> Unit>()
         val claimRef = firestore.collection("subscriber_claims").document(chosenToken)
         val claimSnap = existingClaimsByToken[chosenToken]
-        if (claimSnap == null || !claimSnap.exists()) {
+        val canCreateMissingClaim =
+            (!explicitPass.isNullOrBlank() && explicitPass.length in 4..64) ||
+                fallbackPass.length in 4..64 ||
+                existingLinkedUid.isNotBlank()
+        if ((claimSnap == null || !claimSnap.exists()) && canCreateMissingClaim) {
             ops += { batch ->
                 batch.set(
                     claimRef,
@@ -1504,7 +1524,7 @@ class AdminSyncRepository(
                     )
                 )
             }
-        } else if (claimSnap.getString("linkedUserId").orEmpty() != existingLinkedUid && existingLinkedUid.isNotBlank()) {
+        } else if (claimSnap != null && claimSnap.exists() && claimSnap.getString("linkedUserId").orEmpty() != existingLinkedUid && existingLinkedUid.isNotBlank()) {
             ops += { batch ->
                 batch.update(
                     claimRef,
@@ -1820,23 +1840,30 @@ class AdminSyncRepository(
                 }
                 subRef.update(updates).await()
             } else if (updatedLocal != null) {
-                upsertSyncedSubscriber(
-                    subscriberId = updatedLocal.subscriberId,
-                    pppoePassword = MainPanelDomBridge.defaultPppoePortalPassword(),
-                    customerName = updatedLocal.customerName,
-                    phoneNumber = updatedLocal.phoneNumber,
-                    packageName = updatedLocal.packageName,
-                    monthlyFeeBdt = updatedLocal.monthlyFeeBdt,
-                    dueAmountBdt = 0L,
-                    billingCycle = updatedLocal.billingCycle,
-                    connectionStatus = ConnectionStatus.ACTIVE,
-                    rawPanelStatus = updatedLocal.rawPanelStatus,
-                    zoneArea = updatedLocal.zoneArea,
-                    subZoneBox = updatedLocal.subZoneBox,
-                    connectionType = updatedLocal.connectionType,
-                    ipAddress = updatedLocal.ipAddress,
-                    macAddress = updatedLocal.macAddress
-                )
+                val configuredPassword = MainPanelDomBridge.defaultPppoePortalPassword()
+                if (configuredPassword.length in 4..64) {
+                    upsertSyncedSubscriber(
+                        subscriberId = updatedLocal.subscriberId,
+                        pppoePassword = configuredPassword,
+                        customerName = updatedLocal.customerName,
+                        phoneNumber = updatedLocal.phoneNumber,
+                        packageName = updatedLocal.packageName,
+                        monthlyFeeBdt = updatedLocal.monthlyFeeBdt,
+                        dueAmountBdt = 0L,
+                        billingCycle = updatedLocal.billingCycle,
+                        connectionStatus = ConnectionStatus.ACTIVE,
+                        rawPanelStatus = updatedLocal.rawPanelStatus,
+                        zoneArea = updatedLocal.zoneArea,
+                        subZoneBox = updatedLocal.subZoneBox,
+                        connectionType = updatedLocal.connectionType,
+                        ipAddress = updatedLocal.ipAddress,
+                        macAddress = updatedLocal.macAddress
+                    ).getOrThrow()
+                } else {
+                    throw IllegalStateException(
+                        "Subscriber is not provisioned in cloud yet. Set a per-subscriber portal password before syncing."
+                    )
+                }
             }
         }
         Unit
@@ -2291,7 +2318,7 @@ class AdminSyncRepository(
         bkashNumber: String = "",
         nagadNumber: String = "",
         rocketNumber: String = "",
-        fallbackPortalPassword: String = MainPanelDomBridge.defaultPppoePortalPassword(),
+        fallbackPortalPassword: String = "",
         includeAtomicPppoeUsers: Boolean = true
     ): CloudAutoSyncOutcome {
         val authoritativeSnapshot = AutoSyncSnapshot(

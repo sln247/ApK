@@ -32,9 +32,6 @@ object CustomerPppoeAuthHelper {
         }
 
         val store = CustomerLocalBridgeStore.getInstance(context)
-        if (store.getLocalSubscribersSnapshot().any { it.claimToken.isBlank() }) {
-            store.applyPortalPasswordToUnclaimed(MainPanelDomBridge.defaultPppoePortalPassword())
-        }
         val endpoint = BuildConfig.CUSTOMER_AUTH_URL.trim()
 
         if (endpoint.isNotBlank()) {

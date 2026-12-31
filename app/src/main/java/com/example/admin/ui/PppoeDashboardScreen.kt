@@ -636,25 +636,27 @@ private fun DashboardUserListContent(
             }
         }
 
-        item(key = "default_password_card") {
-            DefaultCustomerPasswordBanner(
-                defaultPassword = uiState.defaultPortalPassword,
-                isRevealed = showDefaultPinGlobally,
-                onToggleReveal = { showDefaultPinGloballyState.value = !showDefaultPinGlobally },
-                onCopyPassword = {
-                    copyToClipboard(
-                        context = context,
-                        label = "Default PPPoE Password",
-                        text = uiState.defaultPortalPassword
-                    )
-                    onShowMessage(
-                        context.getString(
-                            R.string.dashboard_copied_password,
-                            uiState.defaultPortalPassword
+        if (uiState.defaultPortalPassword.isNotBlank()) {
+            item(key = "default_password_card") {
+                DefaultCustomerPasswordBanner(
+                    defaultPassword = uiState.defaultPortalPassword,
+                    isRevealed = showDefaultPinGlobally,
+                    onToggleReveal = { showDefaultPinGloballyState.value = !showDefaultPinGlobally },
+                    onCopyPassword = {
+                        copyToClipboard(
+                            context = context,
+                            label = "Default PPPoE Password",
+                            text = uiState.defaultPortalPassword
                         )
-                    )
-                }
-            )
+                        onShowMessage(
+                            context.getString(
+                                R.string.dashboard_copied_password,
+                                uiState.defaultPortalPassword
+                            )
+                        )
+                    }
+                )
+            }
         }
 
         item(key = "kpi_strip") {
