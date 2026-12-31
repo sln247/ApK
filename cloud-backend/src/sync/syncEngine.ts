@@ -931,7 +931,7 @@ export class CloudSyncEngine {
       unmonitoredCount,
       monitoringComplete: finalSnapshotComplete,
       completenessReason,
-      monitoringNote: String(snapshot.monitoringError || "").slice(0, 600),
+      monitoringNote: String(snapshot.monitoringError || "").slice(0, 900),
       snapshotDiagnostics: {
         expectedPages: clientExpectedPages,
         pagesFetched: clientPagesFetched,
