@@ -104,6 +104,8 @@ import androidx.swiperefreshlayout.widget.SwipeRefreshLayout
 import com.example.R
 import com.example.admin.PanelRefreshOutcome
 import com.example.admin.PppoeAccountFilter
+import com.example.admin.AccountStatusFilter
+import com.example.admin.MonitoringStatusFilter
 import com.example.admin.PppoeDashboardUiState
 import com.example.admin.PppoeDashboardViewModel
 import com.example.customer.AdminSyncRepository
@@ -208,6 +210,12 @@ fun PppoeDashboardScreen(
                 viewModel.clearSearch()
             },
             onSelectFilter = viewModel::selectAccountFilter,
+            onSelectAccountFilter = viewModel::selectAccountStatusFilter,
+            onSelectMonitoringFilter = viewModel::selectMonitoringStatusFilter,
+            onClearAllFilters = {
+                focusManager.clearFocus(force = true)
+                viewModel.clearAllFilters()
+            },
             onRefreshFromPanel = triggerPanelRefresh,
             onAddUser = {
                 focusManager.clearFocus(force = true)
@@ -279,6 +287,8 @@ fun PppoeDashboardScreen(
                 onRequestScreenShare = viewModel::requestScreenShare,
                 onOpenScreenViewer = viewModel::openScreenViewer,
                 onSelectFilter = viewModel::selectAccountFilter,
+                onSelectAccountFilter = viewModel::selectAccountStatusFilter,
+                onSelectMonitoringFilter = viewModel::selectMonitoringStatusFilter,
                 onShowMessage = onShowMessage
             )
         }
@@ -442,6 +452,8 @@ private fun DashboardUserListContent(
     onRequestScreenShare: (SyncedSubscriber) -> Unit,
     onOpenScreenViewer: (String) -> Unit,
     onSelectFilter: (PppoeAccountFilter) -> Unit,
+    onSelectAccountFilter: (AccountStatusFilter) -> Unit = {},
+    onSelectMonitoringFilter: (MonitoringStatusFilter) -> Unit = {},
     onShowMessage: (String) -> Unit
 ) {
     val context = LocalContext.current
@@ -662,7 +674,9 @@ private fun DashboardUserListContent(
         item(key = "kpi_strip") {
             DashboardMetricsStrip(
                 uiState = uiState,
-                onSelectFilter = onSelectFilter
+                onSelectFilter = onSelectFilter,
+                onSelectAccountFilter = onSelectAccountFilter,
+                onSelectMonitoringFilter = onSelectMonitoringFilter
             )
         }
 
@@ -770,11 +784,16 @@ private fun DashboardUserListContent(
                     .fillMaxWidth()
                     .padding(top = 4.dp)
             ) {
+                val hasFilterActive = uiState.searchQuery.isNotBlank() ||
+                    uiState.selectedAccountFilter != AccountStatusFilter.ALL ||
+                    uiState.selectedMonitoringFilter != MonitoringStatusFilter.ALL ||
+                    uiState.selectedFilter != PppoeAccountFilter.ALL
+
                 Text(
                     text = when {
                         !uiState.hasSubscriberSnapshot ->
                             stringResource(R.string.dashboard_snapshot_awaiting_subtitle)
-                        uiState.searchQuery.isBlank() && uiState.selectedFilter == PppoeAccountFilter.ALL ->
+                        !hasFilterActive ->
                             stringResource(R.string.dashboard_all_accounts_count, uiState.filteredSubscribers.size)
                         else ->
                             stringResource(
@@ -788,7 +807,7 @@ private fun DashboardUserListContent(
                     fontWeight = FontWeight.Bold
                 )
 
-                if (uiState.searchQuery.isNotBlank() || uiState.selectedFilter != PppoeAccountFilter.ALL) {
+                if (hasFilterActive) {
                     Text(
                         text = stringResource(R.string.dashboard_clear_filters),
                         style = MaterialTheme.typography.labelLarge,
@@ -980,6 +999,9 @@ private fun DashboardHeaderWithSearch(
     onSearchQueryChange: (String) -> Unit,
     onClearSearch: () -> Unit,
     onSelectFilter: (PppoeAccountFilter) -> Unit,
+    onSelectAccountFilter: (AccountStatusFilter) -> Unit = {},
+    onSelectMonitoringFilter: (MonitoringStatusFilter) -> Unit = {},
+    onClearAllFilters: () -> Unit = {},
     onRefreshFromPanel: () -> Unit,
     onAddUser: () -> Unit,
     onOpenNotices: () -> Unit,
@@ -1203,64 +1225,154 @@ private fun DashboardHeaderWithSearch(
 
         Spacer(modifier = Modifier.height(10.dp))
 
+        // Row 1: Account Status Chips
         LazyRow(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             modifier = Modifier
                 .fillMaxWidth()
-                .testTag("dashboard_filter_row")
+                .testTag("dashboard_account_filter_row")
         ) {
             item {
                 DashboardFilterChip(
-                    label = stringResource(R.string.dashboard_filter_all, uiState.totalCount),
-                    selected = uiState.selectedFilter == PppoeAccountFilter.ALL,
+                    label = stringResource(R.string.dashboard_filter_all_accounts, uiState.totalCount),
+                    selected = uiState.selectedAccountFilter == AccountStatusFilter.ALL,
                     accentColor = PureWhite,
-                    onClick = { onSelectFilter(PppoeAccountFilter.ALL) },
-                    testTag = "dashboard_filter_all"
+                    onClick = {
+                        onSelectAccountFilter(AccountStatusFilter.ALL)
+                        if (uiState.selectedMonitoringFilter == MonitoringStatusFilter.ALL) {
+                            onSelectFilter(PppoeAccountFilter.ALL)
+                        }
+                    },
+                    testTag = "dashboard_filter_account_all"
                 )
             }
             item {
                 DashboardFilterChip(
-                    label = stringResource(R.string.dashboard_filter_active, uiState.activeCount),
-                    selected = uiState.selectedFilter == PppoeAccountFilter.ACTIVE,
+                    label = stringResource(R.string.dashboard_filter_active, uiState.accountActiveCount),
+                    selected = uiState.selectedAccountFilter == AccountStatusFilter.ACTIVE,
                     accentColor = StatusSuccess,
-                    onClick = { onSelectFilter(PppoeAccountFilter.ACTIVE) },
-                    testTag = "dashboard_filter_active"
-                )
-            }
-            item {
-                DashboardFilterChip(
-                    label = stringResource(R.string.dashboard_filter_offline, uiState.offlineCount),
-                    selected = uiState.selectedFilter == PppoeAccountFilter.OFFLINE,
-                    accentColor = StatusWarning,
-                    onClick = { onSelectFilter(PppoeAccountFilter.OFFLINE) },
-                    testTag = "dashboard_filter_offline"
-                )
-            }
-            item {
-                DashboardFilterChip(
-                    label = stringResource(R.string.dashboard_filter_suspended, uiState.suspendedCount),
-                    selected = uiState.selectedFilter == PppoeAccountFilter.SUSPENDED,
-                    accentColor = StatusError,
-                    onClick = { onSelectFilter(PppoeAccountFilter.SUSPENDED) },
-                    testTag = "dashboard_filter_suspended"
-                )
-            }
-            item {
-                DashboardFilterChip(
-                    label = stringResource(R.string.dashboard_filter_expired, uiState.expiredCount),
-                    selected = uiState.selectedFilter == PppoeAccountFilter.EXPIRED,
-                    accentColor = StatusWarning,
-                    onClick = { onSelectFilter(PppoeAccountFilter.EXPIRED) },
-                    testTag = "dashboard_filter_expired"
+                    onClick = {
+                        onSelectAccountFilter(AccountStatusFilter.ACTIVE)
+                    },
+                    testTag = "dashboard_filter_account_active"
                 )
             }
             item {
                 DashboardFilterChip(
                     label = stringResource(R.string.dashboard_filter_due, uiState.dueCount),
-                    selected = uiState.selectedFilter == PppoeAccountFilter.DUE,
+                    selected = uiState.selectedAccountFilter == AccountStatusFilter.DUE,
                     accentColor = CyanAccent,
-                    onClick = { onSelectFilter(PppoeAccountFilter.DUE) },
-                    testTag = "dashboard_filter_due"
+                    onClick = {
+                        onSelectAccountFilter(AccountStatusFilter.DUE)
+                        onSelectFilter(PppoeAccountFilter.DUE)
+                    },
+                    testTag = "dashboard_filter_account_due"
+                )
+            }
+            item {
+                DashboardFilterChip(
+                    label = stringResource(R.string.dashboard_filter_suspended, uiState.suspendedCount),
+                    selected = uiState.selectedAccountFilter == AccountStatusFilter.SUSPENDED,
+                    accentColor = StatusError,
+                    onClick = {
+                        onSelectAccountFilter(AccountStatusFilter.SUSPENDED)
+                        onSelectFilter(PppoeAccountFilter.SUSPENDED)
+                    },
+                    testTag = "dashboard_filter_account_suspended"
+                )
+            }
+            item {
+                DashboardFilterChip(
+                    label = stringResource(R.string.dashboard_filter_expired, uiState.expiredCount),
+                    selected = uiState.selectedAccountFilter == AccountStatusFilter.EXPIRED,
+                    accentColor = StatusWarning,
+                    onClick = {
+                        onSelectAccountFilter(AccountStatusFilter.EXPIRED)
+                        onSelectFilter(PppoeAccountFilter.EXPIRED)
+                    },
+                    testTag = "dashboard_filter_account_expired"
+                )
+            }
+            item {
+                DashboardFilterChip(
+                    label = stringResource(R.string.dashboard_filter_unknown, uiState.accountUnknownCount),
+                    selected = uiState.selectedAccountFilter == AccountStatusFilter.UNKNOWN,
+                    accentColor = PureWhite.copy(alpha = 0.7f),
+                    onClick = {
+                        onSelectAccountFilter(AccountStatusFilter.UNKNOWN)
+                    },
+                    testTag = "dashboard_filter_account_unknown"
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.height(6.dp))
+
+        // Row 2: Monitoring Status Chips
+        LazyRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("dashboard_monitoring_filter_row")
+        ) {
+            item {
+                DashboardFilterChip(
+                    label = stringResource(R.string.dashboard_filter_all_monitoring, uiState.totalCount),
+                    selected = uiState.selectedMonitoringFilter == MonitoringStatusFilter.ALL,
+                    accentColor = PureWhite,
+                    onClick = {
+                        onSelectMonitoringFilter(MonitoringStatusFilter.ALL)
+                        if (uiState.selectedAccountFilter == AccountStatusFilter.ALL) {
+                            onSelectFilter(PppoeAccountFilter.ALL)
+                        }
+                    },
+                    testTag = "dashboard_filter_monitoring_all"
+                )
+            }
+            item {
+                DashboardFilterChip(
+                    label = stringResource(R.string.dashboard_filter_online, uiState.onlineCount),
+                    selected = uiState.selectedMonitoringFilter == MonitoringStatusFilter.ONLINE,
+                    accentColor = StatusSuccess,
+                    onClick = {
+                        onSelectMonitoringFilter(MonitoringStatusFilter.ONLINE)
+                        onSelectFilter(PppoeAccountFilter.ACTIVE)
+                    },
+                    testTag = "dashboard_filter_monitoring_online"
+                )
+            }
+            item {
+                DashboardFilterChip(
+                    label = stringResource(R.string.dashboard_filter_offline, uiState.offlineCount),
+                    selected = uiState.selectedMonitoringFilter == MonitoringStatusFilter.OFFLINE,
+                    accentColor = StatusWarning,
+                    onClick = {
+                        onSelectMonitoringFilter(MonitoringStatusFilter.OFFLINE)
+                        onSelectFilter(PppoeAccountFilter.OFFLINE)
+                    },
+                    testTag = "dashboard_filter_monitoring_offline"
+                )
+            }
+            item {
+                DashboardFilterChip(
+                    label = stringResource(R.string.dashboard_filter_unmonitored, uiState.unmonitoredTotalCount),
+                    selected = uiState.selectedMonitoringFilter == MonitoringStatusFilter.UNMONITORED,
+                    accentColor = PureWhite.copy(alpha = 0.7f),
+                    onClick = {
+                        onSelectMonitoringFilter(MonitoringStatusFilter.UNMONITORED)
+                    },
+                    testTag = "dashboard_filter_monitoring_unmonitored"
+                )
+            }
+            item {
+                DashboardFilterChip(
+                    label = stringResource(R.string.dashboard_filter_unknown, uiState.monitoringUnknownCount),
+                    selected = uiState.selectedMonitoringFilter == MonitoringStatusFilter.UNKNOWN,
+                    accentColor = PureWhite.copy(alpha = 0.7f),
+                    onClick = {
+                        onSelectMonitoringFilter(MonitoringStatusFilter.UNKNOWN)
+                    },
+                    testTag = "dashboard_filter_monitoring_unknown"
                 )
             }
         }
@@ -1426,7 +1538,9 @@ private fun DefaultCustomerPasswordBanner(
 @Composable
 private fun DashboardMetricsStrip(
     uiState: PppoeDashboardUiState,
-    onSelectFilter: (PppoeAccountFilter) -> Unit
+    onSelectFilter: (PppoeAccountFilter) -> Unit,
+    onSelectAccountFilter: (AccountStatusFilter) -> Unit = {},
+    onSelectMonitoringFilter: (MonitoringStatusFilter) -> Unit = {}
 ) {
     Column(
         verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -1441,17 +1555,24 @@ private fun DashboardMetricsStrip(
                 label = stringResource(R.string.dashboard_kpi_total),
                 value = if (showConfirmedTotals) uiState.totalCount.toString() else "—",
                 accentColor = RoyalBlue,
-                selected = uiState.selectedFilter == PppoeAccountFilter.ALL,
-                onClick = { onSelectFilter(PppoeAccountFilter.ALL) },
+                selected = uiState.selectedAccountFilter == AccountStatusFilter.ALL && uiState.selectedMonitoringFilter == MonitoringStatusFilter.ALL,
+                onClick = {
+                    onSelectAccountFilter(AccountStatusFilter.ALL)
+                    onSelectMonitoringFilter(MonitoringStatusFilter.ALL)
+                    onSelectFilter(PppoeAccountFilter.ALL)
+                },
                 testTag = "dashboard_kpi_total_tile",
                 modifier = Modifier.weight(1f)
             )
             DashboardKpiTile(
                 label = stringResource(R.string.dashboard_kpi_active),
-                value = if (uiState.hasMonitoringData) uiState.activeCount.toString() else "—",
+                value = if (uiState.hasMonitoringData) uiState.onlineCount.toString() else "—",
                 accentColor = StatusSuccess,
-                selected = uiState.selectedFilter == PppoeAccountFilter.ACTIVE,
-                onClick = { onSelectFilter(PppoeAccountFilter.ACTIVE) },
+                selected = uiState.selectedMonitoringFilter == MonitoringStatusFilter.ONLINE || uiState.selectedFilter == PppoeAccountFilter.ACTIVE,
+                onClick = {
+                    onSelectMonitoringFilter(MonitoringStatusFilter.ONLINE)
+                    onSelectFilter(PppoeAccountFilter.ACTIVE)
+                },
                 testTag = "dashboard_kpi_active_tile",
                 modifier = Modifier.weight(1f)
             )
@@ -1459,8 +1580,11 @@ private fun DashboardMetricsStrip(
                 label = stringResource(R.string.dashboard_kpi_offline),
                 value = if (uiState.hasMonitoringData) uiState.offlineCount.toString() else "—",
                 accentColor = if (uiState.offlineCount > 0) StatusWarning else StatusSuccess,
-                selected = uiState.selectedFilter == PppoeAccountFilter.OFFLINE,
-                onClick = { onSelectFilter(PppoeAccountFilter.OFFLINE) },
+                selected = uiState.selectedMonitoringFilter == MonitoringStatusFilter.OFFLINE || uiState.selectedFilter == PppoeAccountFilter.OFFLINE,
+                onClick = {
+                    onSelectMonitoringFilter(MonitoringStatusFilter.OFFLINE)
+                    onSelectFilter(PppoeAccountFilter.OFFLINE)
+                },
                 testTag = "dashboard_kpi_offline_tile",
                 modifier = Modifier.weight(1f)
             )
@@ -1473,8 +1597,11 @@ private fun DashboardMetricsStrip(
                 label = stringResource(R.string.dashboard_kpi_suspended),
                 value = if (showConfirmedTotals) uiState.suspendedCount.toString() else "—",
                 accentColor = if (uiState.suspendedCount > 0) StatusError else StatusSuccess,
-                selected = uiState.selectedFilter == PppoeAccountFilter.SUSPENDED,
-                onClick = { onSelectFilter(PppoeAccountFilter.SUSPENDED) },
+                selected = uiState.selectedAccountFilter == AccountStatusFilter.SUSPENDED || uiState.selectedFilter == PppoeAccountFilter.SUSPENDED,
+                onClick = {
+                    onSelectAccountFilter(AccountStatusFilter.SUSPENDED)
+                    onSelectFilter(PppoeAccountFilter.SUSPENDED)
+                },
                 testTag = "dashboard_kpi_suspended_tile",
                 modifier = Modifier.weight(1f)
             )
@@ -1482,8 +1609,11 @@ private fun DashboardMetricsStrip(
                 label = stringResource(R.string.dashboard_kpi_expired),
                 value = if (showConfirmedTotals) uiState.expiredCount.toString() else "—",
                 accentColor = if (uiState.expiredCount > 0) StatusWarning else StatusSuccess,
-                selected = uiState.selectedFilter == PppoeAccountFilter.EXPIRED,
-                onClick = { onSelectFilter(PppoeAccountFilter.EXPIRED) },
+                selected = uiState.selectedAccountFilter == AccountStatusFilter.EXPIRED || uiState.selectedFilter == PppoeAccountFilter.EXPIRED,
+                onClick = {
+                    onSelectAccountFilter(AccountStatusFilter.EXPIRED)
+                    onSelectFilter(PppoeAccountFilter.EXPIRED)
+                },
                 testTag = "dashboard_kpi_expired_tile",
                 modifier = Modifier.weight(1f)
             )
@@ -1491,8 +1621,11 @@ private fun DashboardMetricsStrip(
                 label = stringResource(R.string.dashboard_kpi_total_due),
                 value = if (showConfirmedTotals) "৳${uiState.totalDueBdt}" else "—",
                 accentColor = if (uiState.totalDueBdt > 0L) StatusWarning else StatusSuccess,
-                selected = uiState.selectedFilter == PppoeAccountFilter.DUE,
-                onClick = { onSelectFilter(PppoeAccountFilter.DUE) },
+                selected = uiState.selectedAccountFilter == AccountStatusFilter.DUE || uiState.selectedFilter == PppoeAccountFilter.DUE,
+                onClick = {
+                    onSelectAccountFilter(AccountStatusFilter.DUE)
+                    onSelectFilter(PppoeAccountFilter.DUE)
+                },
                 testTag = "dashboard_kpi_due_tile",
                 modifier = Modifier.weight(1f)
             )
@@ -1505,8 +1638,10 @@ private fun DashboardMetricsStrip(
                 label = stringResource(R.string.dashboard_kpi_unknown),
                 value = if (uiState.hasMonitoringData) uiState.unknownCount.toString() else "—",
                 accentColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                selected = false,
-                onClick = null,
+                selected = uiState.selectedMonitoringFilter == MonitoringStatusFilter.UNKNOWN,
+                onClick = {
+                    onSelectMonitoringFilter(MonitoringStatusFilter.UNKNOWN)
+                },
                 testTag = "dashboard_kpi_unknown_tile",
                 modifier = Modifier.weight(1f)
             )
@@ -1515,7 +1650,9 @@ private fun DashboardMetricsStrip(
                 value = if (uiState.hasMonitoringData) uiState.totalMonitoredCount.toString() else "—",
                 accentColor = RoyalBlue,
                 selected = false,
-                onClick = null,
+                onClick = {
+                    onSelectMonitoringFilter(MonitoringStatusFilter.ALL)
+                },
                 testTag = "dashboard_kpi_total_monitored_tile",
                 modifier = Modifier.weight(1f)
             )
@@ -1523,8 +1660,10 @@ private fun DashboardMetricsStrip(
                 label = stringResource(R.string.dashboard_kpi_unmonitored),
                 value = if (showConfirmedTotals) (uiState.unmonitoredCount + uiState.staleCount).toString() else "—",
                 accentColor = if (uiState.staleCount > 0) StatusWarning else MaterialTheme.colorScheme.onSurfaceVariant,
-                selected = false,
-                onClick = null,
+                selected = uiState.selectedMonitoringFilter == MonitoringStatusFilter.UNMONITORED,
+                onClick = {
+                    onSelectMonitoringFilter(MonitoringStatusFilter.UNMONITORED)
+                },
                 testTag = "dashboard_kpi_unmonitored_tile",
                 modifier = Modifier.weight(1f)
             )

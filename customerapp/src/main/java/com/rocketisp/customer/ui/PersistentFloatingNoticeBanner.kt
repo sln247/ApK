@@ -183,7 +183,7 @@ fun PersistentFloatingNoticeBanner(
                     IconButton(
                         onClick = { expanded = !expanded },
                         modifier = Modifier
-                            .size(32.dp)
+                            .size(48.dp)
                             .testTag("notice_banner_expand_button")
                     ) {
                         Icon(
@@ -200,7 +200,7 @@ fun PersistentFloatingNoticeBanner(
                                     selectedIndex = if (safeIndex == 0) activeList.lastIndex else safeIndex - 1
                                 },
                                 modifier = Modifier
-                                    .size(32.dp)
+                                    .size(48.dp)
                                     .testTag("notice_banner_prev_button")
                             ) {
                                 Icon(
@@ -215,7 +215,7 @@ fun PersistentFloatingNoticeBanner(
                                     selectedIndex = (safeIndex + 1) % activeList.size
                                 },
                                 modifier = Modifier
-                                    .size(32.dp)
+                                    .size(48.dp)
                                     .testTag("notice_banner_next_button")
                             ) {
                                 Icon(

@@ -35,6 +35,23 @@ import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Locale
 
+enum class AccountStatusFilter(val label: String) {
+    ALL("All Accounts"),
+    ACTIVE("Active"),
+    DUE("Bill Due"),
+    SUSPENDED("Suspended"),
+    EXPIRED("Expired"),
+    UNKNOWN("Unknown")
+}
+
+enum class MonitoringStatusFilter(val label: String) {
+    ALL("All Monitoring"),
+    ONLINE("Online"),
+    OFFLINE("Offline"),
+    UNKNOWN("Unknown"),
+    UNMONITORED("Unmonitored")
+}
+
 enum class PppoeAccountFilter(val label: String) {
     ALL("All"),
     ACTIVE("Active"),
@@ -53,18 +70,26 @@ data class PanelRefreshOutcome(
 data class PppoeDashboardUiState(
     val searchQuery: String = "",
     val selectedFilter: PppoeAccountFilter = PppoeAccountFilter.ALL,
+    val selectedAccountFilter: AccountStatusFilter = AccountStatusFilter.ALL,
+    val selectedMonitoringFilter: MonitoringStatusFilter = MonitoringStatusFilter.ALL,
     val allSubscribers: List<SyncedSubscriber> = emptyList(),
     val filteredSubscribers: List<SyncedSubscriber> = emptyList(),
     val totalCount: Int = 0,
+    val matchingCount: Int = 0,
+    val accountActiveCount: Int = 0,
+    val dueCount: Int = 0,
+    val suspendedCount: Int = 0,
+    val expiredCount: Int = 0,
+    val accountUnknownCount: Int = 0,
     val activeCount: Int = 0,
+    val onlineCount: Int = activeCount,
     val offlineCount: Int = 0,
     val unknownCount: Int = 0,
     val totalMonitoredCount: Int = 0,
     val unmonitoredCount: Int = 0,
     val staleCount: Int = 0,
-    val dueCount: Int = 0,
-    val suspendedCount: Int = 0,
-    val expiredCount: Int = 0,
+    val unmonitoredTotalCount: Int = unmonitoredCount + staleCount,
+    val monitoringUnknownCount: Int = unknownCount,
     val hasSubscriberSnapshot: Boolean = false,
     val isSnapshotAwaitingData: Boolean = true,
     val isSnapshotPartialOrStale: Boolean = false,
@@ -93,6 +118,12 @@ class PppoeDashboardViewModel(
 
     private val _selectedFilter = MutableStateFlow(PppoeAccountFilter.ALL)
     val selectedFilter: StateFlow<PppoeAccountFilter> = _selectedFilter.asStateFlow()
+
+    private val _selectedAccountFilter = MutableStateFlow(AccountStatusFilter.ALL)
+    val selectedAccountFilter: StateFlow<AccountStatusFilter> = _selectedAccountFilter.asStateFlow()
+
+    private val _selectedMonitoringFilter = MutableStateFlow(MonitoringStatusFilter.ALL)
+    val selectedMonitoringFilter: StateFlow<MonitoringStatusFilter> = _selectedMonitoringFilter.asStateFlow()
 
     private val _isBusy = MutableStateFlow(false)
     val isBusy: StateFlow<Boolean> = _isBusy.asStateFlow()
@@ -127,12 +158,16 @@ class PppoeDashboardViewModel(
     val uiState: StateFlow<PppoeDashboardUiState> = combine(
         panelSnapshotFlow,
         _searchQuery,
+        _selectedAccountFilter,
+        _selectedMonitoringFilter,
         _selectedFilter
-    ) { snapshotState, query, accountFilter ->
+    ) { snapshotState, query, accountFilter, monitoringFilter, legacyFilter ->
         buildDashboardUiState(
             snapshotState = snapshotState,
             query = query,
             accountFilter = accountFilter,
+            monitoringFilter = monitoringFilter,
+            legacyFilter = legacyFilter,
             defaultPassword = defaultPassword,
             nowMillis = System.currentTimeMillis()
         )
@@ -277,8 +312,51 @@ class PppoeDashboardViewModel(
     }
 
     fun selectAccountFilter(filter: PppoeAccountFilter) {
-        _selectedFilter.value = if (filter != PppoeAccountFilter.ALL && _selectedFilter.value == filter) {
+        val next = if (filter != PppoeAccountFilter.ALL && _selectedFilter.value == filter) {
             PppoeAccountFilter.ALL
+        } else {
+            filter
+        }
+        _selectedFilter.value = next
+        when (next) {
+            PppoeAccountFilter.ALL -> {
+                _selectedAccountFilter.value = AccountStatusFilter.ALL
+                _selectedMonitoringFilter.value = MonitoringStatusFilter.ALL
+            }
+            PppoeAccountFilter.ACTIVE -> {
+                _selectedAccountFilter.value = AccountStatusFilter.ALL
+                _selectedMonitoringFilter.value = MonitoringStatusFilter.ONLINE
+            }
+            PppoeAccountFilter.OFFLINE -> {
+                _selectedAccountFilter.value = AccountStatusFilter.ALL
+                _selectedMonitoringFilter.value = MonitoringStatusFilter.OFFLINE
+            }
+            PppoeAccountFilter.SUSPENDED -> {
+                _selectedAccountFilter.value = AccountStatusFilter.SUSPENDED
+                _selectedMonitoringFilter.value = MonitoringStatusFilter.ALL
+            }
+            PppoeAccountFilter.EXPIRED -> {
+                _selectedAccountFilter.value = AccountStatusFilter.EXPIRED
+                _selectedMonitoringFilter.value = MonitoringStatusFilter.ALL
+            }
+            PppoeAccountFilter.DUE -> {
+                _selectedAccountFilter.value = AccountStatusFilter.DUE
+                _selectedMonitoringFilter.value = MonitoringStatusFilter.ALL
+            }
+        }
+    }
+
+    fun selectAccountStatusFilter(filter: AccountStatusFilter) {
+        _selectedAccountFilter.value = if (filter != AccountStatusFilter.ALL && _selectedAccountFilter.value == filter) {
+            AccountStatusFilter.ALL
+        } else {
+            filter
+        }
+    }
+
+    fun selectMonitoringStatusFilter(filter: MonitoringStatusFilter) {
+        _selectedMonitoringFilter.value = if (filter != MonitoringStatusFilter.ALL && _selectedMonitoringFilter.value == filter) {
+            MonitoringStatusFilter.ALL
         } else {
             filter
         }
@@ -287,6 +365,8 @@ class PppoeDashboardViewModel(
     fun clearAllFilters() {
         _searchQuery.value = ""
         _selectedFilter.value = PppoeAccountFilter.ALL
+        _selectedAccountFilter.value = AccountStatusFilter.ALL
+        _selectedMonitoringFilter.value = MonitoringStatusFilter.ALL
     }
 
     fun refreshFromPanel(onRequestPanelSync: (suspend () -> PanelRefreshOutcome)? = null) {
@@ -481,6 +561,13 @@ class PppoeDashboardViewModel(
             ) {
                 return true
             }
+            if (subscriber.remainingDaysCount != null && subscriber.remainingDaysCount < 0) {
+                return true
+            }
+            if (subscriber.remainingDaysText.isNotBlank()) {
+                val parsed = com.example.customer.SubscriberStatusClassifier.parseRemainingDays(subscriber.remainingDaysText, nowMillis)
+                if (parsed.isExpired) return true
+            }
             val cycle = subscriber.billingCycle.trim()
             if (cycle.isEmpty()) return false
             if (EXPLICIT_EXPIRED_REGEX.containsMatchIn(cycle)) {
@@ -529,15 +616,18 @@ class PppoeDashboardViewModel(
         }
 
         fun isSubscriberSuspendedRaw(connectionStatus: String, rawPanelStatus: String): Boolean {
+            val status = ConnectionStatus.fromRaw(connectionStatus)
+            if (status == ConnectionStatus.EXPIRED) return false
             val raw = rawPanelStatus.trim()
             if (raw.contains("inactive", ignoreCase = true) ||
                 raw.contains("suspend", ignoreCase = true) ||
                 raw.contains("disable", ignoreCase = true) ||
-                raw.contains("lock", ignoreCase = true)
+                raw.contains("lock", ignoreCase = true) ||
+                raw.contains("block", ignoreCase = true)
             ) {
                 return true
             }
-            return ConnectionStatus.fromRaw(connectionStatus) == ConnectionStatus.SUSPENDED
+            return status == ConnectionStatus.SUSPENDED
         }
 
         fun isSubscriberSuspended(subscriber: SyncedSubscriber): Boolean =
@@ -600,39 +690,86 @@ class PppoeDashboardViewModel(
             query: String,
             statusFilter: ConnectionStatus?
         ): List<SyncedSubscriber> {
-            val mapped = when (statusFilter) {
-                null -> PppoeAccountFilter.ALL
-                ConnectionStatus.ACTIVE -> PppoeAccountFilter.ACTIVE
-                ConnectionStatus.DUE -> PppoeAccountFilter.DUE
-                ConnectionStatus.SUSPENDED -> PppoeAccountFilter.SUSPENDED
+            val mappedAccount = when (statusFilter) {
+                null -> AccountStatusFilter.ALL
+                ConnectionStatus.ACTIVE -> AccountStatusFilter.ACTIVE
+                ConnectionStatus.DUE -> AccountStatusFilter.DUE
+                ConnectionStatus.SUSPENDED -> AccountStatusFilter.SUSPENDED
+                ConnectionStatus.EXPIRED -> AccountStatusFilter.EXPIRED
+                ConnectionStatus.UNKNOWN -> AccountStatusFilter.UNKNOWN
             }
-            return filterSubscribers(subscribers = subscribers, query = query, filter = mapped)
+            return filterSubscribers(
+                subscribers = subscribers,
+                query = query,
+                accountFilter = mappedAccount,
+                monitoringFilter = MonitoringStatusFilter.ALL
+            )
         }
 
         fun filterSubscribers(
             subscribers: List<SyncedSubscriber>,
             query: String,
-            filter: PppoeAccountFilter = PppoeAccountFilter.ALL,
+            filter: PppoeAccountFilter,
+            nowMillis: Long = System.currentTimeMillis(),
+            hasMonitoringData: Boolean = subscribers.any { it.hasMonitoringSnapshot }
+        ): List<SyncedSubscriber> {
+            val (acct, mon) = when (filter) {
+                PppoeAccountFilter.ALL -> AccountStatusFilter.ALL to MonitoringStatusFilter.ALL
+                PppoeAccountFilter.ACTIVE -> AccountStatusFilter.ALL to MonitoringStatusFilter.ONLINE
+                PppoeAccountFilter.OFFLINE -> AccountStatusFilter.ALL to MonitoringStatusFilter.OFFLINE
+                PppoeAccountFilter.SUSPENDED -> AccountStatusFilter.SUSPENDED to MonitoringStatusFilter.ALL
+                PppoeAccountFilter.EXPIRED -> AccountStatusFilter.EXPIRED to MonitoringStatusFilter.ALL
+                PppoeAccountFilter.DUE -> AccountStatusFilter.DUE to MonitoringStatusFilter.ALL
+            }
+            return filterSubscribers(
+                subscribers = subscribers,
+                query = query,
+                accountFilter = acct,
+                monitoringFilter = mon,
+                nowMillis = nowMillis,
+                hasMonitoringData = hasMonitoringData
+            )
+        }
+
+        fun filterSubscribers(
+            subscribers: List<SyncedSubscriber>,
+            query: String,
+            accountFilter: AccountStatusFilter = AccountStatusFilter.ALL,
+            monitoringFilter: MonitoringStatusFilter = MonitoringStatusFilter.ALL,
             nowMillis: Long = System.currentTimeMillis(),
             hasMonitoringData: Boolean = subscribers.any { it.hasMonitoringSnapshot }
         ): List<SyncedSubscriber> {
             val trimmed = query.trim()
             val normalizedQueryKey = MainPanelDomBridge.normalizeSubscriberKey(trimmed)
             return subscribers.filter { sub ->
-                val matchesFilter = when (filter) {
-                    PppoeAccountFilter.ALL -> true
-                    PppoeAccountFilter.ACTIVE ->
-                        isSubscriberActiveForDashboard(sub, hasMonitoringData, nowMillis)
-                    PppoeAccountFilter.OFFLINE ->
-                        isSubscriberOfflineForDashboard(sub, hasMonitoringData, nowMillis)
-                    PppoeAccountFilter.SUSPENDED ->
-                        isSubscriberSuspended(sub)
-                    PppoeAccountFilter.EXPIRED ->
-                        isSubscriberExpired(sub, nowMillis)
-                    PppoeAccountFilter.DUE ->
-                        ConnectionStatus.fromRaw(sub.connectionStatus) == ConnectionStatus.DUE
+                val isExp = isSubscriberExpired(sub, nowMillis)
+                val isSusp = isSubscriberSuspended(sub)
+                val rawStatus = ConnectionStatus.fromRaw(sub.connectionStatus)
+
+                val matchesAccount = when (accountFilter) {
+                    AccountStatusFilter.ALL -> true
+                    AccountStatusFilter.ACTIVE ->
+                        !isExp && !isSusp && sub.dueAmountBdt == 0L && rawStatus == ConnectionStatus.ACTIVE
+                    AccountStatusFilter.DUE ->
+                        !isExp && !isSusp && (rawStatus == ConnectionStatus.DUE || sub.dueAmountBdt > 0L)
+                    AccountStatusFilter.SUSPENDED ->
+                        !isExp && isSusp
+                    AccountStatusFilter.EXPIRED ->
+                        isExp
+                    AccountStatusFilter.UNKNOWN ->
+                        !isExp && !isSusp && rawStatus == ConnectionStatus.UNKNOWN && sub.dueAmountBdt == 0L
                 }
-                if (!matchesFilter) return@filter false
+                if (!matchesAccount) return@filter false
+
+                val monState = resolveCardMonitoringState(sub, nowMillis)
+                val matchesMonitoring = when (monitoringFilter) {
+                    MonitoringStatusFilter.ALL -> true
+                    MonitoringStatusFilter.ONLINE -> hasMonitoringData && monState == CardMonitoringState.ONLINE
+                    MonitoringStatusFilter.OFFLINE -> hasMonitoringData && monState == CardMonitoringState.OFFLINE
+                    MonitoringStatusFilter.UNKNOWN -> monState == CardMonitoringState.UNKNOWN || monState == CardMonitoringState.STALE
+                    MonitoringStatusFilter.UNMONITORED -> monState == CardMonitoringState.UNMONITORED
+                }
+                if (!matchesMonitoring) return@filter false
 
                 if (trimmed.isEmpty()) return@filter true
 
@@ -792,7 +929,9 @@ class PppoeDashboardViewModel(
         internal fun buildDashboardUiState(
             snapshotState: AdminSyncRepository.ActivePanelSnapshotState,
             query: String,
-            accountFilter: PppoeAccountFilter = PppoeAccountFilter.ALL,
+            accountFilter: AccountStatusFilter = AccountStatusFilter.ALL,
+            monitoringFilter: MonitoringStatusFilter = MonitoringStatusFilter.ALL,
+            legacyFilter: PppoeAccountFilter = PppoeAccountFilter.ALL,
             defaultPassword: String = MainPanelDomBridge.defaultPppoePortalPassword(),
             nowMillis: Long = System.currentTimeMillis()
         ): PppoeDashboardUiState {
@@ -814,7 +953,8 @@ class PppoeDashboardViewModel(
             val filtered = filterSubscribers(
                 subscribers = subscribers,
                 query = query,
-                filter = accountFilter,
+                accountFilter = accountFilter,
+                monitoringFilter = monitoringFilter,
                 nowMillis = nowMillis,
                 hasMonitoringData = hasMonitoringData
             )
@@ -823,9 +963,11 @@ class PppoeDashboardViewModel(
             var unknown = 0
             var unmonitored = 0
             var stale = 0
+            var accountActive = 0
             var due = 0
             var suspended = 0
             var expired = 0
+            var accountUnknown = 0
             var totalDue = 0L
             var monthlyRecurring = 0L
             var lastMonitoringSyncAtMs = 0L
@@ -833,9 +975,19 @@ class PppoeDashboardViewModel(
                 if (sub.hasMonitoringSnapshot && sub.monitoringUpdatedAtMs > lastMonitoringSyncAtMs) {
                     lastMonitoringSyncAtMs = sub.monitoringUpdatedAtMs
                 }
-                if (isSubscriberExpired(sub, nowMillis)) {
-                    expired++
+
+                val isExp = isSubscriberExpired(sub, nowMillis)
+                val isSusp = isSubscriberSuspended(sub)
+                val rawStatus = ConnectionStatus.fromRaw(sub.connectionStatus)
+
+                when {
+                    isExp -> expired++
+                    isSusp -> suspended++
+                    rawStatus == ConnectionStatus.DUE || sub.dueAmountBdt > 0L -> due++
+                    rawStatus == ConnectionStatus.ACTIVE -> accountActive++
+                    else -> accountUnknown++
                 }
+
                 when (resolveCardMonitoringState(sub, nowMillis)) {
                     CardMonitoringState.ONLINE -> if (hasMonitoringData) active++
                     CardMonitoringState.OFFLINE -> if (hasMonitoringData) offline++
@@ -843,12 +995,7 @@ class PppoeDashboardViewModel(
                     CardMonitoringState.STALE -> stale++
                     CardMonitoringState.UNMONITORED -> unmonitored++
                 }
-                if (isSubscriberSuspended(sub)) {
-                    suspended++
-                }
-                if (ConnectionStatus.fromRaw(sub.connectionStatus) == ConnectionStatus.DUE) {
-                    due++
-                }
+
                 totalDue += sub.dueAmountBdt.coerceAtLeast(0L)
                 monthlyRecurring += sub.monthlyFeeBdt.coerceAtLeast(0L)
             }
@@ -862,19 +1009,27 @@ class PppoeDashboardViewModel(
             val diagnosticsSummary = formatDiagnosticsSummary(snapshotState.diagnostics)
             return PppoeDashboardUiState(
                 searchQuery = query,
-                selectedFilter = accountFilter,
+                selectedFilter = legacyFilter,
+                selectedAccountFilter = accountFilter,
+                selectedMonitoringFilter = monitoringFilter,
                 allSubscribers = subscribers,
                 filteredSubscribers = filtered,
                 totalCount = subscribers.size,
+                matchingCount = filtered.size,
+                accountActiveCount = accountActive,
+                dueCount = due,
+                suspendedCount = suspended,
+                expiredCount = expired,
+                accountUnknownCount = accountUnknown,
                 activeCount = active,
+                onlineCount = active,
                 offlineCount = offline,
                 unknownCount = unknown,
                 totalMonitoredCount = totalMonitored,
                 unmonitoredCount = unmonitored,
+                unmonitoredTotalCount = unmonitored + stale,
+                monitoringUnknownCount = unknown,
                 staleCount = stale,
-                dueCount = due,
-                suspendedCount = suspended,
-                expiredCount = expired,
                 hasSubscriberSnapshot = hasSubscriberSnapshot,
                 isSnapshotAwaitingData = isSnapshotAwaitingData,
                 isSnapshotPartialOrStale = isSnapshotPartialOrStale,

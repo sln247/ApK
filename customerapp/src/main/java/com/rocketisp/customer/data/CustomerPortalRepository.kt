@@ -518,6 +518,19 @@ class CustomerPortalRepository(
             require(trimmedMonth.length in 3..32) { "Billing month must be 3–32 characters." }
             require(trimmedNote.length <= 200) { "Note must be 200 characters or fewer." }
 
+            // Guard against duplicate TxnID submission
+            val existingPayments = requireDb().collection("users").document(uid).collection("payments")
+                .whereEqualTo("transactionId", trimmedTrx)
+                .get()
+                .await()
+            val hasDuplicate = existingPayments.documents.any { doc ->
+                val status = doc.getString("status")
+                status == PaymentStatus.SUBMITTED.name || status == PaymentStatus.VERIFIED.name
+            }
+            if (hasDuplicate) {
+                return Result.failure(IllegalStateException("A payment with TxnID '$trimmedTrx' has already been submitted."))
+            }
+
             val paymentRef = requireDb().collection("users").document(uid).collection("payments").document()
             docPath = paymentRef.path
 
@@ -1065,6 +1078,8 @@ class CustomerPortalRepository(
             dueAmountBdt = safeLong("dueAmountBdt").coerceAtLeast(0L),
             billingCycle = safeStr("billingCycle", "Monthly • Due 10th").ifBlank { "Monthly • Due 10th" },
             connectionStatus = ConnectionStatus.fromRaw(safeStr("connectionStatus", ConnectionStatus.ACTIVE.name)).name,
+            remainingDaysText = safeStr("remainingDaysText"),
+            remainingDaysCount = (get("remainingDaysCount") as? Number)?.toInt(),
             bkashMerchantNumber = safeStr("bkashMerchantNumber"),
             nagadMerchantNumber = safeStr("nagadMerchantNumber"),
             rocketMerchantNumber = safeStr("rocketMerchantNumber"),
@@ -1084,6 +1099,8 @@ class CustomerPortalRepository(
             dueAmountBdt = safeLong("dueAmountBdt").coerceAtLeast(0L),
             billingCycle = safeStr("billingCycle", "Monthly • Due 10th").ifBlank { "Monthly • Due 10th" },
             connectionStatus = ConnectionStatus.fromRaw(safeStr("connectionStatus", ConnectionStatus.ACTIVE.name)).name,
+            remainingDaysText = safeStr("remainingDaysText"),
+            remainingDaysCount = (get("remainingDaysCount") as? Number)?.toInt(),
             claimToken = safeStr("claimToken"),
             linkedUserId = safeStr("linkedUserId"),
             syncedByAdminUid = safeStr("syncedByAdminUid"),

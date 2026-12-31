@@ -42,11 +42,25 @@ enum class MfsGateway(
 enum class ConnectionStatus(val label: String) {
     ACTIVE("Active"),
     DUE("Bill Due"),
-    SUSPENDED("Suspended");
+    SUSPENDED("Suspended"),
+    EXPIRED("Expired"),
+    UNKNOWN("Unknown");
 
     companion object {
         fun fromRaw(raw: String?): ConnectionStatus {
-            return entries.firstOrNull { it.name == raw } ?: ACTIVE
+            val clean = raw?.trim()?.uppercase(java.util.Locale.US) ?: return UNKNOWN
+            return when {
+                clean == "ACTIVE" -> ACTIVE
+                clean == "DUE" -> DUE
+                clean == "SUSPENDED" -> SUSPENDED
+                clean == "EXPIRED" -> EXPIRED
+                clean == "UNKNOWN" -> UNKNOWN
+                clean.contains("EXPIRE") -> EXPIRED
+                clean.contains("SUSPEND") || clean.contains("INACTIVE") || clean.contains("DISABLE") || clean.contains("LOCK") || clean.contains("BLOCK") -> SUSPENDED
+                clean.contains("DUE") || clean.contains("UNPAID") || clean.contains("OVERDUE") -> DUE
+                clean.contains("ACTIVE") || clean.contains("PAID") || clean.contains("ONLINE") || clean.contains("ENABLE") || clean.contains("OK") -> ACTIVE
+                else -> UNKNOWN
+            }
         }
     }
 }
@@ -127,6 +141,8 @@ data class BillingProfile(
     val dueAmountBdt: Long = 0L,
     val billingCycle: String = "Monthly • Due 10th",
     val connectionStatus: String = ConnectionStatus.ACTIVE.name,
+    val remainingDaysText: String = "",
+    val remainingDaysCount: Int? = null,
     val bkashMerchantNumber: String = "",
     val nagadMerchantNumber: String = "",
     val rocketMerchantNumber: String = "",
@@ -214,6 +230,8 @@ data class SyncedSubscriber(
     val dueAmountBdt: Long = 0L,
     val billingCycle: String = "Monthly • Due 10th",
     val connectionStatus: String = ConnectionStatus.ACTIVE.name,
+    val remainingDaysText: String = "",
+    val remainingDaysCount: Int? = null,
     val claimToken: String = "",
     val linkedUserId: String = "",
     val syncedByAdminUid: String = "",
@@ -316,6 +334,8 @@ data class ExtractedMainPanelSubscriber(
     val pppoePassword: String = "",
     val billingCycle: String = "",
     val rawPanelStatus: String = "",
+    val remainingDaysText: String = "",
+    val remainingDaysCount: Int? = null,
     val zoneArea: String = "",
     val subZoneBox: String = "",
     val connectionType: String = "",
@@ -426,5 +446,132 @@ data class IspNotice(
         }
     }
 }
+
+object SubscriberStatusClassifier {
+    data class ParsedRemainingDays(
+        val remainingDaysText: String,
+        val remainingDaysCount: Int?,
+        val isExpired: Boolean
+    )
+
+    fun parseRemainingDays(raw: String?, nowMs: Long = System.currentTimeMillis()): ParsedRemainingDays {
+        val trimmed = (raw ?: "").trim()
+        if (trimmed.isEmpty()) {
+            return ParsedRemainingDays(remainingDaysText = "", remainingDaysCount = null, isExpired = false)
+        }
+
+        val lower = trimmed.lowercase(java.util.Locale.US)
+        if (lower.contains("expired") || lower.contains("expire")) {
+            val numMatch = Regex("-?\\d+").find(trimmed)?.value?.toIntOrNull()
+            val count = if (numMatch != null && numMatch < 0) numMatch else -1
+            return ParsedRemainingDays(remainingDaysText = trimmed, remainingDaysCount = count, isExpired = true)
+        }
+
+        val pureInt = trimmed.toIntOrNull()
+        if (pureInt != null) {
+            val isExp = pureInt < 0
+            val text = when {
+                pureInt < 0 -> "Expired (${pureInt}d)"
+                pureInt == 0 -> "Today (0 Days)"
+                pureInt == 1 -> "1 Day"
+                else -> "$pureInt Days"
+            }
+            return ParsedRemainingDays(remainingDaysText = text, remainingDaysCount = pureInt, isExpired = isExp)
+        }
+
+        val daysMatch = Regex("(-?\\d+)\\s*d(?:ays?)?", RegexOption.IGNORE_CASE).find(trimmed)
+        if (daysMatch != null) {
+            val num = daysMatch.groupValues[1].toIntOrNull()
+            if (num != null) {
+                return ParsedRemainingDays(
+                    remainingDaysText = trimmed,
+                    remainingDaysCount = num,
+                    isExpired = num < 0 || lower.contains("expired")
+                )
+            }
+        }
+
+        val dateMatch = Regex("(\\d{4})[-/.](\\d{1,2})[-/.](\\d{1,2})").find(trimmed)
+        if (dateMatch != null) {
+            try {
+                val cal = java.util.Calendar.getInstance()
+                cal.set(
+                    dateMatch.groupValues[1].toInt(),
+                    dateMatch.groupValues[2].toInt() - 1,
+                    dateMatch.groupValues[3].toInt(),
+                    23,
+                    59,
+                    59
+                )
+                val targetMs = cal.timeInMillis
+                val diffDays = ((targetMs - nowMs) / (24 * 60 * 60 * 1000L)).toInt()
+                return ParsedRemainingDays(
+                    remainingDaysText = trimmed,
+                    remainingDaysCount = diffDays,
+                    isExpired = diffDays < 0
+                )
+            } catch (_: Exception) {}
+        }
+
+        return ParsedRemainingDays(remainingDaysText = trimmed, remainingDaysCount = null, isExpired = false)
+    }
+
+    fun classifySubscriberAccountStatus(
+        rawStatus: String? = null,
+        bStatus: String? = null,
+        mStatus: String? = null,
+        dueAmount: Long = 0L,
+        rDaysRaw: String? = null,
+        nowMs: Long = System.currentTimeMillis()
+    ): Pair<ConnectionStatus, ParsedRemainingDays> {
+        val parsedDays = parseRemainingDays(rDaysRaw, nowMs)
+        val cleanB = (bStatus ?: "").trim().lowercase(java.util.Locale.US)
+        val cleanM = (mStatus ?: "").trim().lowercase(java.util.Locale.US)
+        val cleanRaw = (rawStatus ?: "").trim().lowercase(java.util.Locale.US)
+
+        fun isSuspensionToken(str: String): Boolean =
+            str.contains("suspend") || str.contains("inactive") || str.contains("disable") ||
+                str.contains("lock") || str.contains("block") || str.contains("disconnect") || str == "off"
+
+        // 1. Explicit billing suspension takes top priority (never "expire")
+        if (isSuspensionToken(cleanB)) {
+            return Pair(ConnectionStatus.SUSPENDED, parsedDays)
+        }
+
+        // 2. R.Days expired or explicit "expire" in status takes priority over active badges/toggles
+        if (parsedDays.isExpired || cleanB.contains("expire") || cleanM.contains("expire") || cleanRaw.contains("expire")) {
+            return Pair(ConnectionStatus.EXPIRED, parsedDays)
+        }
+
+        // 3. Explicit monitoring toggle/status suspension
+        if (isSuspensionToken(cleanM) || isSuspensionToken(cleanRaw)) {
+            return Pair(ConnectionStatus.SUSPENDED, parsedDays)
+        }
+
+        // 4. Due amount or due status tokens
+        if (dueAmount > 0L || cleanB.contains("due") || cleanB.contains("unpaid") ||
+            cleanRaw.contains("due") || cleanRaw.contains("unpaid")
+        ) {
+            return Pair(ConnectionStatus.DUE, parsedDays)
+        }
+
+        // 5. Active tokens
+        fun isActiveToken(str: String): Boolean =
+            str.contains("active") || str.contains("paid") || str.contains("online") ||
+                str.contains("enable") || str.contains("ok") || str == "on"
+
+        if (isActiveToken(cleanB) || isActiveToken(cleanM) || isActiveToken(cleanRaw)) {
+            return Pair(ConnectionStatus.ACTIVE, parsedDays)
+        }
+
+        // 6. Unknown fallback
+        if (cleanB.isNotBlank() || cleanM.isNotBlank() || cleanRaw.isNotBlank()) {
+            return Pair(ConnectionStatus.UNKNOWN, parsedDays)
+        }
+
+        return Pair(ConnectionStatus.UNKNOWN, parsedDays)
+    }
+}
+
 
 

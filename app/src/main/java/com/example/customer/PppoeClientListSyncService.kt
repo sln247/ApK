@@ -1566,7 +1566,12 @@ class PppoeClientListSyncService(
                     val fee = parseNumber(cellAt(idxFee))
                     val due = parseNumber(cellAt(idxDue))
                     val rawStatus = cellAt(idxStatus).take(40)
-                    val status = resolveConnectionStatus(rawStatus, due)
+                    val rawRDays = cellAt(idxExpiry)
+                    val (status, parsedRDays) = SubscriberStatusClassifier.classifySubscriberAccountStatus(
+                        rawStatus = rawStatus,
+                        dueAmount = due,
+                        rDaysRaw = rawRDays
+                    )
                     val passRaw = cellAt(idxPass)
                     val cleanPass = if (
                         passRaw.length in 4..64 &&
@@ -1578,7 +1583,7 @@ class PppoeClientListSyncService(
                     ) passRaw else ""
                     val ipValue = extractIpv4(cellAt(idxIp)).ifBlank { extractIpv4(rawId) }
                     val macValue = extractMac(cellAt(idxMac))
-                    val expiry = formatExpiryFromRDays(cellAt(idxExpiry)).take(40)
+                    val expiry = formatExpiryFromRDays(rawRDays).take(40)
 
                     if (!results.containsKey(key)) {
                         results[key] = ExtractedMainPanelSubscriber(
@@ -1592,6 +1597,8 @@ class PppoeClientListSyncService(
                             pppoePassword = cleanPass,
                             billingCycle = expiry,
                             rawPanelStatus = rawStatus,
+                            remainingDaysText = parsedRDays.remainingDaysText.take(40),
+                            remainingDaysCount = parsedRDays.remainingDaysCount,
                             zoneArea = cellAt(idxZone).take(60),
                             subZoneBox = cellAt(idxBox).take(60),
                             connectionType = cellAt(idxConn).take(30),
@@ -1673,11 +1680,20 @@ class PppoeClientListSyncService(
                     obj,
                     "dueAmountBdt", "dueAmount", "DueAmount", "due", "Due", "balance"
                 )
+                val rawRDays = pickObjText(obj, "rDays", "r_days", "remainingDays", "remaining_days", "expiryDate", "billingCycle")
+                val rawBStatus = pickObjText(obj, "bStatus", "b_status", "billingStatus")
+                val rawMStatus = pickObjText(obj, "mStatus", "m_status", "monitoringStatus")
                 val rawStatus = pickObjText(
                     obj,
-                    "rawPanelStatus", "status", "Status", "connectionStatus", "mStatus"
+                    "rawPanelStatus", "status", "Status", "connectionStatus"
                 ).take(40)
-                val status = resolveConnectionStatus(rawStatus, dueAmount)
+                val (status, parsedRDays) = SubscriberStatusClassifier.classifySubscriberAccountStatus(
+                    rawStatus = rawStatus,
+                    bStatus = rawBStatus,
+                    mStatus = rawMStatus,
+                    dueAmount = dueAmount,
+                    rDaysRaw = rawRDays
+                )
                 val pass = listOf(
                     obj.optString("pppoePassword"),
                     obj.optString("password"),
@@ -1696,8 +1712,10 @@ class PppoeClientListSyncService(
                         dueAmountBdt = dueAmount,
                         connectionStatus = status,
                         pppoePassword = pass,
-                        billingCycle = formatExpiryFromRDays(pickObjText(obj, "billingCycle", "expiryDate", "rDays", "r_days")).take(40),
+                        billingCycle = formatExpiryFromRDays(rawRDays).take(40),
                         rawPanelStatus = rawStatus,
+                        remainingDaysText = parsedRDays.remainingDaysText.take(40),
+                        remainingDaysCount = parsedRDays.remainingDaysCount,
                         zoneArea = pickObjText(obj, "zoneArea", "zone", "area").take(60),
                         subZoneBox = pickObjText(obj, "subZoneBox", "subZone", "box").take(60),
                         connectionType = pickObjText(obj, "connectionType", "connType").take(30),
@@ -1903,7 +1921,11 @@ class PppoeClientListSyncService(
                     val macValue = cells.getOrNull(cand.idxMac)?.text.orEmpty().let { extractMac(it) }
                     val connectionDate = cells.getOrNull(cand.idxConnectionDate)?.text.orEmpty().trim().take(48)
                     val address = cells.getOrNull(cand.idxAddress)?.text.orEmpty().trim().take(180)
-                    val connectionStatus = resolveConnectionStatus(rawStatusText, dueAmount)
+                    val (connectionStatus, parsedRDays) = SubscriberStatusClassifier.classifySubscriberAccountStatus(
+                        rawStatus = rawStatusText,
+                        dueAmount = dueAmount,
+                        rDaysRaw = rawExpiryText
+                    )
 
                     if (!subscribersByKey.containsKey(key)) {
                         subscribersByKey[key] = ExtractedMainPanelSubscriber(
@@ -1917,6 +1939,8 @@ class PppoeClientListSyncService(
                             pppoePassword = cleanPass,
                             billingCycle = expiryText,
                             rawPanelStatus = rawStatusText,
+                            remainingDaysText = parsedRDays.remainingDaysText.take(40),
+                            remainingDaysCount = parsedRDays.remainingDaysCount,
                             zoneArea = cells.getOrNull(cand.idxZone)?.text.orEmpty().take(60),
                             subZoneBox = cells.getOrNull(cand.idxBox)?.text.orEmpty().take(60),
                             connectionType = cells.getOrNull(cand.idxConnType)?.text.orEmpty().take(30),
@@ -2051,17 +2075,12 @@ class PppoeClientListSyncService(
             return if (cleaned.length >= 2) "Exp: $cleaned".take(40) else ""
         }
 
-        private fun resolveConnectionStatus(rawStatus: String, dueAmount: Long): ConnectionStatus {
-            val lower = rawStatus.lowercase(Locale.US)
-            return when {
-                lower.contains("suspend") || lower.contains("inactive") ||
-                    lower.contains("disable") || lower.contains("disconnect") ||
-                    lower.contains("lock") || lower.contains("off") -> ConnectionStatus.SUSPENDED
-                lower.contains("due") || lower.contains("unpaid") ||
-                    lower.contains("pending") || lower.contains("overdue") ||
-                    dueAmount > 0L -> ConnectionStatus.DUE
-                else -> ConnectionStatus.ACTIVE
-            }
+        private fun resolveConnectionStatus(rawStatus: String, dueAmount: Long, rDays: String = ""): ConnectionStatus {
+            return SubscriberStatusClassifier.classifySubscriberAccountStatus(
+                rawStatus = rawStatus,
+                dueAmount = dueAmount,
+                rDaysRaw = rDays
+            ).first
         }
 
         private fun parseNumber(text: String): Long {

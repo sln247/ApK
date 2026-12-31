@@ -6947,6 +6947,7 @@ test("Monitoring Coverage Gap (52 vs 43): reconciles exact & unambiguous aliases
       ACTIVE: 1,
       DUE: 3,
       SUSPENDED: 5,
+      EXPIRED: 0,
       UNKNOWN: 0,
     });
     assert.equal(diag.rxRatePopulatedCount, 43);

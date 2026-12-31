@@ -1,6 +1,8 @@
 package com.example
 
 import com.example.admin.PppoeAccountFilter
+import com.example.admin.AccountStatusFilter
+import com.example.admin.MonitoringStatusFilter
 import com.example.admin.PppoeDashboardViewModel
 import com.example.customer.AdminSyncRepository
 import com.example.customer.ConnectionStatus
@@ -196,7 +198,8 @@ class DashboardSnapshotIntegrityTest {
                 isUsingFallback = true
             ),
             query = "",
-            accountFilter = PppoeAccountFilter.ALL,
+            accountFilter = AccountStatusFilter.ALL,
+            monitoringFilter = MonitoringStatusFilter.ALL,
             nowMillis = now
         )
         assertEquals(3, mixedTelemetry.totalCount)

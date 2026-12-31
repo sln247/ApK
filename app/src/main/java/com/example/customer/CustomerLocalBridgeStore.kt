@@ -993,8 +993,10 @@ class CustomerLocalBridgeStore(private val storageFile: File) {
                     ConnectionStatus.SUSPENDED -> "Inactive"
                     ConnectionStatus.ACTIVE -> "Active"
                     ConnectionStatus.DUE -> existing.rawPanelStatus.ifBlank { "Active" }
+                    ConnectionStatus.EXPIRED -> "Expired"
+                    ConnectionStatus.UNKNOWN -> existing.rawPanelStatus.ifBlank { "Unknown" }
                 },
-                activeOnline = if (newStatus == ConnectionStatus.SUSPENDED) false else existing.activeOnline,
+                activeOnline = if (newStatus == ConnectionStatus.SUSPENDED || newStatus == ConnectionStatus.EXPIRED) false else existing.activeOnline,
                 updatedAt = now
             )
             val userKey = "pppoe_$cleanKey"
@@ -1474,6 +1476,8 @@ class CustomerLocalBridgeStore(private val storageFile: File) {
                         dueAmountBdt = o.optLong("dueAmountBdt"),
                         billingCycle = o.optString("billingCycle", "Monthly • Due 10th"),
                         connectionStatus = o.optString("connectionStatus", ConnectionStatus.ACTIVE.name),
+                        remainingDaysText = o.optString("remainingDaysText", ""),
+                        remainingDaysCount = if (o.has("remainingDaysCount") && !o.isNull("remainingDaysCount")) o.optInt("remainingDaysCount") else null,
                         claimToken = o.optString("claimToken"),
                         linkedUserId = o.optString("linkedUserId"),
                         syncedByAdminUid = o.optString("syncedByAdminUid"),
@@ -1524,6 +1528,8 @@ class CustomerLocalBridgeStore(private val storageFile: File) {
                         dueAmountBdt = o.optLong("dueAmountBdt"),
                         billingCycle = o.optString("billingCycle", "Monthly • Due 10th"),
                         connectionStatus = o.optString("connectionStatus", ConnectionStatus.ACTIVE.name),
+                        remainingDaysText = o.optString("remainingDaysText", ""),
+                        remainingDaysCount = if (o.has("remainingDaysCount") && !o.isNull("remainingDaysCount")) o.optInt("remainingDaysCount") else null,
                         bkashMerchantNumber = o.optString("bkashMerchantNumber"),
                         nagadMerchantNumber = o.optString("nagadMerchantNumber"),
                         rocketMerchantNumber = o.optString("rocketMerchantNumber"),
@@ -1638,6 +1644,8 @@ class CustomerLocalBridgeStore(private val storageFile: File) {
                         .put("dueAmountBdt", s.dueAmountBdt)
                         .put("billingCycle", s.billingCycle)
                         .put("connectionStatus", s.connectionStatus)
+                        .put("remainingDaysText", s.remainingDaysText)
+                        .put("remainingDaysCount", s.remainingDaysCount)
                         .put("claimToken", s.claimToken)
                         .put("linkedUserId", s.linkedUserId)
                         .put("syncedByAdminUid", s.syncedByAdminUid)
@@ -1685,6 +1693,8 @@ class CustomerLocalBridgeStore(private val storageFile: File) {
                         .put("dueAmountBdt", p.dueAmountBdt)
                         .put("billingCycle", p.billingCycle)
                         .put("connectionStatus", p.connectionStatus)
+                        .put("remainingDaysText", p.remainingDaysText)
+                        .put("remainingDaysCount", p.remainingDaysCount)
                         .put("bkashMerchantNumber", p.bkashMerchantNumber)
                         .put("nagadMerchantNumber", p.nagadMerchantNumber)
                         .put("rocketMerchantNumber", p.rocketMerchantNumber)

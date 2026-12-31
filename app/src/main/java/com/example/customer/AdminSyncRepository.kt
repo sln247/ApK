@@ -570,6 +570,8 @@ class AdminSyncRepository(
         billingCycle: String,
         connectionStatus: ConnectionStatus,
         rawPanelStatus: String = "",
+        remainingDaysText: String = "",
+        remainingDaysCount: Int? = null,
         zoneArea: String = "",
         subZoneBox: String = "",
         connectionType: String = "",
@@ -684,6 +686,8 @@ class AdminSyncRepository(
                         "dueAmountBdt" to dueAmountBdt,
                         "billingCycle" to trimmedCycle,
                         "connectionStatus" to connectionStatus.name,
+                        "remainingDaysText" to remainingDaysText.trim().take(40),
+                        "remainingDaysCount" to remainingDaysCount,
                         "claimToken" to claimToken,
                         "linkedUserId" to "",
                         "syncedByAdminUid" to adminUid,
@@ -727,6 +731,8 @@ class AdminSyncRepository(
                         "dueAmountBdt" to dueAmountBdt,
                         "billingCycle" to trimmedCycle,
                         "connectionStatus" to connectionStatus.name,
+                        "remainingDaysText" to remainingDaysText.trim().take(40),
+                        "remainingDaysCount" to remainingDaysCount,
                         "claimToken" to claimToken,
                         "linkedUserId" to existingLinkedUid,
                         "syncedByAdminUid" to adminUid,
@@ -755,6 +761,8 @@ class AdminSyncRepository(
                     dueAmountBdt = dueAmountBdt,
                     billingCycle = trimmedCycle,
                     connectionStatus = connectionStatus.name,
+                    remainingDaysText = remainingDaysText.trim().take(40),
+                    remainingDaysCount = remainingDaysCount,
                     claimToken = claimToken,
                     linkedUserId = existingLinkedUid,
                     syncedByAdminUid = adminUid,
@@ -1268,6 +1276,8 @@ class AdminSyncRepository(
                                 "dueAmountBdt" to safeDue,
                                 "billingCycle" to safeCycle,
                                 "connectionStatus" to safeStatus.name,
+                                "remainingDaysText" to sub.remainingDaysText.trim().take(40),
+                                "remainingDaysCount" to sub.remainingDaysCount,
                                 "claimToken" to claimToken,
                                 "linkedUserId" to "",
                                 "syncedByAdminUid" to currentUser.uid,
@@ -1388,6 +1398,10 @@ class AdminSyncRepository(
                                 subUpdates["dueAmountBdt"] = safeDue
                                 subUpdates["billingCycle"] = safeCycle
                                 subUpdates["connectionStatus"] = safeStatus.name
+                                val resDaysText = sub.remainingDaysText.trim().take(40).ifBlank { existingSnap.getString("remainingDaysText").orEmpty() }
+                                if (resDaysText.isNotBlank()) subUpdates["remainingDaysText"] = resDaysText
+                                val resDaysCount = sub.remainingDaysCount ?: existingSnap.getLong("remainingDaysCount")?.toInt()
+                                if (resDaysCount != null) subUpdates["remainingDaysCount"] = resDaysCount
                                 subUpdates["rawPanelStatus"] = sub.rawPanelStatus.trim().take(40)
                                 subUpdates["zoneArea"] = sub.zoneArea.trim().take(60)
                                 subUpdates["subZoneBox"] = sub.subZoneBox.trim().take(60)
@@ -1566,6 +1580,8 @@ class AdminSyncRepository(
                         "dueAmountBdt" to safeDue,
                         "billingCycle" to resolvedCycle,
                         "connectionStatus" to row.connectionStatus.name,
+                        "remainingDaysText" to (row.remainingDaysText.ifBlank { existingSubSnap?.getString("remainingDaysText").orEmpty() }).take(40),
+                        "remainingDaysCount" to (row.remainingDaysCount ?: existingSubSnap?.getLong("remainingDaysCount")?.toInt()),
                         "claimToken" to chosenToken,
                         "linkedUserId" to "",
                         "syncedByAdminUid" to adminUid,
@@ -1611,6 +1627,8 @@ class AdminSyncRepository(
                         "dueAmountBdt" to safeDue,
                         "billingCycle" to resolvedCycle,
                         "connectionStatus" to row.connectionStatus.name,
+                        "remainingDaysText" to (row.remainingDaysText.ifBlank { existingSubSnap?.getString("remainingDaysText").orEmpty() }).take(40),
+                        "remainingDaysCount" to (row.remainingDaysCount ?: existingSubSnap?.getLong("remainingDaysCount")?.toInt()),
                         "claimToken" to chosenToken,
                         "linkedUserId" to existingLinkedUid,
                         "syncedByAdminUid" to adminUid,
@@ -1638,6 +1656,8 @@ class AdminSyncRepository(
             dueAmountBdt = safeDue,
             billingCycle = resolvedCycle,
             connectionStatus = row.connectionStatus.name,
+            remainingDaysText = row.remainingDaysText.ifBlank { existingSubSnap?.getString("remainingDaysText").orEmpty() },
+            remainingDaysCount = row.remainingDaysCount ?: existingSubSnap?.getLong("remainingDaysCount")?.toInt(),
             claimToken = chosenToken,
             linkedUserId = existingLinkedUid,
             syncedByAdminUid = adminUid,
@@ -2007,7 +2027,9 @@ class AdminSyncRepository(
                 val newDue = (curDue - payment.amountBdt).coerceAtLeast(0L)
                 val newStatus = if (newDue == 0L) ConnectionStatus.ACTIVE.name
                 else profileSnap.getString("connectionStatus")?.takeIf {
-                    it == ConnectionStatus.ACTIVE.name || it == ConnectionStatus.DUE.name || it == ConnectionStatus.SUSPENDED.name
+                    it == ConnectionStatus.ACTIVE.name || it == ConnectionStatus.DUE.name ||
+                        it == ConnectionStatus.SUSPENDED.name || it == ConnectionStatus.EXPIRED.name ||
+                        it == ConnectionStatus.UNKNOWN.name
                 } ?: ConnectionStatus.DUE.name
                 val curCycle = profileSnap.getString("billingCycle").orEmpty().trim()
                 val curName = profileSnap.getString("customerName").orEmpty().trim()
@@ -2041,7 +2063,9 @@ class AdminSyncRepository(
                 val newSubDue = (curSubDue - payment.amountBdt).coerceAtLeast(0L)
                 val newSubStatus = if (newSubDue == 0L) ConnectionStatus.ACTIVE.name
                 else subSnap.getString("connectionStatus")?.takeIf {
-                    it == ConnectionStatus.ACTIVE.name || it == ConnectionStatus.DUE.name || it == ConnectionStatus.SUSPENDED.name
+                    it == ConnectionStatus.ACTIVE.name || it == ConnectionStatus.DUE.name ||
+                        it == ConnectionStatus.SUSPENDED.name || it == ConnectionStatus.EXPIRED.name ||
+                        it == ConnectionStatus.UNKNOWN.name
                 } ?: ConnectionStatus.DUE.name
                 val subName = subSnap.getString("customerName")?.takeIf { it.length >= 2 }
                     ?: payment.subscriberId.trim().take(80).takeIf { it.length >= 2 }
@@ -2077,7 +2101,9 @@ class AdminSyncRepository(
                 val newSubDue = (curSubDue - payment.amountBdt).coerceAtLeast(0L)
                 val newSubStatus = if (newSubDue == 0L) ConnectionStatus.ACTIVE.name
                 else subSnap.getString("connectionStatus")?.takeIf {
-                    it == ConnectionStatus.ACTIVE.name || it == ConnectionStatus.DUE.name || it == ConnectionStatus.SUSPENDED.name
+                    it == ConnectionStatus.ACTIVE.name || it == ConnectionStatus.DUE.name ||
+                        it == ConnectionStatus.SUSPENDED.name || it == ConnectionStatus.EXPIRED.name ||
+                        it == ConnectionStatus.UNKNOWN.name
                 } ?: ConnectionStatus.DUE.name
                 val curSubCycle = subSnap.getString("billingCycle").orEmpty().trim()
                 val curSubName = subSnap.getString("customerName").orEmpty().trim()
@@ -2252,6 +2278,8 @@ class AdminSyncRepository(
                         "dueAmountBdt" to safeDue,
                         "billingCycle" to safeCycle,
                         "connectionStatus" to safeStatus,
+                        "remainingDaysText" to (row.remainingDaysText.ifBlank { existingSnap?.getString("remainingDaysText").orEmpty() }).take(40),
+                        "remainingDaysCount" to ((row.remainingDaysCount ?: existingSnap?.getLong("remainingDaysCount")?.toInt()) ?: 0),
                         "rawPanelStatus" to row.rawPanelStatus.trim().take(40),
                         "zoneArea" to row.zoneArea.trim().take(60),
                         "subZoneBox" to row.subZoneBox.trim().take(60),
@@ -2274,6 +2302,8 @@ class AdminSyncRepository(
                         "dueAmountBdt" to safeDue,
                         "billingCycle" to safeCycle,
                         "connectionStatus" to safeStatus,
+                        "remainingDaysText" to (row.remainingDaysText.ifBlank { existingSnap?.getString("remainingDaysText").orEmpty() }).take(40),
+                        "remainingDaysCount" to ((row.remainingDaysCount ?: existingSnap?.getLong("remainingDaysCount")?.toInt()) ?: 0),
                         "rawPanelStatus" to row.rawPanelStatus.trim().take(40),
                         "zoneArea" to row.zoneArea.trim().take(60),
                         "subZoneBox" to row.subZoneBox.trim().take(60),

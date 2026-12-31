@@ -42,7 +42,7 @@ service cloud.firestore {
     }
 
     function isValidConnectionStatus(status) {
-      return status in ['ACTIVE', 'DUE', 'SUSPENDED'];
+      return status in ['ACTIVE', 'DUE', 'SUSPENDED', 'EXPIRED', 'UNKNOWN'];
     }
 
     function isValidGateway(gateway) {
@@ -78,8 +78,10 @@ service cloud.firestore {
              data.packageName is string && data.packageName.size() >= 2 && data.packageName.size() <= 60 &&
              data.monthlyFeeBdt is int && data.monthlyFeeBdt >= 0 && data.monthlyFeeBdt <= 1000000 &&
              data.dueAmountBdt is int && data.dueAmountBdt >= 0 && data.dueAmountBdt <= 1000000 &&
-             data.billingCycle is string && data.billingCycle.size() >= 1 && data.billingCycle.size() <= 40 &&
+             data.billingCycle is string && data.billingCycle.size() <= 40 &&
              data.connectionStatus is string && isValidConnectionStatus(data.connectionStatus) &&
+             (!('remainingDaysText' in data) || (data.remainingDaysText is string && data.remainingDaysText.size() <= 40)) &&
+             (!('remainingDaysCount' in data) || data.remainingDaysCount == null || (data.remainingDaysCount is int && data.remainingDaysCount >= -36500 && data.remainingDaysCount <= 36500)) &&
              (!('bkashMerchantNumber' in data) || (data.bkashMerchantNumber is string && data.bkashMerchantNumber.size() <= 24)) &&
              (!('nagadMerchantNumber' in data) || (data.nagadMerchantNumber is string && data.nagadMerchantNumber.size() <= 24)) &&
              (!('rocketMerchantNumber' in data) || (data.rocketMerchantNumber is string && data.rocketMerchantNumber.size() <= 24));
@@ -130,12 +132,14 @@ service cloud.firestore {
              data.packageName is string && data.packageName.size() >= 2 && data.packageName.size() <= 60 &&
              data.monthlyFeeBdt is int && data.monthlyFeeBdt >= 0 && data.monthlyFeeBdt <= 1000000 &&
              data.dueAmountBdt is int && data.dueAmountBdt >= 0 && data.dueAmountBdt <= 1000000 &&
-             data.billingCycle is string && data.billingCycle.size() >= 1 && data.billingCycle.size() <= 40 &&
+             data.billingCycle is string && data.billingCycle.size() <= 40 &&
              data.connectionStatus is string && isValidConnectionStatus(data.connectionStatus) &&
              isValidClaimToken(data.claimToken) &&
              data.linkedUserId is string && data.linkedUserId.size() <= 128 &&
              data.syncedByAdminUid is string && data.syncedByAdminUid.size() >= 1 && data.syncedByAdminUid.size() <= 128 &&
              (!('rawPanelStatus' in data) || (data.rawPanelStatus is string && data.rawPanelStatus.size() <= 40)) &&
+             (!('remainingDaysText' in data) || (data.remainingDaysText is string && data.remainingDaysText.size() <= 40)) &&
+             (!('remainingDaysCount' in data) || data.remainingDaysCount == null || (data.remainingDaysCount is int && data.remainingDaysCount >= -36500 && data.remainingDaysCount <= 36500)) &&
              (!('zoneArea' in data) || (data.zoneArea is string && data.zoneArea.size() <= 60)) &&
              (!('subZoneBox' in data) || (data.subZoneBox is string && data.subZoneBox.size() <= 60)) &&
              (!('connectionType' in data) || (data.connectionType is string && data.connectionType.size() <= 30)) &&
@@ -225,9 +229,11 @@ service cloud.firestore {
              data.packageName is string && data.packageName.size() >= 2 && data.packageName.size() <= 60 &&
              data.monthlyFeeBdt is int && data.monthlyFeeBdt >= 0 && data.monthlyFeeBdt <= 1000000 &&
              data.dueAmountBdt is int && data.dueAmountBdt >= 0 && data.dueAmountBdt <= 1000000 &&
-             data.billingCycle is string && data.billingCycle.size() >= 1 && data.billingCycle.size() <= 40 &&
+             data.billingCycle is string && data.billingCycle.size() <= 40 &&
              data.connectionStatus is string && isValidConnectionStatus(data.connectionStatus) &&
              (!('rawPanelStatus' in data) || (data.rawPanelStatus is string && data.rawPanelStatus.size() <= 40)) &&
+             (!('remainingDaysText' in data) || (data.remainingDaysText is string && data.remainingDaysText.size() <= 40)) &&
+             (!('remainingDaysCount' in data) || data.remainingDaysCount == null || (data.remainingDaysCount is int && data.remainingDaysCount >= -36500 && data.remainingDaysCount <= 36500)) &&
              (!('zoneArea' in data) || (data.zoneArea is string && data.zoneArea.size() <= 60)) &&
              (!('subZoneBox' in data) || (data.subZoneBox is string && data.subZoneBox.size() <= 60)) &&
              (!('connectionType' in data) || (data.connectionType is string && data.connectionType.size() <= 30)) &&
@@ -422,7 +428,8 @@ service cloud.firestore {
                          'subscriberKey', 'subscriberId', 'clientCode', 'panelCustomerId', 'customerName', 'phoneNumber', 'connectionDate', 'address',
                          'packageName', 'monthlyFeeBdt', 'dueAmountBdt', 'billingCycle',
                          'connectionStatus', 'claimToken', 'linkedUserId', 'syncedByAdminUid',
-                         'rawPanelStatus', 'zoneArea', 'subZoneBox', 'connectionType',
+                         'rawPanelStatus', 'remainingDaysText', 'remainingDaysCount',
+                         'zoneArea', 'subZoneBox', 'connectionType',
                          'ipAddress', 'macAddress', 'activeOnline', 'hasMonitoringSnapshot',
                          'monitoringStatus', 'liveIp', 'uptime', 'callerIdMac', 'rxRate', 'txRate',
                          'rxTotal', 'txTotal', 'nasInterface', 'pingDetails',
@@ -445,7 +452,8 @@ service cloud.firestore {
                             'subscriberId', 'clientCode', 'panelCustomerId', 'customerName', 'phoneNumber', 'connectionDate', 'address', 'packageName',
                             'monthlyFeeBdt', 'dueAmountBdt', 'billingCycle', 'connectionStatus',
                             'claimToken', 'linkedUserId', 'syncedByAdminUid',
-                            'rawPanelStatus', 'zoneArea', 'subZoneBox', 'connectionType',
+                            'rawPanelStatus', 'remainingDaysText', 'remainingDaysCount',
+                            'zoneArea', 'subZoneBox', 'connectionType',
                             'ipAddress', 'macAddress', 'activeOnline', 'hasMonitoringSnapshot',
                             'monitoringStatus', 'liveIp', 'uptime', 'callerIdMac', 'rxRate', 'txRate',
                             'rxTotal', 'txTotal', 'nasInterface', 'pingDetails',
@@ -472,7 +480,8 @@ service cloud.firestore {
                        incoming().keys().hasOnly([
                          'subscriberKey', 'subscriberId', 'customerName', 'phoneNumber',
                          'packageName', 'monthlyFeeBdt', 'dueAmountBdt', 'billingCycle',
-                         'connectionStatus', 'rawPanelStatus', 'zoneArea', 'subZoneBox',
+                         'connectionStatus', 'rawPanelStatus', 'remainingDaysText', 'remainingDaysCount',
+                         'zoneArea', 'subZoneBox',
                          'connectionType', 'ipAddress', 'macAddress',
                          'syncedByAdminUid', 'syncBatchId', 'createdAt', 'updatedAt'
                        ]) &&
@@ -489,7 +498,8 @@ service cloud.firestore {
                        incoming().diff(existing()).affectedKeys().hasOnly([
                          'subscriberId', 'customerName', 'phoneNumber', 'packageName',
                          'monthlyFeeBdt', 'dueAmountBdt', 'billingCycle', 'connectionStatus',
-                         'rawPanelStatus', 'zoneArea', 'subZoneBox', 'connectionType',
+                         'rawPanelStatus', 'remainingDaysText', 'remainingDaysCount',
+                         'zoneArea', 'subZoneBox', 'connectionType',
                          'ipAddress', 'macAddress', 'syncedByAdminUid', 'syncBatchId', 'updatedAt'
                        ]) &&
                        isValidPppoeUser(incoming());
@@ -765,7 +775,8 @@ service cloud.firestore {
                        incoming().keys().hasOnly([
                          'userId', 'customerName', 'subscriberId', 'linkedSubscriberKey',
                          'phoneNumber', 'packageName', 'monthlyFeeBdt', 'dueAmountBdt',
-                         'billingCycle', 'connectionStatus', 'bkashMerchantNumber',
+                         'billingCycle', 'connectionStatus', 'remainingDaysText', 'remainingDaysCount',
+                         'bkashMerchantNumber',
                          'nagadMerchantNumber', 'rocketMerchantNumber', 'createdAt', 'updatedAt'
                        ]) &&
                        incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
@@ -791,7 +802,8 @@ service cloud.firestore {
                        incoming().diff(existing()).affectedKeys().hasOnly([
                          'customerName', 'subscriberId', 'linkedSubscriberKey', 'phoneNumber',
                          'packageName', 'monthlyFeeBdt', 'dueAmountBdt', 'billingCycle',
-                         'connectionStatus', 'bkashMerchantNumber', 'nagadMerchantNumber',
+                         'connectionStatus', 'remainingDaysText', 'remainingDaysCount',
+                         'bkashMerchantNumber', 'nagadMerchantNumber',
                          'rocketMerchantNumber', 'updatedAt'
                        ]) &&
                        (
@@ -1123,7 +1135,8 @@ service cloud.firestore {
                              'subscriberKey', 'subscriberId', 'clientCode', 'panelCustomerId', 'customerName', 'phoneNumber', 'connectionDate', 'address',
                              'packageName', 'monthlyFeeBdt', 'dueAmountBdt', 'billingCycle',
                              'connectionStatus', 'claimToken', 'linkedUserId', 'syncedByAdminUid',
-                             'rawPanelStatus', 'zoneArea', 'subZoneBox', 'connectionType',
+                             'rawPanelStatus', 'remainingDaysText', 'remainingDaysCount',
+                             'zoneArea', 'subZoneBox', 'connectionType',
                              'ipAddress', 'macAddress', 'activeOnline', 'hasMonitoringSnapshot',
                              'monitoringStatus', 'liveIp', 'uptime', 'callerIdMac', 'rxRate', 'txRate',
                              'rxTotal', 'txTotal', 'nasInterface', 'pingDetails',
@@ -1145,7 +1158,8 @@ service cloud.firestore {
                              'subscriberId', 'clientCode', 'panelCustomerId', 'customerName', 'phoneNumber', 'connectionDate', 'address', 'packageName',
                              'monthlyFeeBdt', 'dueAmountBdt', 'billingCycle', 'connectionStatus',
                              'claimToken', 'linkedUserId', 'syncedByAdminUid',
-                             'rawPanelStatus', 'zoneArea', 'subZoneBox', 'connectionType',
+                             'rawPanelStatus', 'remainingDaysText', 'remainingDaysCount',
+                             'zoneArea', 'subZoneBox', 'connectionType',
                              'ipAddress', 'macAddress', 'activeOnline', 'hasMonitoringSnapshot',
                              'monitoringStatus', 'liveIp', 'uptime', 'callerIdMac', 'rxRate', 'txRate',
                              'rxTotal', 'txTotal', 'nasInterface', 'pingDetails',

@@ -99,6 +99,11 @@
     <string name="dashboard_filter_due">Due (%1$d)</string>
     <string name="dashboard_filter_suspended">Suspended (%1$d)</string>
     <string name="dashboard_filter_expired">Expired (%1$d)</string>
+    <string name="dashboard_filter_unknown">Unknown (%1$d)</string>
+    <string name="dashboard_filter_online">Online (%1$d)</string>
+    <string name="dashboard_filter_unmonitored">Unmonitored (%1$d)</string>
+    <string name="dashboard_filter_all_accounts">All Accounts (%1$d)</string>
+    <string name="dashboard_filter_all_monitoring">All Monitoring (%1$d)</string>
     <string name="dashboard_status_expired">Expired</string>
     <string name="dashboard_default_password_title">Customer Portal Default Password</string>
     <string name="dashboard_default_password_subtitle">Shared default password used by synced PPPoE customers when logging into Customer Portal.</string>

@@ -92,6 +92,7 @@ import com.example.customer.ConnectionStatus
 import com.example.customer.ScreenShareSession
 import com.example.customer.SyncedSubscriber
 import com.example.ui.components.ProvideSafeTextToolbar
+import com.example.ui.theme.CyanAccent
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.PureWhite
 import com.example.ui.theme.RoyalBlue
@@ -254,44 +255,80 @@ internal fun PppoeUserAccountCard(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
 
-                    if (isExpired) {
+                    // 1. Account Status badge
+                    val accountBadgeColor = when {
+                        isExpired || status == ConnectionStatus.EXPIRED -> StatusWarning
+                        isSuspended || status == ConnectionStatus.SUSPENDED -> StatusError
+                        status == ConnectionStatus.DUE || subscriber.dueAmountBdt > 0L -> CyanAccent
+                        status == ConnectionStatus.ACTIVE -> StatusSuccess
+                        else -> MaterialTheme.colorScheme.onSurfaceVariant
+                    }
+                    val accountBadgeText = when {
+                        isExpired || status == ConnectionStatus.EXPIRED -> stringResource(R.string.dashboard_status_expired)
+                        isSuspended || status == ConnectionStatus.SUSPENDED -> "Suspended"
+                        status == ConnectionStatus.DUE || subscriber.dueAmountBdt > 0L -> "Due ৳${subscriber.dueAmountBdt}"
+                        status == ConnectionStatus.ACTIVE -> "Active"
+                        else -> "Unknown"
+                    }
+                    Surface(
+                        color = accountBadgeColor.copy(alpha = 0.15f),
+                        shape = CircleShape,
+                        modifier = Modifier
+                            .border(1.dp, accountBadgeColor.copy(alpha = 0.65f), CircleShape)
+                            .testTag("dashboard_card_account_badge_${subscriber.subscriberKey}")
+                    ) {
+                        Text(
+                            text = accountBadgeText,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = accountBadgeColor,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)
+                        )
+                    }
+
+                    // 2. Remaining Days (R.Days) badge if available
+                    val rDaysText = subscriber.remainingDaysText.ifBlank {
+                        if (subscriber.remainingDaysCount != null) "${subscriber.remainingDaysCount}d" else ""
+                    }
+                    if (rDaysText.isNotBlank()) {
                         Surface(
-                            color = StatusWarning.copy(alpha = 0.15f),
+                            color = MaterialTheme.colorScheme.surfaceVariant,
                             shape = CircleShape,
                             modifier = Modifier
-                                .border(1.dp, StatusWarning.copy(alpha = 0.65f), CircleShape)
-                                .testTag("dashboard_card_expired_badge_${subscriber.subscriberKey}")
+                                .border(1.dp, MaterialTheme.colorScheme.outlineVariant, CircleShape)
+                                .testTag("dashboard_card_rdays_badge_${subscriber.subscriberKey}")
                         ) {
                             Text(
-                                text = stringResource(R.string.dashboard_status_expired),
+                                text = rDaysText,
                                 style = MaterialTheme.typography.labelSmall,
-                                color = StatusWarning,
-                                fontWeight = FontWeight.Bold,
-                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                             )
                         }
                     }
 
-                    if (!isExpired || status != ConnectionStatus.SUSPENDED || !subscriber.billingCycle.equals("Expired", ignoreCase = true)) {
-                        Surface(
-                            color = statusColor.copy(alpha = 0.14f),
-                            shape = CircleShape,
-                            modifier = Modifier.border(1.dp, statusColor.copy(alpha = 0.55f), CircleShape)
-                        ) {
-                            Text(
-                                text = when (monitoringState) {
-                                    PppoeDashboardViewModel.CardMonitoringState.ONLINE -> "Online"
-                                    PppoeDashboardViewModel.CardMonitoringState.OFFLINE -> "Offline"
-                                    PppoeDashboardViewModel.CardMonitoringState.STALE -> "Stale"
-                                    PppoeDashboardViewModel.CardMonitoringState.UNKNOWN,
-                                    PppoeDashboardViewModel.CardMonitoringState.UNMONITORED -> "Unknown"
-                                },
-                                style = MaterialTheme.typography.labelSmall,
-                                color = statusColor,
-                                fontWeight = FontWeight.Bold,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
-                            )
-                        }
+                    // 3. Monitoring Status badge
+                    Surface(
+                        color = statusColor.copy(alpha = 0.14f),
+                        shape = CircleShape,
+                        modifier = Modifier
+                            .border(1.dp, statusColor.copy(alpha = 0.55f), CircleShape)
+                            .testTag("dashboard_card_monitoring_badge_${subscriber.subscriberKey}")
+                    ) {
+                        Text(
+                            text = when (monitoringState) {
+                                PppoeDashboardViewModel.CardMonitoringState.ONLINE -> "Online"
+                                PppoeDashboardViewModel.CardMonitoringState.OFFLINE -> "Offline"
+                                PppoeDashboardViewModel.CardMonitoringState.STALE -> "Stale"
+                                PppoeDashboardViewModel.CardMonitoringState.UNKNOWN -> "Unknown"
+                                PppoeDashboardViewModel.CardMonitoringState.UNMONITORED -> "Unmonitored"
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = statusColor,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                        )
                     }
                 }
             }

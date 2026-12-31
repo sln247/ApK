@@ -85,11 +85,15 @@ fun CustomerProfileTab(
         ConnectionStatus.ACTIVE -> strings.statusActive
         ConnectionStatus.DUE -> strings.statusDue
         ConnectionStatus.SUSPENDED -> strings.statusSuspended
+        ConnectionStatus.EXPIRED -> strings.statusExpired
+        ConnectionStatus.UNKNOWN -> strings.statusUnknown
     }
     val statusColor = when (status) {
         ConnectionStatus.ACTIVE -> StatusSuccess
         ConnectionStatus.DUE -> StatusWarning
         ConnectionStatus.SUSPENDED -> StatusError
+        ConnectionStatus.EXPIRED -> StatusWarning
+        ConnectionStatus.UNKNOWN -> InkSecondary
     }
 
     LazyColumn(

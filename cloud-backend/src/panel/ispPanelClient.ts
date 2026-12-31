@@ -1,6 +1,23 @@
 import { createHash } from "crypto";
 import { PanelSessionBudget, PanelSessionLease, PanelSessionPolicyConfig } from "./panelSessionPolicy";
 import { assertSafePanelUrl } from "../crypto/vault";
+import {
+  AccountStatus,
+  MonitoringStatus,
+  ParsedRemainingDays,
+  classifySubscriberAccountStatus,
+  normalizeStoredAccountStatus,
+  parseRemainingDays,
+} from "./subscriberClassification";
+
+export {
+  AccountStatus,
+  MonitoringStatus,
+  ParsedRemainingDays,
+  classifySubscriberAccountStatus,
+  normalizeStoredAccountStatus,
+  parseRemainingDays,
+};
 
 export interface PanelCredentials {
   panelUrl: string;
@@ -31,7 +48,9 @@ export interface PanelSubscriberRow {
   monthlyFeeBdt: number;
   dueAmountBdt: number;
   billingCycle: string;
-  connectionStatus: "ACTIVE" | "DUE" | "SUSPENDED" | "UNKNOWN";
+  remainingDaysText?: string;
+  remainingDaysCount?: number | null;
+  connectionStatus: AccountStatus;
   rawPanelStatus: string;
   zoneArea: string;
   subZoneBox: string;
@@ -143,6 +162,7 @@ export interface UnmonitoredStatusBreakdown {
   ACTIVE: number;
   DUE: number;
   SUSPENDED: number;
+  EXPIRED: number;
   UNKNOWN: number;
 }
 
@@ -351,13 +371,15 @@ export function reconcileSubscribersAndMonitoring(
     ACTIVE: 0,
     DUE: 0,
     SUSPENDED: 0,
+    EXPIRED: 0,
     UNKNOWN: 0,
   };
   let unmonitoredSubscribersCount = 0;
   for (const sub of subscribers) {
     if (!matchedBySubscriberKey[sub.subscriberKey]) {
       unmonitoredSubscribersCount += 1;
-      unmonitoredByConnectionStatus[sub.connectionStatus] += 1;
+      const bucket = normalizeStoredAccountStatus(sub.connectionStatus);
+      unmonitoredByConnectionStatus[bucket] += 1;
     }
   }
 
@@ -860,6 +882,7 @@ async function fetchWithCookies(
 
 interface ParsedHtmlTableRow {
   cells: string[];
+  cellHtmls: string[];
   rawHtml: string;
 }
 
@@ -869,15 +892,35 @@ function parseTableRowsWithHtml(html: string): ParsedHtmlTableRow[] {
   for (const tr of trMatches) {
     const rowHtml = tr[1];
     const cells: string[] = [];
+    const cellHtmls: string[] = [];
     const tdMatches = rowHtml.matchAll(/<(?:td|th)\b[^>]*>([\s\S]*?)<\/(?:td|th)>/gi);
     for (const cell of tdMatches) {
+      cellHtmls.push(cell[1]);
       cells.push(stripTags(cell[1]));
     }
     if (cells.length >= 3) {
-      rows.push({ cells, rawHtml: rowHtml });
+      rows.push({ cells, cellHtmls, rawHtml: rowHtml });
     }
   }
   return rows;
+}
+
+function extractStatusFromHtmlCell(cellHtml: string, plainText: string): string {
+  const lowerHtml = cellHtml.toLowerCase();
+  if (lowerHtml.includes("switchery")) {
+    if (/left\s*:\s*0(?:px)?\b/i.test(cellHtml)) return "Suspended";
+    if (/left\s*:\s*(?:1[0-9]|2[0-9]|[3-9]\d)px/i.test(cellHtml) || lowerHtml.includes("rgb(100, 189, 99)")) {
+      return "Active";
+    }
+  }
+  if (lowerHtml.includes("toggle") && lowerHtml.includes("toggle-group")) {
+    if (/\boff\b|btn-danger|btn-default/i.test(cellHtml)) return "Inactive";
+    if (/\bbtn-success\b|\bchecked\b/i.test(cellHtml)) return "Active";
+  }
+  if (/\bcheckbox\b/i.test(lowerHtml) && /\bchecked\b/i.test(lowerHtml) && !plainText.trim()) {
+    return "Active";
+  }
+  return plainText.trim();
 }
 
 export function parseTableRows(html: string): string[][] {
@@ -973,6 +1016,21 @@ const CLIENT_PHONE_HEADER_ALIASES = [
   "telephone",
 ];
 
+const CLIENT_RDAYS_HEADER_ALIASES = [
+  "rdays",
+  "rday",
+  "remainingdays",
+  "remainingday",
+  "remdays",
+  "remday",
+  "validitydays",
+  "validity",
+  "expirydate",
+  "expiredate",
+  "expiry",
+  "validtill",
+];
+
 const MONITORING_ID_HEADER_ALIASES = [
   "userid",
   "useridip",
@@ -1062,6 +1120,14 @@ function mergeSubscriberRow(
     if (aIsFallback && !bIsFallback) return b;
     return a || b;
   };
+  const mergedRemainingText = pickNonEmpty(
+    existing.remainingDaysText || "",
+    incoming.remainingDaysText || ""
+  );
+  const mergedRemainingCount =
+    typeof existing.remainingDaysCount === "number"
+      ? existing.remainingDaysCount
+      : incoming.remainingDaysCount ?? null;
   return {
     ...existing,
     clientCode: pickNonEmpty(existing.clientCode || "", incoming.clientCode || ""),
@@ -1074,6 +1140,8 @@ function mergeSubscriberRow(
     monthlyFeeBdt: existing.monthlyFeeBdt > 0 ? existing.monthlyFeeBdt : incoming.monthlyFeeBdt,
     dueAmountBdt: existing.dueAmountBdt > 0 ? existing.dueAmountBdt : incoming.dueAmountBdt,
     billingCycle: pickNonEmpty(existing.billingCycle, incoming.billingCycle),
+    remainingDaysText: mergedRemainingText,
+    remainingDaysCount: mergedRemainingCount,
     connectionStatus:
       existing.connectionStatus !== "UNKNOWN" ? existing.connectionStatus : incoming.connectionStatus,
     rawPanelStatus: pickNonEmpty(existing.rawPanelStatus, incoming.rawPanelStatus),
@@ -1164,7 +1232,10 @@ export function extractSubscribersFromHtmlWithDiagnostics(html: string): {
   const boxIdx = findHeaderIndex(header, ["box", "boxname"]);
   const macAddressIdx = findHeaderIndex(header, ["macaddress", "macadrs", "mac"]);
   const dueIdx = findHeaderIndex(header, ["due", "dueamount", "balance", "outstanding"]);
-  const statusIdx = findHeaderIndex(header, ["clientstatus", "bstatus", "status", "state"]);
+  const rDaysIdx = findHeaderIndex(header, CLIENT_RDAYS_HEADER_ALIASES);
+  const bStatusIdx = findHeaderIndex(header, ["clientstatus", "bstatus", "billingstatus"]);
+  const mStatusIdx = findHeaderIndex(header, ["mstatus", "mikrotikstatus"]);
+  const statusIdx = findHeaderIndex(header, ["clientstatus", "bstatus", "mstatus", "status", "state"]);
   const zoneIdx = findHeaderIndex(header, ["zone", "area"]);
   const connectionDateIdx = findHeaderIndex(header, [
     "connectiondate",
@@ -1206,20 +1277,24 @@ export function extractSubscribersFromHtmlWithDiagnostics(html: string): {
       continue;
     }
 
-    const rawStatus = statusIdx >= 0 ? (row[statusIdx] || "").trim() : "";
-    const statusLower = rawStatus.toLowerCase();
+    const readCellStatus = (idx: number): string =>
+      idx >= 0 ? extractStatusFromHtmlCell(parsedRow.cellHtmls[idx] || "", row[idx] || "") : "";
+
+    const rawBStatus = readCellStatus(bStatusIdx);
+    const rawMStatus = readCellStatus(mStatusIdx);
+    const rawFallbackStatus = readCellStatus(statusIdx);
+    const rawStatus = rawBStatus || rawMStatus || rawFallbackStatus;
+    const rawRDays = rDaysIdx >= 0 ? (row[rDaysIdx] || "").trim() : "";
     const dueBdt = dueIdx >= 0 ? parseMoneyBdt(row[dueIdx] || "0") : 0;
-    const connStatus: "ACTIVE" | "DUE" | "SUSPENDED" | "UNKNOWN" =
-      statusLower.includes("suspend") ||
-      statusLower.includes("inactive") ||
-      statusLower.includes("disable") ||
-      statusLower.includes("expire")
-        ? "SUSPENDED"
-        : dueBdt > 0
-        ? "DUE"
-        : /^(active|enabled|connected)$/i.test(rawStatus)
-        ? "ACTIVE"
-        : "UNKNOWN";
+    const classified = classifySubscriberAccountStatus({
+      billingStatus: rawBStatus,
+      mikrotikStatus: rawMStatus,
+      rawPanelStatus: rawStatus,
+      dueAmountBdt: dueBdt,
+      remainingDaysRaw: rawRDays,
+    });
+    const remDaysText = classified.parsedRemainingDays.remainingDaysText;
+    const remDaysCount = classified.parsedRemainingDays.remainingDaysCount;
 
     // Use the exact raw HTML paired with this parsed row so skipped <3-cell <tr> rows never shift IDs.
     const detailsHref = parsedRow.rawHtml.match(
@@ -1235,8 +1310,10 @@ export function extractSubscribersFromHtmlWithDiagnostics(html: string): {
       packageName: pkgIdx >= 0 ? (row[pkgIdx] || "").slice(0, 60) : "",
       monthlyFeeBdt: billIdx >= 0 ? parseMoneyBdt(row[billIdx] || "0") : 0,
       dueAmountBdt: dueBdt,
-      billingCycle: "",
-      connectionStatus: connStatus,
+      billingCycle: remDaysText,
+      remainingDaysText: remDaysText,
+      remainingDaysCount: remDaysCount,
+      connectionStatus: classified.connectionStatus,
       rawPanelStatus: rawStatus.slice(0, 40),
       zoneArea: zoneIdx >= 0 ? (row[zoneIdx] || "").slice(0, 60) : "",
       subZoneBox: [
@@ -1366,7 +1443,10 @@ export function extractSubscribersFromJsonWithDiagnostics(
   const arrPkgIdx = hasArrayRows ? findHeaderIndex(colHeaders, ["package", "packagename", "packagespeed", "plan"]) : -1;
   const arrBillIdx = hasArrayRows ? findHeaderIndex(colHeaders, ["monthlybill", "mbill", "bill", "fee"]) : -1;
   const arrDueIdx = hasArrayRows ? findHeaderIndex(colHeaders, ["due", "dueamount", "balance", "outstanding"]) : -1;
-  const arrStatusIdx = hasArrayRows ? findHeaderIndex(colHeaders, ["clientstatus", "bstatus", "status", "state"]) : -1;
+  const arrRDaysIdx = hasArrayRows ? findHeaderIndex(colHeaders, CLIENT_RDAYS_HEADER_ALIASES) : -1;
+  const arrBStatusIdx = hasArrayRows ? findHeaderIndex(colHeaders, ["clientstatus", "bstatus", "billingstatus"]) : -1;
+  const arrMStatusIdx = hasArrayRows ? findHeaderIndex(colHeaders, ["mstatus", "mikrotikstatus"]) : -1;
+  const arrStatusIdx = hasArrayRows ? findHeaderIndex(colHeaders, ["clientstatus", "bstatus", "mstatus", "status", "state"]) : -1;
   const arrZoneIdx = hasArrayRows ? findHeaderIndex(colHeaders, ["zone", "area"]) : -1;
   const arrSubZoneIdx = hasArrayRows ? findHeaderIndex(colHeaders, ["subzone", "subarea"]) : -1;
   const arrBoxIdx = hasArrayRows ? findHeaderIndex(colHeaders, ["box", "boxname"]) : -1;
@@ -1420,20 +1500,25 @@ export function extractSubscribersFromJsonWithDiagnostics(
         rejectedShortId += 1;
         continue;
       }
-      const rawStatus = cellText(item, arrStatusIdx);
-      const statusLower = rawStatus.toLowerCase();
+      const readArrStatus = (idx: number): string =>
+        idx >= 0 && idx < item.length && item[idx] !== null && item[idx] !== undefined
+          ? extractStatusFromHtmlCell(String(item[idx]), cellText(item, idx))
+          : "";
+      const rawBStatus = readArrStatus(arrBStatusIdx);
+      const rawMStatus = readArrStatus(arrMStatusIdx);
+      const rawFallbackStatus = readArrStatus(arrStatusIdx);
+      const rawStatus = rawBStatus || rawMStatus || rawFallbackStatus;
+      const rawRDays = cellText(item, arrRDaysIdx);
       const dueBdt = arrDueIdx >= 0 ? parseMoneyBdt(cellText(item, arrDueIdx) || "0") : 0;
-      const connStatus: "ACTIVE" | "DUE" | "SUSPENDED" | "UNKNOWN" =
-        statusLower.includes("suspend") ||
-        statusLower.includes("inactive") ||
-        statusLower.includes("disable") ||
-        statusLower.includes("expire")
-          ? "SUSPENDED"
-          : dueBdt > 0
-          ? "DUE"
-          : /^(active|enabled|connected)$/i.test(rawStatus)
-          ? "ACTIVE"
-          : "UNKNOWN";
+      const classified = classifySubscriberAccountStatus({
+        billingStatus: rawBStatus,
+        mikrotikStatus: rawMStatus,
+        rawPanelStatus: rawStatus,
+        dueAmountBdt: dueBdt,
+        remainingDaysRaw: rawRDays,
+      });
+      const remDaysText = classified.parsedRemainingDays.remainingDaysText;
+      const remDaysCount = classified.parsedRemainingDays.remainingDaysCount;
       const rawRowJoined = item.map((v) => String(v ?? "")).join(" ");
       const detailsHref = rawRowJoined.match(/\/MACResellerClient\/Details\/(\d+)/i);
       const record: PanelSubscriberRow = {
@@ -1446,8 +1531,10 @@ export function extractSubscribersFromJsonWithDiagnostics(
         packageName: cellText(item, arrPkgIdx).slice(0, 60),
         monthlyFeeBdt: arrBillIdx >= 0 ? parseMoneyBdt(cellText(item, arrBillIdx) || "0") : 0,
         dueAmountBdt: dueBdt,
-        billingCycle: "",
-        connectionStatus: connStatus,
+        billingCycle: remDaysText,
+        remainingDaysText: remDaysText,
+        remainingDaysCount: remDaysCount,
+        connectionStatus: classified.connectionStatus,
         rawPanelStatus: rawStatus.slice(0, 40),
         zoneArea: cellText(item, arrZoneIdx).slice(0, 60),
         subZoneBox: [cellText(item, arrSubZoneIdx), cellText(item, arrBoxIdx)]
@@ -1509,22 +1596,47 @@ export function extractSubscribersFromJsonWithDiagnostics(
       continue;
     }
 
-    const rawStatus = pickStr(obj, ["rawPanelStatus", "clientStatus", "ClientStatus", "status", "Status", "connectionStatus", "ConnectionStatus"]);
-    const statusLower = rawStatus.toLowerCase();
+    const rawBStatus = pickStr(obj, ["bStatus", "BStatus", "B_Status", "billingStatus", "BillingStatus", "clientStatus", "ClientStatus"]);
+    const rawMStatus = pickStr(obj, ["mStatus", "MStatus", "M_Status", "mikrotikStatus", "MikrotikStatus"]);
+    const rawFallbackStatus = pickStr(obj, ["rawPanelStatus", "status", "Status", "connectionStatus", "ConnectionStatus", "state", "State"]);
+    const rawStatus = rawBStatus || rawMStatus || rawFallbackStatus;
+    const rawRDays = pickStr(obj, [
+      "remainingDaysText",
+      "remainingDays",
+      "RemainingDays",
+      "rDays",
+      "RDays",
+      "R_Days",
+      "r_days",
+      "remDays",
+      "RemDays",
+      "validity",
+      "Validity",
+      "expiryDate",
+      "ExpireDate",
+      "billingCycle",
+    ]);
+    const rawRDaysCountCandidate =
+      obj.remainingDaysCount ?? obj.rDaysCount ?? obj.RemainingDaysCount;
+    const rawRDaysCount =
+      typeof rawRDaysCountCandidate === "number" && Number.isFinite(rawRDaysCountCandidate)
+        ? Math.trunc(rawRDaysCountCandidate)
+        : null;
     const dueBdt = parseMoneyBdt(
       pickStr(obj, ["dueAmountBdt", "dueAmount", "DueAmount", "due", "Due", "balanceDue", "BalanceDue", "balance", "Balance"]) || "0"
     );
-    const connStatus: "ACTIVE" | "DUE" | "SUSPENDED" | "UNKNOWN" =
-      statusLower.includes("suspend") ||
-      statusLower.includes("inactive") ||
-      statusLower.includes("disable") ||
-      statusLower.includes("expire")
-        ? "SUSPENDED"
-        : dueBdt > 0
-        ? "DUE"
-        : /^(active|enabled|connected)$/i.test(rawStatus)
-        ? "ACTIVE"
-        : "UNKNOWN";
+    const classified = classifySubscriberAccountStatus({
+      billingStatus: rawBStatus,
+      mikrotikStatus: rawMStatus,
+      rawPanelStatus: rawStatus,
+      dueAmountBdt: dueBdt,
+      remainingDaysRaw: rawRDays,
+      remainingDaysCount: rawRDaysCount,
+    });
+    const remDaysText = classified.parsedRemainingDays.remainingDaysText;
+    const remDaysCount = classified.parsedRemainingDays.remainingDaysCount;
+    const billingCycleText =
+      pickStr(obj, ["billingCycle", "expiryDate", "ExpireDate"]) || remDaysText;
 
     const record: PanelSubscriberRow = {
       subscriberKey: key,
@@ -1537,8 +1649,10 @@ export function extractSubscribersFromJsonWithDiagnostics(
         pickStr(obj, ["monthlyFeeBdt", "monthlyFee", "monthly_fee", "monthly_bill", "MonthlyBill", "PayabaleBill", "PayableBill", "payableBill", "payable_bill", "bill", "Bill", "fee"]) || "0"
       ),
       dueAmountBdt: dueBdt,
-      billingCycle: pickStr(obj, ["billingCycle", "expiryDate", "ExpireDate"]).slice(0, 40),
-      connectionStatus: connStatus,
+      billingCycle: billingCycleText.slice(0, 40),
+      remainingDaysText: remDaysText,
+      remainingDaysCount: remDaysCount,
+      connectionStatus: classified.connectionStatus,
       rawPanelStatus: rawStatus.slice(0, 40),
       zoneArea: pickStr(obj, ["zoneArea", "zone", "Zone", "ZoneName"]).slice(0, 60),
       subZoneBox: pickStr(obj, ["subZoneBox", "subZone", "SubZone", "box", "Box"]).slice(0, 60),

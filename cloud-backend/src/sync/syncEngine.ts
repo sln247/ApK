@@ -9,9 +9,11 @@ import {
   sha256Hex,
 } from "../crypto/vault";
 import {
+  AccountStatus,
   classifyMonitoringStatus,
   IspPanelClient,
   MonitoringSnapshotDiagnostics,
+  normalizeStoredAccountStatus,
   PanelCredentials,
   PanelDiagnosticError,
   PanelEndpointDiscovery,
@@ -204,6 +206,11 @@ export interface SyncPanelResult {
   unknownCount: number;
   totalMonitored: number;
   unmonitoredCount: number;
+  accountActiveCount?: number;
+  accountDueCount?: number;
+  accountSuspendedCount?: number;
+  accountExpiredCount?: number;
+  accountUnknownCount?: number;
   monitoringComplete: boolean;
   completenessReason: string;
   /** Short, credential-free note from the panel client about why monitoring was incomplete. */
@@ -756,6 +763,11 @@ export class CloudSyncEngine {
     let offlineCount = 0;
     let unknownCount = 0;
     let unmonitoredCount = 0;
+    let accountActiveCount = 0;
+    let accountDueCount = 0;
+    let accountSuspendedCount = 0;
+    let accountExpiredCount = 0;
+    let accountUnknownCount = 0;
     const monitoringComplete = snapshot.monitoringComplete !== false;
     // Deduplicate incoming subscribers by non-blank subscriberKey before counting or writing.
     const seenSubscriberKeys = new Set<string>();
@@ -828,6 +840,8 @@ export class CloudSyncEngine {
           monthlyFeeBdt: 0,
           dueAmountBdt: 0,
           billingCycle: "",
+          remainingDaysText: "",
+          remainingDaysCount: null,
           connectionStatus: "" as const,
           rawPanelStatus: "",
           zoneArea: "",
@@ -902,6 +916,88 @@ export class CloudSyncEngine {
         (existingSubSnap.exists && existingSubSnap.get("isMonitoringOnly") !== true) ||
         (globalSubSnap.exists && globalSubSnap.get("isMonitoringOnly") !== true);
 
+      const pickHistoricalStr = (incoming: unknown, field: string, max: number): string => {
+        const clean = clampStr(incoming, max);
+        if (clean) return clean;
+        return (
+          clampStr(existingSubSnap.get(field), max) ||
+          clampStr(globalSubSnap.get(field), max)
+        );
+      };
+
+      const incomingRemainingText = clampStr(row.remainingDaysText, 40);
+      const hasIncomingRemainingCount =
+        typeof row.remainingDaysCount === "number" && Number.isFinite(row.remainingDaysCount);
+      const incomingRemainingCount = hasIncomingRemainingCount
+        ? Math.max(-36500, Math.min(36500, Math.trunc(row.remainingDaysCount!)))
+        : null;
+      const existingRemainingText =
+        clampStr(existingSubSnap.get("remainingDaysText"), 40) ||
+        clampStr(globalSubSnap.get("remainingDaysText"), 40);
+      const existingRemainingCountRaw =
+        existingSubSnap.get("remainingDaysCount") ?? globalSubSnap.get("remainingDaysCount");
+      const existingRemainingCount =
+        typeof existingRemainingCountRaw === "number" && Number.isFinite(existingRemainingCountRaw)
+          ? Math.max(-36500, Math.min(36500, Math.trunc(existingRemainingCountRaw)))
+          : null;
+
+      const resolvedRemainingText = incomingRemainingText || existingRemainingText;
+      const resolvedRemainingCount = incomingRemainingText
+        ? incomingRemainingCount
+        : incomingRemainingCount ?? existingRemainingCount;
+
+      const incomingRawPanelStatus = clampStr(row.rawPanelStatus, 40);
+      const resolvedRawPanelStatus = pickHistoricalStr(row.rawPanelStatus, "rawPanelStatus", 40);
+      const resolvedBillingCycle =
+        clampStr(row.billingCycle, 40) ||
+        resolvedRemainingText ||
+        pickHistoricalStr("", "billingCycle", 40);
+      const incomingMonthly = clampBdt(row.monthlyFeeBdt);
+      const existingMonthly = Math.max(
+        clampBdt(existingSubSnap.get("monthlyFeeBdt")),
+        clampBdt(globalSubSnap.get("monthlyFeeBdt"))
+      );
+      const resolvedMonthly = incomingMonthly > 0 ? incomingMonthly : existingMonthly;
+
+      const existingConnRaw =
+        clampStr(existingSubSnap.get("connectionStatus"), 20) ||
+        clampStr(globalSubSnap.get("connectionStatus"), 20);
+      const normalizedIncomingConn: AccountStatus = isMonitoringOnly
+        ? "UNKNOWN"
+        : normalizeStoredAccountStatus(row.connectionStatus);
+      const incomingOmittedStatusAndRDays =
+        !incomingRawPanelStatus && !incomingRemainingText && !hasIncomingRemainingCount;
+      const resolvedConnectionStatus: AccountStatus =
+        !isMonitoringOnly &&
+        normalizedIncomingConn === "UNKNOWN" &&
+        incomingOmittedStatusAndRDays &&
+        existingConnRaw
+          ? normalizeStoredAccountStatus(existingConnRaw)
+          : normalizedIncomingConn;
+
+      if (!isMonitoringOnly) {
+        switch (resolvedConnectionStatus) {
+          case "ACTIVE":
+            accountActiveCount += 1;
+            break;
+          case "DUE":
+            accountDueCount += 1;
+            break;
+          case "SUSPENDED":
+            accountSuspendedCount += 1;
+            break;
+          case "EXPIRED":
+            accountExpiredCount += 1;
+            break;
+          case "UNKNOWN":
+            accountUnknownCount += 1;
+            break;
+        }
+      }
+
+      const resolvedConnectionDate = pickHistoricalStr(row.connectionDate, "connectionDate", 48);
+      const resolvedAddress = pickHistoricalStr(row.address, "address", 180);
+
       const payload: Record<string, unknown> =
         isMonitoringOnly
           ? {
@@ -919,26 +1015,28 @@ export class CloudSyncEngine {
               ...(syncBatchId ? { syncBatchId, previousSyncBatchId: previousActiveBatchId } : {}),
               ...(subscriberSnapshotBatchId ? { subscriberSnapshotBatchId } : {}),
               subscriberId: clampStr(row.subscriberId, 40),
-              clientCode: clampStr(row.clientCode, 40),
+              clientCode: pickHistoricalStr(row.clientCode, "clientCode", 40),
               ...(/^[0-9]{1,20}$/.test(safePanelCustId) ? { panelCustomerId: safePanelCustId } : {}),
-              customerName: clampStr(row.customerName, 80),
-              phoneNumber: clampStr(row.phoneNumber, 20),
-              packageName: clampStr(row.packageName, 60),
-              monthlyFeeBdt: clampBdt(row.monthlyFeeBdt),
+              customerName: clampStr(row.customerName, 80) || pickHistoricalStr("", "customerName", 80) || clampStr(row.subscriberId, 40),
+              phoneNumber: pickHistoricalStr(row.phoneNumber, "phoneNumber", 20),
+              packageName: pickHistoricalStr(row.packageName, "packageName", 60),
+              monthlyFeeBdt: resolvedMonthly,
               dueAmountBdt: clampBdt(row.dueAmountBdt),
-              billingCycle: clampStr(row.billingCycle, 40),
-              connectionStatus: row.connectionStatus,
+              billingCycle: resolvedBillingCycle,
+              remainingDaysText: resolvedRemainingText,
+              remainingDaysCount: resolvedRemainingCount,
+              connectionStatus: resolvedConnectionStatus,
               claimToken: resolvedClaimToken,
               linkedUserId: resolvedLinkedUserId,
               syncedByAdminUid: userId,
-              rawPanelStatus: clampStr(row.rawPanelStatus, 40),
-              zoneArea: clampStr(row.zoneArea, 60),
-              subZoneBox: clampStr(row.subZoneBox, 60),
-              connectionType: clampStr(row.connectionType, 30),
-              ipAddress: clampStr(row.ipAddress, 64),
-              macAddress: clampStr(row.macAddress, 32),
-              ...(row.connectionDate ? { connectionDate: clampStr(row.connectionDate, 48) } : {}),
-              ...(row.address ? { address: clampStr(row.address, 180) } : {}),
+              rawPanelStatus: resolvedRawPanelStatus,
+              zoneArea: pickHistoricalStr(row.zoneArea, "zoneArea", 60),
+              subZoneBox: pickHistoricalStr(row.subZoneBox, "subZoneBox", 60),
+              connectionType: pickHistoricalStr(row.connectionType, "connectionType", 30),
+              ipAddress: pickHistoricalStr(row.ipAddress, "ipAddress", 64),
+              macAddress: pickHistoricalStr(row.macAddress, "macAddress", 32),
+              ...(resolvedConnectionDate ? { connectionDate: resolvedConnectionDate } : {}),
+              ...(resolvedAddress ? { address: resolvedAddress } : {}),
               isMonitoringOnly: false,
               updatedAt: FieldValue.serverTimestamp(),
             };
@@ -1152,7 +1250,13 @@ export class CloudSyncEngine {
       unmonitoredActiveCount: reconciled.diagnostics.unmonitoredByConnectionStatus.ACTIVE,
       unmonitoredDueCount: reconciled.diagnostics.unmonitoredByConnectionStatus.DUE,
       unmonitoredSuspendedCount: reconciled.diagnostics.unmonitoredByConnectionStatus.SUSPENDED,
+      unmonitoredExpiredCount: reconciled.diagnostics.unmonitoredByConnectionStatus.EXPIRED,
       unmonitoredUnknownCount: reconciled.diagnostics.unmonitoredByConnectionStatus.UNKNOWN,
+      accountActiveCount,
+      accountDueCount,
+      accountSuspendedCount,
+      accountExpiredCount,
+      accountUnknownCount,
       pingPopulatedCount: reconciled.diagnostics.pingPopulatedCount,
       rxRatePopulatedCount: reconciled.diagnostics.rxRatePopulatedCount,
       txRatePopulatedCount: reconciled.diagnostics.txRatePopulatedCount,
@@ -1287,6 +1391,11 @@ export class CloudSyncEngine {
       unknownCount,
       totalMonitored,
       unmonitoredCount,
+      accountActiveCount,
+      accountDueCount,
+      accountSuspendedCount,
+      accountExpiredCount,
+      accountUnknownCount,
       monitoringComplete: finalSnapshotComplete,
       completenessReason,
       monitoringNote: String(snapshot.monitoringError || "").slice(0, 900),

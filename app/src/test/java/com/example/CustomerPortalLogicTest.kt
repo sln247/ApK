@@ -1,6 +1,8 @@
 package com.example
 
 import com.example.admin.PppoeAccountFilter
+import com.example.admin.AccountStatusFilter
+import com.example.admin.MonitoringStatusFilter
 import com.example.admin.PppoeDashboardViewModel
 import com.example.customer.ActiveMonitoringEntry
 import com.example.customer.AutoSyncSnapshot
@@ -152,7 +154,9 @@ class CustomerPortalLogicTest {
         assertEquals(ComplaintStatus.OPEN, ComplaintStatus.fromRaw("INVALID"))
         assertEquals(ComplaintStatus.RESOLVED, ComplaintStatus.fromRaw("RESOLVED"))
 
-        assertEquals(ConnectionStatus.ACTIVE, ConnectionStatus.fromRaw(null))
+        assertEquals(ConnectionStatus.UNKNOWN, ConnectionStatus.fromRaw(null))
+        assertEquals(ConnectionStatus.UNKNOWN, ConnectionStatus.fromRaw("UNRECOGNIZED_STATUS"))
+        assertEquals(ConnectionStatus.EXPIRED, ConnectionStatus.fromRaw("Expired"))
         assertEquals(ConnectionStatus.DUE, ConnectionStatus.fromRaw("DUE"))
     }
 
@@ -1809,11 +1813,15 @@ class CustomerPortalLogicTest {
         assertEquals(ConnectionStatus.SUSPENDED, u202.connectionStatus)
         assertTrue(u202.billingCycle.startsWith("Today (0 Days)"))
 
-        assertEquals(ConnectionStatus.SUSPENDED, u203.connectionStatus)
+        assertEquals(ConnectionStatus.EXPIRED, u203.connectionStatus)
         assertEquals("Expired", u203.billingCycle)
+        assertEquals("Expired", u203.remainingDaysText)
+        assertEquals(-1, u203.remainingDaysCount)
 
-        assertEquals(ConnectionStatus.ACTIVE, u204.connectionStatus)
+        assertEquals(ConnectionStatus.EXPIRED, u204.connectionStatus)
         assertTrue(u204.billingCycle.startsWith("Expired (2d)"))
+        assertEquals("Expired (-2d)", u204.remainingDaysText)
+        assertEquals(-2, u204.remainingDaysCount)
 
         val todayFormat = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US)
         val todayStr = todayFormat.format(java.util.Date())
@@ -1822,26 +1830,51 @@ class CustomerPortalLogicTest {
         // Verify ViewModel expiry rules: 0 days today is NOT expired; negative/Expired IS expired
         val sub201 = SyncedSubscriber(
             subscriberKey = "sl_201", subscriberId = "SL@201",
-            billingCycle = u201.billingCycle, connectionStatus = u201.connectionStatus.name, rawPanelStatus = u201.rawPanelStatus
+            billingCycle = u201.billingCycle, connectionStatus = u201.connectionStatus.name, rawPanelStatus = u201.rawPanelStatus,
+            remainingDaysText = u201.remainingDaysText, remainingDaysCount = u201.remainingDaysCount
         )
         val sub202 = SyncedSubscriber(
             subscriberKey = "sl_202", subscriberId = "SL@202",
-            billingCycle = u202.billingCycle, connectionStatus = u202.connectionStatus.name, rawPanelStatus = u202.rawPanelStatus
+            billingCycle = u202.billingCycle, connectionStatus = u202.connectionStatus.name, rawPanelStatus = u202.rawPanelStatus,
+            remainingDaysText = u202.remainingDaysText, remainingDaysCount = u202.remainingDaysCount
         )
         val sub203 = SyncedSubscriber(
             subscriberKey = "sl_203", subscriberId = "SL@203",
-            billingCycle = u203.billingCycle, connectionStatus = u203.connectionStatus.name, rawPanelStatus = u203.rawPanelStatus
+            billingCycle = u203.billingCycle, connectionStatus = u203.connectionStatus.name, rawPanelStatus = u203.rawPanelStatus,
+            remainingDaysText = u203.remainingDaysText, remainingDaysCount = u203.remainingDaysCount
         )
         val sub204 = SyncedSubscriber(
             subscriberKey = "sl_204", subscriberId = "SL@204",
-            billingCycle = u204.billingCycle, connectionStatus = u204.connectionStatus.name, rawPanelStatus = u204.rawPanelStatus
+            billingCycle = u204.billingCycle, connectionStatus = u204.connectionStatus.name, rawPanelStatus = u204.rawPanelStatus,
+            remainingDaysText = u204.remainingDaysText, remainingDaysCount = u204.remainingDaysCount
         )
         assertFalse(PppoeDashboardViewModel.isSubscriberExpired(sub201))
         assertFalse(PppoeDashboardViewModel.isSubscriberExpired(sub202))
         assertTrue(PppoeDashboardViewModel.isSubscriberExpired(sub203))
         assertTrue(PppoeDashboardViewModel.isSubscriberExpired(sub204))
         assertTrue(PppoeDashboardViewModel.isSubscriberSuspended(sub202))
-        assertTrue(PppoeDashboardViewModel.isSubscriberSuspended(sub203))
+        assertFalse(PppoeDashboardViewModel.isSubscriberSuspended(sub203))
+        assertFalse(PppoeDashboardViewModel.isSubscriberSuspended(sub204))
+
+        // Test dual filter intersection (AccountStatusFilter ∩ MonitoringStatusFilter)
+        val list = listOf(sub201, sub202, sub203, sub204)
+        val expiredOnline = PppoeDashboardViewModel.filterSubscribers(
+            subscribers = list,
+            query = "",
+            accountFilter = AccountStatusFilter.EXPIRED,
+            monitoringFilter = MonitoringStatusFilter.ONLINE
+        )
+        // sub203 and sub204 are unmonitored by default here, so online returns 0
+        assertEquals(0, expiredOnline.size)
+        val expiredAll = PppoeDashboardViewModel.filterSubscribers(
+            subscribers = list,
+            query = "",
+            accountFilter = AccountStatusFilter.EXPIRED,
+            monitoringFilter = MonitoringStatusFilter.ALL
+        )
+        assertEquals(2, expiredAll.size)
+        assertTrue(expiredAll.any { it.subscriberId == "SL@203" })
+        assertTrue(expiredAll.any { it.subscriberId == "SL@204" })
     }
 
     @Test

@@ -464,13 +464,21 @@ object MainPanelDomBridge {
                 }
               }
               var statusRaw = statusRawText.toUpperCase();
-              var isExpiredRow = expiredByDaysOrLabel || statusRaw.includes('EXPIRE');
+              var rDaysText = expText;
+              var rDaysCount = (typeof remDays === 'number' && !isNaN(remDays)) ? remDays : null;
+              var isExpiredRow = expiredByDaysOrLabel || statusRaw.includes('EXPIRE') || (rDaysCount !== null && rDaysCount < 0) || /expire/i.test(rDaysText);
               var isInactiveRow = statusRaw.includes('INACTIVE') || statusRaw.includes('DISABLE') || statusRaw.includes('SUSPEND') || statusRaw.includes('LOCK') || statusRaw === 'OFF';
               var status = 'ACTIVE';
-              if (isInactiveRow) {
+              if (isExpiredRow) {
+                status = 'EXPIRED';
+              } else if (isInactiveRow) {
                 status = 'SUSPENDED';
               } else if (due > 0 || statusRaw.includes('DUE') || statusRaw.includes('UNPAID')) {
                 status = 'DUE';
+              } else if (statusRaw.includes('ACTIVE') || statusRaw.includes('ONLINE') || statusRaw.includes('PAID') || statusRaw.includes('ENABLE') || statusRaw.includes('OK') || statusRaw === 'ON') {
+                status = 'ACTIVE';
+              } else if (statusRaw) {
+                status = 'UNKNOWN';
               }
               if (isExpiredRow && !/expired/i.test(billingCycle)) {
                 billingCycle = (billingCycle ? (billingCycle + ' • Expired') : 'Expired').slice(0, 40);
@@ -523,6 +531,8 @@ object MainPanelDomBridge {
                 connectionStatus: status,
                 pppoePassword: rowPass,
                 rawPanelStatus: statusRawText.slice(0, 40),
+                remainingDaysText: (rDaysText || '').slice(0, 40),
+                remainingDaysCount: (typeof rDaysCount === 'number' && !isNaN(rDaysCount)) ? rDaysCount : null,
                 zoneArea: zoneArea.slice(0, 60),
                 subZoneBox: subZoneBox.slice(0, 60),
                 connectionType: connType.slice(0, 30),
@@ -1454,7 +1464,24 @@ object MainPanelDomBridge {
             val monthlyFee = obj.optLong("monthlyFeeBdt", 0L).coerceIn(0L, 1_000_000L)
             val dueAmount = obj.optLong("dueAmountBdt", 0L).coerceIn(0L, 1_000_000L)
             val billingCycle = obj.optString("billingCycle").trim().take(40)
-            val status = ConnectionStatus.fromRaw(obj.optString("connectionStatus"))
+            val rawDaysText = obj.optString("remainingDaysText").trim().take(40)
+            val rawDaysCount = if (obj.has("remainingDaysCount") && !obj.isNull("remainingDaysCount")) {
+                obj.optInt("remainingDaysCount")
+            } else {
+                null
+            }
+            val rawStatusStr = obj.optString("rawPanelStatus").trim()
+            val parsedStatus = ConnectionStatus.fromRaw(obj.optString("connectionStatus"))
+            val resolvedStatus = if (parsedStatus == ConnectionStatus.UNKNOWN || rawDaysText.isNotBlank()) {
+                val (classifiedStatus, _) = SubscriberStatusClassifier.classifySubscriberAccountStatus(
+                    rawStatus = rawStatusStr.ifBlank { obj.optString("connectionStatus") },
+                    dueAmount = dueAmount,
+                    rDaysRaw = rawDaysText.ifBlank { billingCycle }
+                )
+                if (parsedStatus != ConnectionStatus.UNKNOWN && classifiedStatus == ConnectionStatus.UNKNOWN) parsedStatus else classifiedStatus
+            } else {
+                parsedStatus
+            }
             val rawPass = obj.optString("pppoePassword").trim()
             val cleanPass = if (
                 rawPass.length in 4..64 &&
@@ -1471,10 +1498,12 @@ object MainPanelDomBridge {
                 packageName = packageName.take(60),
                 monthlyFeeBdt = monthlyFee,
                 dueAmountBdt = dueAmount,
-                connectionStatus = status,
+                connectionStatus = resolvedStatus,
                 pppoePassword = cleanPass,
                 billingCycle = billingCycle,
-                rawPanelStatus = obj.optString("rawPanelStatus").trim().take(40),
+                rawPanelStatus = rawStatusStr.take(40),
+                remainingDaysText = rawDaysText,
+                remainingDaysCount = rawDaysCount,
                 zoneArea = obj.optString("zoneArea").trim().take(60),
                 subZoneBox = obj.optString("subZoneBox").trim().take(60),
                 connectionType = obj.optString("connectionType").trim().take(30),

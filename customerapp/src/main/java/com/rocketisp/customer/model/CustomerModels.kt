@@ -42,11 +42,21 @@ enum class MfsGateway(
 enum class ConnectionStatus(val label: String) {
     ACTIVE("Active"),
     DUE("Bill Due"),
-    SUSPENDED("Suspended");
+    SUSPENDED("Suspended"),
+    EXPIRED("Expired"),
+    UNKNOWN("Unknown");
 
     companion object {
         fun fromRaw(raw: String?): ConnectionStatus {
-            return entries.firstOrNull { it.name == raw } ?: ACTIVE
+            val normalized = raw?.trim()?.uppercase() ?: return UNKNOWN
+            return when {
+                normalized == "ACTIVE" -> ACTIVE
+                normalized == "DUE" -> DUE
+                normalized == "SUSPENDED" -> SUSPENDED
+                normalized == "EXPIRED" || normalized.startsWith("EXPIRE") -> EXPIRED
+                normalized == "UNKNOWN" -> UNKNOWN
+                else -> entries.firstOrNull { it.name == normalized } ?: UNKNOWN
+            }
         }
     }
 }
@@ -127,6 +137,8 @@ data class BillingProfile(
     val dueAmountBdt: Long = 0L,
     val billingCycle: String = "Monthly • Due 10th",
     val connectionStatus: String = ConnectionStatus.ACTIVE.name,
+    val remainingDaysText: String = "",
+    val remainingDaysCount: Int? = null,
     val bkashMerchantNumber: String = "",
     val nagadMerchantNumber: String = "",
     val rocketMerchantNumber: String = "",
@@ -209,6 +221,8 @@ data class SyncedSubscriber(
     val dueAmountBdt: Long = 0L,
     val billingCycle: String = "Monthly • Due 10th",
     val connectionStatus: String = ConnectionStatus.ACTIVE.name,
+    val remainingDaysText: String = "",
+    val remainingDaysCount: Int? = null,
     val claimToken: String = "",
     val linkedUserId: String = "",
     val syncedByAdminUid: String = "",
