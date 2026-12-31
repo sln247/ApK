@@ -3484,6 +3484,11 @@ test("legacy DataTables aaData, iTotalRecords, array-of-arrays, expanded safe ta
     isSafeReadOnlyMonitoringPath("/MACResellerMonitoring/AjaxEnableInSoftwareDisableInMikrotikList"),
     false
   );
+  // Exact spelling returned by the live panel page (typo included) must be blocked too.
+  assert.equal(
+    isSafeReadOnlyMonitoringPath("/MACResellerMonitoring/AjaxEnableInSoftwareDisableInMikrtotikList"),
+    false
+  );
 });
 
 test("IspPanelClient sends X-Requested-With and same-origin Referer on client & monitoring AJAX fallbacks", async () => {
