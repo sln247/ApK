@@ -85,6 +85,8 @@ export interface SyncPanelResult {
   unmonitoredCount: number;
   monitoringComplete: boolean;
   completenessReason: string;
+  /** Short, credential-free note from the panel client about why monitoring was incomplete. */
+  monitoringNote?: string;
   snapshotDiagnostics: SyncSnapshotDiagnostics;
 }
 
@@ -344,6 +346,7 @@ export class CloudSyncEngine {
             syncedCount: result.syncedCount,
             monitoringComplete: result.monitoringComplete,
             completenessReason: String(result.completenessReason || "").slice(0, 200),
+            monitoringNote: result.monitoringNote || "",
             online: result.onlineCount,
             offline: result.offlineCount,
             unknown: result.unknownCount,
@@ -928,6 +931,7 @@ export class CloudSyncEngine {
       unmonitoredCount,
       monitoringComplete: finalSnapshotComplete,
       completenessReason,
+      monitoringNote: String(snapshot.monitoringError || "").slice(0, 300),
       snapshotDiagnostics: {
         expectedPages: clientExpectedPages,
         pagesFetched: clientPagesFetched,
