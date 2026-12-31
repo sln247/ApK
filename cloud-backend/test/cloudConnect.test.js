@@ -6513,3 +6513,240 @@ test("Status Lifecycle & DataHealth Gating: /v1/cloud/status accurately classifi
     else process.env.CLOUD_CONNECT_MASTER_KEY = prevMasterKey;
   }
 });
+
+test("extractMonitoringFilterParams handles quoted JSON keys, single-option selects without selected, and skips zero placeholders while failing closed on ambiguous multi-option selects", () => {
+  const {
+    extractMonitoringFilterParams,
+    isSafeReadOnlyLandingPath,
+  } = require("../dist/panel/ispPanelClient");
+
+  assert.equal(isSafeReadOnlyLandingPath("/"), true);
+  assert.equal(isSafeReadOnlyLandingPath("/Home/Index"), true);
+  assert.equal(isSafeReadOnlyLandingPath("/Account/Login"), false);
+  assert.equal(isSafeReadOnlyLandingPath("/Account/LogOff"), false);
+  assert.equal(isSafeReadOnlyLandingPath("/Client/Delete"), false);
+
+  // 1. Quoted JSON key + skipping leading zero template
+  const quotedJsonParams = extractMonitoringFilterParams(
+    `<script>var tpl = "macResellerId=0"; $.ajax({ data: { "macResellerId": 77, 'server': '4', "service": "2" } });</script>`
+  );
+  assert.equal(quotedJsonParams.macResellerId, "77");
+  assert.equal(quotedJsonParams.server, "4");
+  assert.equal(quotedJsonParams.service, "2");
+
+  // 2. Single unique positive option in <select> without selected attribute (deterministic for single reseller)
+  const singleOptionSelect = extractMonitoringFilterParams(`
+    <select id="macResellerId" name="macResellerId">
+      <option value="">-- Select --</option>
+      <option value="0">All</option>
+      <option value="88">Rocket Reseller</option>
+    </select>
+  `);
+  assert.equal(singleOptionSelect.macResellerId, "88");
+
+  // 3. Ambiguous multi-option <select> without selected must fail closed (never guess)
+  const multiOptionSelect = extractMonitoringFilterParams(`
+    <select id="macResellerId" name="macResellerId">
+      <option value="">-- Select --</option>
+      <option value="88">Reseller A</option>
+      <option value="99">Reseller B</option>
+    </select>
+  `);
+  assert.equal(multiOptionSelect.macResellerId, undefined);
+});
+
+test("IspPanelClient reused persistedSession extracts macResellerId from postLandingPath without re-login", async () => {
+  const realFetch = globalThis.fetch;
+  let loginPosts = 0;
+  let homeFetches = 0;
+
+  globalThis.fetch = async (url, init) => {
+    const u = new URL(String(url));
+    if (u.pathname === "/Account/Login") {
+      return new Response(
+        `<html><form action="/Account/LoginChecker"><input name="Username"/><input type="password" name="Password"/></form></html>`,
+        { status: 200 }
+      );
+    }
+    if (u.pathname === "/Account/LoginChecker") {
+      loginPosts += 1;
+      return new Response("<html><body><input type='hidden' id='macResellerId' value='64'/></body></html>", {
+        status: 200,
+        headers: { "set-cookie": ".AspNet.ApplicationCookie=sess_landing_1; Path=/; HttpOnly" },
+      });
+    }
+    if (u.pathname === "/Home/Index") {
+      homeFetches += 1;
+      return new Response(
+        `<html><body><script>window.panelCtx = { "macResellerId": 64 };</script></body></html>`,
+        { status: 200 }
+      );
+    }
+    if (u.pathname === "/MACResellerClient/Index") {
+      return new Response(
+        `<html><body><div>Showing 1 to 1 of 1 entries</div><table><thead><tr><th>User Name</th><th>Full Name</th><th>Status</th></tr></thead><tbody><tr><td>sub_l1</td><td>Landing Sub</td><td>Active</td></tr></tbody></table></body></html>`,
+        { status: 200 }
+      );
+    }
+    if (u.pathname === "/MACResellerMonitoring/Index") {
+      // Monitoring page omits macResellerId here on purpose to verify landing fallback on reused session
+      return new Response(
+        `<html><body><table><thead><tr><th>User Name</th><th>Status</th></tr></thead><tbody></tbody></table></body></html>`,
+        { status: 200 }
+      );
+    }
+    if (u.pathname.startsWith("/MACResellerMonitoring/MacResellerMonitorAjax")) {
+      assert.equal(u.searchParams.get("macResellerId"), "64");
+      return new Response(
+        JSON.stringify({
+          recordsTotal: 1,
+          recordsFiltered: 1,
+          data: [{ UserName: "sub_l1", OnlineStatus: "Online" }],
+        }),
+        { status: 200, headers: { "content-type": "application/json" } }
+      );
+    }
+    return new Response("Not Found", { status: 404 });
+  };
+
+  try {
+    const client = new IspPanelClient();
+    const persistedSession = {
+      baseUrl: "https://rocketinternet.ispdigital.cloud",
+      cookies: { ".AspNet.ApplicationCookie": "sess_landing_1" },
+      cookieNames: [".AspNet.ApplicationCookie"],
+      establishedAtMs: Date.now() - 10_000,
+      lastValidatedAtMs: Date.now() - 10_000,
+      expiresAtMs: Date.now() + 600_000,
+      sessionState: "ACTIVE",
+      postLandingPath: "/Home/Index",
+    };
+
+    const snap = await client.fetchFullSnapshot(
+      {
+        panelUrl: "https://rocketinternet.ispdigital.cloud",
+        username: "admin",
+        password: "pw",
+      },
+      { persistedSession, allowAutoReLogin: false }
+    );
+    assert.equal(loginPosts, 0, "Reused session must perform 0 login POSTs");
+    assert.equal(homeFetches, 1, "Reused session should fetch /Home/Index once when macResellerId is absent elsewhere");
+    assert.equal(snap.clientListComplete, true);
+    assert.equal(snap.monitoringComplete, true);
+    assert.equal(snap.monitoringByKey.sub_l1?.monitoringStatus, "Online");
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
+test("verify-live-cloud-connect probe fails closed without FIREBASE_ID_TOKEN and verifies loopback APK->Backend->Scheduler flow cleanly", async () => {
+  const {
+    runLiveCloudConnectProbe,
+    validateBackendUrl,
+  } = require("../scripts/verify-live-cloud-connect");
+  const { createCloudConnectApp } = require("../dist/api/server");
+
+  const missing = await runLiveCloudConnectProbe({});
+  assert.equal(missing.exitCode, 2);
+  assert.equal(missing.report.status, "MISSING_ADMIN_ID_TOKEN");
+
+  assert.throws(() => validateBackendUrl("http://remote.example.com"), /Unsafe Cloud Connect backend URL/);
+
+  const prevMasterKey = process.env.CLOUD_CONNECT_MASTER_KEY;
+  process.env.CLOUD_CONNECT_MASTER_KEY = crypto.randomBytes(32).toString("base64");
+  const realFetch = globalThis.fetch;
+
+  const db = createMemoryFirestore();
+  const authStub = {
+    async verifyIdToken() {
+      return {
+        uid: "admin_probe",
+        email: "sidratulmuntahahumaysha@gmail.com",
+        email_verified: true,
+        name: "Admin",
+      };
+    },
+  };
+  const app = createCloudConnectApp({ db, auth: authStub, messaging: null });
+  const srv = await new Promise((resolve) => {
+    const s = app.listen(0, "127.0.0.1", () =>
+      resolve({ s, baseUrl: `http://127.0.0.1:${s.address().port}` })
+    );
+  });
+
+  // Only intercept external ISP panel requests; forward loopback Express requests to realFetch
+  globalThis.fetch = async (url, init) => {
+    const u = new URL(String(url));
+    if (u.hostname === "127.0.0.1") {
+      return realFetch(url, init);
+    }
+    if (u.pathname === "/Account/Login" && (init?.method || "GET") === "GET") {
+      return new Response(
+        `<html><form action="/Account/LoginChecker" method="post"><input type="hidden" name="__RequestVerificationToken" value="tok_probe" /><input type="text" name="UserName"/><input type="password" name="Password"/></form></html>`,
+        { status: 200, headers: { "content-type": "text/html" } }
+      );
+    }
+    if (u.pathname === "/Account/LoginChecker" && init?.method === "POST") {
+      return new Response("", {
+        status: 302,
+        headers: {
+          location: "/Home/Index",
+          "set-cookie": ".AspNet.ApplicationCookie=sess_probe_1; Path=/; HttpOnly",
+        },
+      });
+    }
+    if (u.pathname === "/Home/Index") {
+      return new Response("<html><body>Dashboard</body></html>", { status: 200 });
+    }
+    if (u.pathname === "/MACResellerClient/Index") {
+      return new Response(
+        `<html><body><div>Showing 1 to 1 of 1 entries</div><table><thead><tr><th>User Name</th><th>Full Name</th><th>Status</th></tr></thead><tbody><tr><td>sub_p1</td><td>Probe Sub</td><td>Active</td></tr></tbody></table></body></html>`,
+        { status: 200 }
+      );
+    }
+    if (u.pathname === "/MACResellerMonitoring/Index") {
+      return new Response(
+        `<html><body><select id="macResellerId"><option value="51">Probe</option></select><table><thead><tr><th>User Name</th><th>Status</th></tr></thead><tbody></tbody></table></body></html>`,
+        { status: 200 }
+      );
+    }
+    if (u.pathname.startsWith("/MACResellerMonitoring/MacResellerMonitorAjax")) {
+      return new Response(
+        JSON.stringify({
+          recordsTotal: 1,
+          recordsFiltered: 1,
+          data: [{ UserName: "sub_p1", OnlineStatus: "Online" }],
+        }),
+        { status: 200, headers: { "content-type": "application/json" } }
+      );
+    }
+    return new Response("Not Found", { status: 404 });
+  };
+
+  try {
+    const probeRes = await runLiveCloudConnectProbe({
+      CLOUD_CONNECT_BASE_URL: srv.baseUrl,
+      FIREBASE_ID_TOKEN: "admin-probe-token",
+      CONNECT_PANEL: "true",
+      ISP_PANEL_URL: "https://rocketinternet.ispdigital.cloud",
+      ISP_PANEL_USERNAME: "admin",
+      ISP_PANEL_PASSWORD: "secret",
+    });
+    assert.equal(probeRes.exitCode, 0, JSON.stringify(probeRes.report));
+    assert.equal(probeRes.report.status, "LIVE_CLOUD_CONNECT_HEALTHY");
+    assert.equal(probeRes.report.connectResult?.cloudConnectState, "CONNECTED");
+    assert.equal(probeRes.report.triggerResult?.cloudConnectState, "CONNECTED");
+    assert.equal(probeRes.report.statusAfter?.hasEncryptedSession, true);
+    assert.equal(probeRes.report.statusAfter?.sessionState, "ACTIVE");
+    assert.equal(probeRes.report.statusAfter?.dataHealth, "HEALTHY");
+    assert.equal(probeRes.report.statusAfter?.activePanelCounts?.subscriberCount, 1);
+  } finally {
+    globalThis.fetch = realFetch;
+    await new Promise((resolve) => srv.s.close(resolve));
+    if (prevMasterKey === undefined) delete process.env.CLOUD_CONNECT_MASTER_KEY;
+    else process.env.CLOUD_CONNECT_MASTER_KEY = prevMasterKey;
+  }
+});
+
+

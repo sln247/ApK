@@ -2462,11 +2462,53 @@ export class IspPanelClient {
         const isMonitorAjaxEndpoint = (u: string): boolean => /\/macresellermonitoring\/macresellermonitorajax\/?$/i.test(safePath(u).split("?")[0]);
         monAjaxReqs.sort((a, b) => Number(isOnlineSource(b.url)) - Number(isOnlineSource(a.url)));
         // Collect filter params across authenticated session HTML pages (never hardcoded IDs).
-        const extracted = extractMonitoringFilterParamsFromSources([
+        let extracted = extractMonitoringFilterParamsFromSources([
           monitoringPage.body,
           clientsPage.body || "",
           postLandingHtml,
         ]);
+        if (!validatePositiveIntParam(extracted.macResellerId)) {
+          const landingCandidates: string[] = [];
+          const hintedLanding = String(diagnostics.postLandingPath || "").trim();
+          if (hintedLanding && isSafeReadOnlyLandingPath(hintedLanding)) {
+            landingCandidates.push(hintedLanding);
+          }
+          for (const fallbackPath of ["/Home/Index", "/"]) {
+            if (!landingCandidates.includes(fallbackPath) && isSafeReadOnlyLandingPath(fallbackPath)) {
+              landingCandidates.push(fallbackPath);
+            }
+          }
+          for (const lp of landingCandidates) {
+            if (postLandingHtml && hintedLanding === lp) continue;
+            try {
+              const lpRes = await fetchWithCookies(`${baseUrl}${lp}`, jar, "MONITORING_PROBE");
+              if (isLoginOrLogoffLocation(lpRes.finalUrl) || looksLikeLoginHtml(lpRes.body)) {
+                throw new PanelDiagnosticError(
+                  "SESSION_COOKIE_FAILED",
+                  "Session/Cookie Failed",
+                  "MONITORING_PROBE",
+                  "ISP Panel session expired while reading landing page monitoring context.",
+                  diagnostics
+                );
+              }
+              if (lpRes.status >= 200 && lpRes.status < 400 && lpRes.body) {
+                const extraExtracted = extractMonitoringFilterParams(lpRes.body);
+                extracted = {
+                  macResellerId: extracted.macResellerId || extraExtracted.macResellerId,
+                  server: extracted.server || extraExtracted.server,
+                  service: extracted.service || extraExtracted.service,
+                };
+                if (validatePositiveIntParam(extracted.macResellerId)) {
+                  break;
+                }
+              }
+            } catch (err) {
+              if (err instanceof PanelDiagnosticError && err.code === "SESSION_COOKIE_FAILED") {
+                throw err;
+              }
+            }
+          }
+        }
         const resolveValidatedParam = (
           key: "macResellerId" | "server" | "service",
           envName: string
@@ -3109,6 +3151,17 @@ export function isSafeReadOnlyMonitoringPath(pathname: string): boolean {
   );
 }
 
+export function isSafeReadOnlyLandingPath(pathname: string): boolean {
+  const lower = pathname.trim().toLowerCase().split("?")[0];
+  if (!lower || BLOCKED_PANEL_ACTION_RE.test(lower)) return false;
+  if (lower.includes("login") || lower.includes("logout") || lower.includes("logoff")) {
+    return false;
+  }
+  return /^\/(?:|home(?:\/index)?|dashboard(?:\/index)?|(?:mac)?reseller(?:\/(?:index|dashboard))?)\/?$/i.test(
+    lower
+  );
+}
+
 export interface DataTableAjaxRequestSpec {
   url: string;
   method: "GET" | "POST";
@@ -3296,9 +3349,11 @@ export function extractMonitoringFilterParams(rawHtml: string): MonitoringFilter
   const result: MonitoringFilterParams = {};
   const keys: Array<keyof MonitoringFilterParams> = ["macResellerId", "server", "service"];
   for (const key of keys) {
+    const keyNamePattern =
+      key === "macResellerId" ? "(?:macResellerId|mac_reseller_id)" : key;
     // 1. <select name|id="key">...<option selected value="123">...</select>
     const selectRe = new RegExp(
-      `<select\\b[^>]*\\b(?:name|id)\\s*=\\s*["']${key}["'][^>]*>([\\s\\S]*?)<\\/select>`,
+      `<select\\b[^>]*\\b(?:name|id)\\s*=\\s*["']${keyNamePattern}["'][^>]*>([\\s\\S]*?)<\\/select>`,
       "i"
     );
     const selectMatch = rawHtml.match(selectRe);
@@ -3315,13 +3370,27 @@ export function extractMonitoringFilterParams(rawHtml: string): MonitoringFilter
         result[key] = selectedVal;
         continue;
       }
+      // If ASP.NET MVC omitted the `selected` attribute for a single-reseller dropdown,
+      // accept ONLY when strictly 1 unique positive integer <option> exists (never guess across >=2).
+      const uniquePositiveOptions = new Set<string>();
+      for (const optMatch of selectBody.matchAll(
+        /<option\b[^>]*\bvalue\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/gi
+      )) {
+        const rawOptVal = optMatch[1] ?? optMatch[2] ?? optMatch[3] ?? "";
+        const validOpt = validatePositiveIntParam(rawOptVal);
+        if (validOpt) uniquePositiveOptions.add(validOpt);
+      }
+      if (uniquePositiveOptions.size === 1) {
+        result[key] = Array.from(uniquePositiveOptions)[0];
+        continue;
+      }
     }
     // 2. <input name|id="key" value="123"> (either attribute order)
     const inputNameFirst = rawHtml.match(
-      new RegExp(`<input\\b[^>]*\\b(?:name|id)\\s*=\\s*["']${key}["'][^>]*\\bvalue\\s*=\\s*["']?([^"'\s>]+)["']?`, "i")
+      new RegExp(`<input\\b[^>]*\\b(?:name|id)\\s*=\\s*["']${keyNamePattern}["'][^>]*\\bvalue\\s*=\\s*["']?([^"'\s>]+)["']?`, "i")
     );
     const inputValFirst = rawHtml.match(
-      new RegExp(`<input\\b[^>]*\\bvalue\\s*=\\s*["']?([^"'\s>]+)["']?[^>]*\\b(?:name|id)\\s*=\\s*["']${key}["']`, "i")
+      new RegExp(`<input\\b[^>]*\\bvalue\\s*=\\s*["']?([^"'\s>]+)["']?[^>]*\\b(?:name|id)\\s*=\\s*["']${keyNamePattern}["']`, "i")
     );
     const inputRaw = inputNameFirst?.[1] || inputValFirst?.[1];
     if (inputRaw !== undefined) {
@@ -3343,14 +3412,15 @@ export function extractMonitoringFilterParams(rawHtml: string): MonitoringFilter
         continue;
       }
     }
-    // 4. Query string or JS property/assignment (macResellerId=27, macResellerId: "27")
-    const jsOrQueryMatch = rawHtml.match(
-      new RegExp(`(?:[?&]|\\b)${key}\\s*[:=]\\s*["']?(\\d+)\\b`, "i")
+    // 4. Query string, JSON, or JS property/assignment (?macResellerId=27, "macResellerId": "27", macResellerId: 27)
+    const jsOrQueryMatches = rawHtml.matchAll(
+      new RegExp(`(?:[?&"'\\s(,;]|^)${keyNamePattern}["']?\\s*[:=]\\s*["']?(\\d+)\\b`, "gi")
     );
-    if (jsOrQueryMatch?.[1]) {
+    for (const jsOrQueryMatch of jsOrQueryMatches) {
       const validJs = validatePositiveIntParam(jsOrQueryMatch[1]);
       if (validJs) {
         result[key] = validJs;
+        break;
       }
     }
   }
