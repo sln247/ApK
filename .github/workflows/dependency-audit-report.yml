@@ -1,0 +1,96 @@
+name: Isolated Dependency Audit Report
+
+on:
+  pull_request:
+    branches:
+      - main
+    paths:
+      - "cloud-backend/package.json"
+      - "cloud-backend/package-lock.json"
+      - ".github/workflows/dependency-audit-report.yml"
+  push:
+    branches:
+      - audit/dependency-report-2026-12-22
+    paths:
+      - ".github/workflows/dependency-audit-report.yml"
+      - "cloud-backend/package.json"
+      - "cloud-backend/package-lock.json"
+
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: cloud-backend
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.head_ref || github.ref }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: cloud-backend/package-lock.json
+      - name: Regenerate lockfile for staged patched dependencies
+        run: npm install --package-lock-only --ignore-scripts
+      - name: Install exact generated dependencies
+        run: npm ci
+      - name: Typecheck, build and run backend tests
+        run: |
+          npm run typecheck
+          npm run build
+          npm test
+      - name: Generate full npm audit JSON
+        shell: bash
+        run: |
+          npm audit --json > npm-audit.json || audit_exit=$?
+          echo "npm audit exit code: ${audit_exit:-0}"
+          node -e "const a=require('./npm-audit.json'); console.log(JSON.stringify(a.metadata?.vulnerabilities ?? {}, null, 2))"
+          if [ "${audit_exit:-0}" -ne 0 ]; then exit "${audit_exit}"; fi
+      - name: Verify Node 22 production dependency runtime
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install production-only dependencies and smoke-test on Node 22
+        run: |
+          npm ci --omit=dev
+          node --test test/cloudConnect.test.js
+      - name: Upload audit report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: rocket-cloud-backend-npm-audit-json
+          path: |
+            cloud-backend/npm-audit.json
+            cloud-backend/package-lock.json
+          if-no-files-found: error
+          retention-days: 7
+
+  persist_lockfile:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/audit/dependency-report-2026-12-22'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Regenerate and persist package lock on the isolated branch
+        working-directory: cloud-backend
+        env:
+          TARGET_BRANCH: ${{ github.ref_name }}
+        run: |
+          npm install --package-lock-only --ignore-scripts
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add package-lock.json
+          if ! git diff --cached --quiet; then
+            git commit -m "chore: regenerate Firebase dependency lockfile"
+            git push origin "HEAD:${TARGET_BRANCH}"
+          fi

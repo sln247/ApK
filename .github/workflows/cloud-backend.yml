@@ -56,18 +56,18 @@ jobs:
       - name: Checkout monorepo
         uses: actions/checkout@v4
 
-      - name: Set up Node.js 20
+      - name: Set up Node.js 24
         uses: actions/setup-node@v4
         with:
-          node-version: "20"
+          node-version: "24"
           cache: "npm"
           cache-dependency-path: cloud-backend/package-lock.json
 
-      - name: Set up Java 21 for Firestore Emulator
+      - name: Set up Java 25 for Firestore Emulator
         uses: actions/setup-java@v4
         with:
           distribution: "temurin"
-          java-version: "21"
+          java-version: "25"
 
       - name: Install dependencies, typecheck & build cloud-backend
         run: |
@@ -90,7 +90,7 @@ jobs:
             if (!fb.firestore?.length || fb.firestore[0].database !== EXPECTED_DB || !fb.firestore[0].rules) {
               throw new Error("firebase.json firestore database or rules invalid");
             }
-            if (!fb.functions?.length || fb.functions[0].source !== "cloud-backend" || fb.functions[0].runtime !== "nodejs20") {
+            if (!fb.functions?.length || fb.functions[0].source !== "cloud-backend" || fb.functions[0].runtime !== "nodejs22") {
               throw new Error("firebase.json functions configuration invalid");
             }
             if (!fs.existsSync(fb.firestore[0].rules)) {
@@ -113,8 +113,8 @@ jobs:
           set -euo pipefail
           JAVA_VER_OUT="$(java -version 2>&1)"
           printf '%s\n' "${JAVA_VER_OUT}"
-          if ! printf '%s\n' "${JAVA_VER_OUT}" | grep -Eq 'version "21(\.|")'; then
-            echo "ERROR: Expected Java 21 before starting Firebase Emulator, got: ${JAVA_VER_OUT}" >&2
+          if ! printf '%s\n' "${JAVA_VER_OUT}" | grep -Eq 'version "25(\.|")'; then
+            echo "ERROR: Expected Java 25 before starting Firebase Emulator, got: ${JAVA_VER_OUT}" >&2
             exit 1
           fi
           export NODE_PATH="${PWD}/cloud-backend/node_modules${NODE_PATH:+:${NODE_PATH}}"
