@@ -4832,3 +4832,47 @@ test("Phase 1: resolveSubscriberClaimToken never falls back to shared default pa
   }
 });
 
+
+
+test("external Cloud Connect scheduler is disabled by default and fails closed without OIDC identity", async () => {
+  const envKeys = [
+    "CLOUD_SYNC_SCHEDULER_MODE",
+    "CLOUD_SYNC_OIDC_AUDIENCE",
+    "CLOUD_SYNC_OIDC_REPOSITORY",
+    "CLOUD_SYNC_OIDC_REF",
+    "CLOUD_SYNC_OIDC_WORKFLOW_REF",
+  ];
+  const previous = Object.fromEntries(envKeys.map((key) => [key, process.env[key]]));
+  const db = createMemoryFirestore();
+  const app = createCloudConnectApp({
+    db,
+    auth: { verifyIdToken: async () => { throw new Error("not used"); } },
+    messaging: null,
+  });
+  const server = app.listen(0);
+  try {
+    await new Promise((resolve) => server.once("listening", resolve));
+    const address = server.address();
+    const base = `http://127.0.0.1:${address.port}`;
+
+    delete process.env.CLOUD_SYNC_SCHEDULER_MODE;
+    let response = await fetch(`${base}/internal/v1/cloud/scheduled-sync`, { method: "POST" });
+    assert.equal(response.status, 409);
+
+    process.env.CLOUD_SYNC_SCHEDULER_MODE = "external";
+    for (const key of envKeys.slice(1)) delete process.env[key];
+    response = await fetch(`${base}/internal/v1/cloud/scheduled-sync`, {
+      method: "POST",
+      headers: { authorization: "Bearer invalid" },
+    });
+    assert.equal(response.status, 401);
+    const payload = await response.json();
+    assert.equal(payload.ok, false);
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+    for (const key of envKeys) {
+      if (previous[key] === undefined) delete process.env[key];
+      else process.env[key] = previous[key];
+    }
+  }
+});

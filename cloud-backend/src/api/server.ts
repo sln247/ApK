@@ -8,6 +8,7 @@ import { CloudSyncEngine, isPanelAuthError } from "../sync/syncEngine";
 import { assertSafePanelUrl, isMasterKeyConfigured } from "../crypto/vault";
 import { IspPanelClient, PanelDiagnosticError } from "../panel/ispPanelClient";
 import { isSupportedAppId, UpdateManager } from "../updates/updateManager";
+import { verifyGitHubActionsOidcToken } from "../sync/githubOidc";
 
 export interface AuthenticatedUser {
   uid: string;
@@ -70,6 +71,23 @@ export function createCloudConnectApp(deps: {
     return crypto.timingSafeEqual(a, b);
   };
 
+  const isAuthorizedScheduledSync = async (req: Request): Promise<boolean> => {
+    const token = String(req.headers.authorization || "").startsWith("Bearer ")
+      ? String(req.headers.authorization || "").slice(7).trim()
+      : "";
+    try {
+      await verifyGitHubActionsOidcToken(token, {
+        audience: (process.env.CLOUD_SYNC_OIDC_AUDIENCE || "").trim(),
+        repository: (process.env.CLOUD_SYNC_OIDC_REPOSITORY || "").trim(),
+        ref: (process.env.CLOUD_SYNC_OIDC_REF || "").trim(),
+        workflowRef: (process.env.CLOUD_SYNC_OIDC_WORKFLOW_REF || "").trim()
+      });
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
   const requireAuth = async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
     try {
       const authHeader = req.headers.authorization || "";
@@ -123,6 +141,26 @@ export function createCloudConnectApp(deps: {
       databaseId: configuredDatabaseId,
       vaultConfigured: isMasterKeyConfigured(),
       timestampMs: Date.now(),
+    });
+  });
+
+  // OIDC-only scheduler entry point. It is inert unless external scheduling is explicitly enabled.
+  app.post("/internal/v1/cloud/scheduled-sync", async (req: Request, res: Response) => {
+    if (process.env.CLOUD_SYNC_SCHEDULER_MODE !== "external") {
+      res.status(409).json({ ok: false, error: "External scheduler mode is not enabled." });
+      return;
+    }
+    if (!(await isAuthorizedScheduledSync(req))) {
+      res.status(401).json({ ok: false, error: "Authorized GitHub Actions scheduler identity required." });
+      return;
+    }
+    const requestId = crypto.randomBytes(12).toString("hex");
+    res.set("Cache-Control", "no-store");
+    res.status(202).json({ ok: true, accepted: true, requestId });
+    void syncEngine.runScheduledSyncAll().then((syncedAccounts) => {
+      console.log(`[cloud-sync-trigger] source=GITHUB_ACTIONS requestId=${requestId} syncedAccounts=${syncedAccounts}`);
+    }).catch((err) => {
+      console.error(`[cloud-sync-trigger] source=GITHUB_ACTIONS requestId=${requestId} failed=${err instanceof Error ? err.name : "unknown"}`);
     });
   });
 

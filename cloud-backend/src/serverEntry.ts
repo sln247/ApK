@@ -174,17 +174,22 @@ export function startServer(): void {
     console.log(`Rocket Cloud Connect server listening on port ${port}`);
   });
 
-  // Background worker loop when hosted on Render / Cloud Run / VPS
-  const intervalMs = Number.parseInt(process.env.CLOUD_SYNC_INTERVAL_MS || "180000", 10);
-  const runScheduledCycle = () => {
-    syncEngine.runScheduledSyncAll().catch((err) => {
-      console.error("Scheduled cloud sync cycle error:", err);
-    });
-  };
-  const startupTimer = setTimeout(runScheduledCycle, 5_000);
-  startupTimer.unref();
-  const intervalTimer = setInterval(runScheduledCycle, intervalMs);
-  intervalTimer.unref();
+  // Render Free instances may sleep when idle. Use the OIDC-protected external
+  // scheduler when explicitly selected; never run both scheduler modes together.
+  if (process.env.CLOUD_SYNC_SCHEDULER_MODE === "external") {
+    console.log("Cloud sync in-process scheduler disabled; external OIDC scheduler mode is active.");
+  } else {
+    const intervalMs = Number.parseInt(process.env.CLOUD_SYNC_INTERVAL_MS || "180000", 10);
+    const runScheduledCycle = () => {
+      syncEngine.runScheduledSyncAll().catch((err) => {
+        console.error("Scheduled cloud sync cycle error:", err);
+      });
+    };
+    const startupTimer = setTimeout(runScheduledCycle, 5_000);
+    startupTimer.unref();
+    const intervalTimer = setInterval(runScheduledCycle, intervalMs);
+    intervalTimer.unref();
+  }
 }
 
 if (require.main === module) {
