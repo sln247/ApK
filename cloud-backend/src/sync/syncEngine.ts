@@ -11,10 +11,13 @@ import {
 import {
   classifyMonitoringStatus,
   IspPanelClient,
+  MonitoringSnapshotDiagnostics,
   PanelCredentials,
   PanelDiagnosticError,
+  PanelEndpointDiscovery,
   PanelMonitoringRow,
   PanelSubscriberRow,
+  reconcileSubscribersAndMonitoring,
   SerializedPanelSession,
 } from "../panel/ispPanelClient";
 
@@ -163,6 +166,8 @@ export interface SyncSnapshotDiagnostics {
   globalBatchCount: number;
   monitoringPagesFetched: number;
   lastSuccessfulSnapshotAtMs: number;
+  monitoringDiagnostics?: MonitoringSnapshotDiagnostics;
+  endpointDiscovery?: PanelEndpointDiscovery;
 }
 
 export interface ResolvedClaimToken {
@@ -539,11 +544,18 @@ export class CloudSyncEngine {
             offline: result.offlineCount,
             unknown: result.unknownCount,
             totalMonitored: result.totalMonitored,
+            unmonitored: result.unmonitoredCount,
             clientPages: `${result.snapshotDiagnostics.pagesFetched}/${result.snapshotDiagnostics.expectedPages}`,
             rowsParsed: result.snapshotDiagnostics.rowsParsed,
             uniqueSubscribers: result.snapshotDiagnostics.uniqueSubscribers,
             duplicateRows: result.snapshotDiagnostics.duplicateRows,
             monitoringPagesFetched: result.snapshotDiagnostics.monitoringPagesFetched,
+            monitoringRecordsTotal:
+              result.snapshotDiagnostics.monitoringDiagnostics?.recordsTotal ?? 0,
+            monitoringMatchedByAlias:
+              result.snapshotDiagnostics.monitoringDiagnostics?.matchedByAliasCount ?? 0,
+            unmonitoredByStatus:
+              result.snapshotDiagnostics.monitoringDiagnostics?.unmonitoredByConnectionStatus ?? null,
             usedAjaxFallback: result.snapshotDiagnostics.usedAjaxFallback,
           })
         );
@@ -779,12 +791,15 @@ export class CloudSyncEngine {
       }
     };
 
-    // Also account for any monitoring records that might be present in monitoringByKey but absent from client list
-    const subscriberKeysSet = new Set(dedupedSubscribers.map((s) => s.subscriberKey));
-    const allMonitoringKeys = new Set(Object.keys(snapshot.monitoringByKey));
-    const additionalMonitoringRows = Array.from(allMonitoringKeys)
-      .filter((k) => !subscriberKeysSet.has(k))
-      .map((k) => snapshot.monitoringByKey[k]);
+    // Reconcile monitoring records against authoritative subscribers (exact key + unambiguous 1-to-1 alias fallback).
+    const reconciled = reconcileSubscribersAndMonitoring(
+      dedupedSubscribers,
+      snapshot.monitoringByKey,
+      snapshot.monitoringDiagnostics
+    );
+    const additionalMonitoringRows = shouldWriteClientProfiles
+      ? reconciled.unmatchedMonitoringRows
+      : Object.values(snapshot.monitoringByKey);
 
     const combinedRows: Array<{
       row: Omit<PanelSubscriberRow, "connectionStatus"> & {
@@ -796,7 +811,7 @@ export class CloudSyncEngine {
       ...(shouldWriteClientProfiles
         ? dedupedSubscribers.map((row) => ({
             row,
-            mon: snapshot.monitoringByKey[row.subscriberKey],
+            mon: reconciled.matchedBySubscriberKey[row.subscriberKey],
             isMonitoringOnly: false,
           }))
         : []),
@@ -1123,6 +1138,23 @@ export class CloudSyncEngine {
       panelBatchCount: syncBatchId ? panelBatchCount : Number(activePanelSnapshot.get("panelBatchCount") || 0),
       globalBatchCount: syncBatchId ? globalBatchCount : Number(activePanelSnapshot.get("globalBatchCount") || 0),
       monitoringPagesFetched: snapshot.monitoringPagesFetched || 0,
+      monitoringRecordsTotal: reconciled.diagnostics.recordsTotal,
+      monitoringRowsParsed: reconciled.diagnostics.rowsParsed,
+      monitoringUniqueMonitored: reconciled.diagnostics.uniqueMonitored,
+      monitoringRejectedRows: reconciled.diagnostics.rejectedRows,
+      monitoringMatchedCount: reconciled.diagnostics.matchedSubscribersCount,
+      monitoringMatchedByAliasCount: reconciled.diagnostics.matchedByAliasCount,
+      monitoringUnmatchedCount: reconciled.diagnostics.unmatchedMonitoringCount,
+      unmonitoredActiveCount: reconciled.diagnostics.unmonitoredByConnectionStatus.ACTIVE,
+      unmonitoredDueCount: reconciled.diagnostics.unmonitoredByConnectionStatus.DUE,
+      unmonitoredSuspendedCount: reconciled.diagnostics.unmonitoredByConnectionStatus.SUSPENDED,
+      unmonitoredUnknownCount: reconciled.diagnostics.unmonitoredByConnectionStatus.UNKNOWN,
+      pingPopulatedCount: reconciled.diagnostics.pingPopulatedCount,
+      rxRatePopulatedCount: reconciled.diagnostics.rxRatePopulatedCount,
+      txRatePopulatedCount: reconciled.diagnostics.txRatePopulatedCount,
+      rxTotalPopulatedCount: reconciled.diagnostics.rxTotalPopulatedCount,
+      txTotalPopulatedCount: reconciled.diagnostics.txTotalPopulatedCount,
+      ...(snapshot.endpointDiscovery ? { endpointDiscovery: snapshot.endpointDiscovery } : {}),
       lastSuccessfulSnapshotAtMs,
     };
 
@@ -1272,6 +1304,8 @@ export class CloudSyncEngine {
         globalBatchCount: Number(diagnosticFields.globalBatchCount || 0),
         monitoringPagesFetched: snapshot.monitoringPagesFetched || 0,
         lastSuccessfulSnapshotAtMs,
+        monitoringDiagnostics: reconciled.diagnostics,
+        ...(snapshot.endpointDiscovery ? { endpointDiscovery: snapshot.endpointDiscovery } : {}),
       },
     };
   }

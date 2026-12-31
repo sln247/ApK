@@ -6749,4 +6749,469 @@ test("verify-live-cloud-connect probe fails closed without FIREBASE_ID_TOKEN and
   }
 });
 
+test("Monitoring Coverage Gap (52 vs 43): reconciles exact & unambiguous aliases, rejects ambiguous collisions, breaks down 9 unmonitored rows, and exposes diagnostics on /v1/cloud/status", async () => {
+  const { createCloudConnectApp } = require("../dist/api/server");
+  const { reconcileSubscribersAndMonitoring } = require("../dist/panel/ispPanelClient");
+  const prevMasterKey = process.env.CLOUD_CONNECT_MASTER_KEY;
+  process.env.CLOUD_CONNECT_MASTER_KEY = crypto.randomBytes(32).toString("base64");
+
+  // 52 subscribers: 42 matched exactly, 1 matched by unambiguous alias (stripped IP/paren),
+  // 9 unmonitored: 5 SUSPENDED, 3 DUE, 1 ACTIVE. Two colliding aliases must NOT cross-match.
+  const subs52 = Array.from({ length: 52 }, (_, idx) => {
+    const n = idx + 1;
+    const status = n <= 43 ? "ACTIVE" : n <= 48 ? "SUSPENDED" : n <= 51 ? "DUE" : "ACTIVE";
+    return {
+      subscriberKey: `sub_${String(n).padStart(2, "0")}`,
+      subscriberId: n === 43 ? "sub_43 (10.10.1.43)" : `sub_${String(n).padStart(2, "0")}`,
+      clientCode: n === 43 ? "CC-043" : "",
+      customerName: `Customer ${n}`,
+      phoneNumber: `01700000${String(n).padStart(3, "0")}`,
+      packageName: "20 Mbps",
+      monthlyFeeBdt: 800,
+      dueAmountBdt: status === "DUE" ? 800 : 0,
+      billingCycle: "Monthly",
+      connectionStatus: status,
+      rawPanelStatus: status === "SUSPENDED" ? "Inactive" : "Active",
+      zoneArea: "Zone A",
+      subZoneBox: "",
+      connectionType: "PPPoE",
+      ipAddress: "",
+      macAddress: "",
+      connectionDate: "",
+      address: "",
+    };
+  });
+
+  // Unit check for collision safety on reconcileSubscribersAndMonitoring
+  const collisionCheck = reconcileSubscribersAndMonitoring(
+    [
+      { ...subs52[0], subscriberKey: "dup_a", subscriberId: "shared_name (10.0.0.1)" },
+      { ...subs52[1], subscriberKey: "dup_b", subscriberId: "shared_name (10.0.0.2)" },
+    ],
+    {
+      shared_name: {
+        subscriberKey: "shared_name",
+        subscriberId: "shared_name",
+        activeOnline: true,
+        monitoringStatus: "Online",
+        liveIp: "10.0.0.1",
+        uptime: "",
+        callerIdMac: "",
+        rxRate: "",
+        txRate: "",
+        rxTotal: "",
+        txTotal: "",
+        nasInterface: "",
+        pingDetails: "",
+        observedAtMs: 1_700_000_000_000,
+      },
+    }
+  );
+  assert.equal(collisionCheck.diagnostics.matchedSubscribersCount, 0, "Ambiguous shared alias must NOT guess a subscriber match");
+  assert.equal(collisionCheck.diagnostics.unmatchedMonitoringCount, 1);
+
+  const db = createMemoryFirestore({
+    "admins/admin_gap": { uid: "admin_gap", role: "ADMIN" },
+  });
+  const authStub = {
+    async verifyIdToken() {
+      return {
+        uid: "admin_gap",
+        email: "sidratulmuntahahumaysha@gmail.com",
+        email_verified: true,
+        name: "Admin",
+      };
+    },
+  };
+  const realFetch = globalThis.fetch;
+  const app = createCloudConnectApp({ db, auth: authStub, messaging: null });
+  const srv = await new Promise((resolve) => {
+    const s = app.listen(0, "127.0.0.1", () =>
+      resolve({ s, baseUrl: `http://127.0.0.1:${s.address().port}` })
+    );
+  });
+
+  globalThis.fetch = async (url, init = {}) => {
+    const u = new URL(String(url));
+    if (u.origin === srv.baseUrl) return realFetch(url, init);
+    if (u.pathname === "/Account/Login" && (init.method || "GET") === "GET") {
+      return new Response(
+        `<form action="/Account/LoginChecker" method="post"><input type="hidden" name="__RequestVerificationToken" value="t_gap"/><input name="UserName"/><input name="Password" type="password"/></form>`,
+        { status: 200, headers: { "content-type": "text/html" } }
+      );
+    }
+    if (u.pathname === "/Account/LoginChecker") {
+      return new Response("", {
+        status: 302,
+        headers: { location: "/Home/Index", "set-cookie": ".AspNet.ApplicationCookie=sess_gap; Path=/; HttpOnly" },
+      });
+    }
+    if (u.pathname === "/Home/Index") {
+      return new Response("<html><body>Dashboard</body></html>", { status: 200 });
+    }
+    if (u.pathname === "/MACResellerClient/Index") {
+      return new Response(
+        `<html><body>
+          <a href="/BillPayment/Index">Bill Payment</a>
+          <script>$('#tbl').DataTable({ ajax: { type: "POST", url: "/MACResellerClient/AjaxCustomerList" } });</script>
+        </body></html>`,
+        { status: 200 }
+      );
+    }
+    if (u.pathname === "/MACResellerClient/AjaxCustomerList") {
+      const p = new URLSearchParams(String(init.body || ""));
+      const start = Number(p.get("start") || 0);
+      const slice = subs52.slice(start, start + 30).map((s) => ({
+        UserName: s.subscriberId,
+        FullName: s.customerName,
+        MobileNo: s.phoneNumber,
+        PackageName: s.packageName,
+        MonthlyFee: s.monthlyFeeBdt,
+        DueAmount: s.dueAmountBdt,
+        ClientCode: s.clientCode,
+        Status: s.connectionStatus === "SUSPENDED" ? "Inactive" : "Active",
+      }));
+      return new Response(
+        JSON.stringify({ recordsTotal: 52, recordsFiltered: 52, data: slice }),
+        { status: 200, headers: { "content-type": "application/json" } }
+      );
+    }
+    if (u.pathname === "/MACResellerMonitoring/Index") {
+      return new Response(
+        `<html><body>
+          <script src="/Scripts/jquery.signalR-2.4.3.min.js"></script>
+          <select id="macResellerId"><option value="27" selected>Rocket</option></select>
+          <select id="server"><option value="0" selected>All</option><option value="3">S3</option></select>
+          <table id="adminOnlineClientMonitoringList"><thead><tr><th>User Name</th><th>Status</th></tr></thead><tbody></tbody></table>
+        </body></html>`,
+        { status: 200 }
+      );
+    }
+    if (u.pathname.startsWith("/MACResellerMonitoring/MacResellerMonitorAjax")) {
+      const params = new URLSearchParams(String(init.body || ""));
+      assert.equal(params.get("macResellerId") || u.searchParams.get("macResellerId"), "27");
+      assert.notEqual(params.get("server") || u.searchParams.get("server"), "3", "Explicit server=0 ('All') must NOT be narrowed to option 3");
+      const monRows = Array.from({ length: 43 }, (_, idx) => {
+        const n = idx + 1;
+        return {
+          UserName: `sub_${String(n).padStart(2, "0")}`,
+          OnlineStatus: n <= 37 ? "Online" : "Offline",
+          LiveIP: `10.10.1.${n}`,
+          RxSpeed: n <= 37 ? "15 Mbps" : "0 bps",
+          TxSpeed: n <= 37 ? "5 Mbps" : "0 bps",
+          TotalRx: "2.4 GB",
+          TotalTx: "510 MB",
+        };
+      });
+      return new Response(
+        JSON.stringify({ total: 43, data: monRows }),
+        { status: 200, headers: { "content-type": "application/json" } }
+      );
+    }
+    return new Response("Not Found", { status: 404 });
+  };
+
+  try {
+    const connectRes = await realFetch(`${srv.baseUrl}/v1/cloud/panels/connect`, {
+      method: "POST",
+      headers: { Authorization: "Bearer admin-token", "Content-Type": "application/json" },
+      body: JSON.stringify({
+        panelName: "Rocket Gap Test",
+        panelUrl: "https://rocketinternet.ispdigital.cloud",
+        panelUsername: "reseller_admin",
+        panelPassword: "secret_password_52",
+      }),
+    });
+    assert.equal(connectRes.status, 200);
+    const connectJson = await connectRes.json();
+    assert.equal(connectJson.syncedCount, 52);
+    assert.equal(connectJson.onlineCount, 37);
+    assert.equal(connectJson.offlineCount, 6);
+    assert.equal(connectJson.unknownCount, 0);
+    assert.equal(connectJson.totalMonitored, 43);
+    assert.equal(connectJson.unmonitoredCount, 9);
+
+    const statusJson = await (await realFetch(`${srv.baseUrl}/v1/cloud/status`, {
+      headers: { Authorization: "Bearer admin-token" },
+    })).json();
+    const diag = statusJson.monitoringDiagnostics;
+    assert.ok(diag);
+    assert.equal(diag.recordsTotal, 43);
+    assert.equal(diag.matchedSubscribersCount, 43, "42 exact + 1 stripped-IP alias match = 43 matched");
+    assert.equal(diag.matchedByAliasCount, 1);
+    assert.equal(diag.unmatchedMonitoringCount, 0);
+    assert.deepEqual(diag.unmonitoredByConnectionStatus, {
+      ACTIVE: 1,
+      DUE: 3,
+      SUSPENDED: 5,
+      UNKNOWN: 0,
+    });
+    assert.equal(diag.rxRatePopulatedCount, 43);
+    assert.equal(diag.rxTotalPopulatedCount, 43);
+    assert.equal(statusJson.endpointDiscovery?.signalRDetected, true);
+    assert.ok(statusJson.endpointDiscovery?.billingPathsDetected.includes("/BillPayment/Index"));
+
+    // Verify no fake Offline status written onto an unmonitored subscriber (sub_44 = SUSPENDED)
+    const sub44 = db.store.get(`subscribers/sub_44`);
+    assert.equal(sub44?.hasMonitoringSnapshot, false);
+    assert.equal(sub44?.monitoringStatus, "");
+
+    const logsJson = await (await realFetch(`${srv.baseUrl}/v1/cloud/sync-logs?limit=2`, {
+      headers: { Authorization: "Bearer admin-token" },
+    })).json();
+    assert.equal(logsJson.logs[0].unmonitoredSuspendedCount, 5);
+    assert.equal(logsJson.logs[0].monitoringMatchedByAliasCount, 1);
+  } finally {
+    globalThis.fetch = realFetch;
+    await new Promise((resolve) => srv.s.close(resolve));
+    if (prevMasterKey === undefined) delete process.env.CLOUD_CONNECT_MASTER_KEY;
+    else process.env.CLOUD_CONNECT_MASTER_KEY = prevMasterKey;
+  }
+});
+
+test("Monitoring completeness & telemetry parsers: detect recordsTotal > rowsParsed, preserve select All='0', separate Rate vs Total, and passively discover panel endpoints", async () => {
+  const {
+    extractMonitoringFilterParams,
+    extractMonitoringFromJsonWithDiagnostics,
+    discoverReadOnlyPanelEndpoints,
+    IspPanelClient,
+  } = require("../dist/panel/ispPanelClient");
+
+  // 1. Optional filters with explicit selected="0" ('All') preserve All, while single positive macResellerId is retained
+  const filterAll = extractMonitoringFilterParams(`
+    <select id="macResellerId"><option value="27">Rocket</option></select>
+    <select id="server"><option value="0" selected>All</option><option value="3">S3</option></select>
+    <select id="service"><option value="" selected>All</option><option value="30">PPPoE</option></select>
+    <select id="status"><option value="0" selected>All</option><option value="1">Online</option></select>
+  `);
+  assert.equal(filterAll.macResellerId, "27");
+  assert.equal(filterAll.server, undefined);
+  assert.equal(filterAll.service, undefined);
+  assert.equal(filterAll.status, "0");
+
+  // 2. Telemetry Rate vs Total separation + Ping metrics without synthetic calls
+  const jsonRes = extractMonitoringFromJsonWithDiagnostics(
+    JSON.stringify({
+      total: 1,
+      rows: [
+        {
+          UserName: "sub_rate",
+          Status: "Online",
+          DownloadSpeed: "24 Mbps",
+          UploadSpeed: "10 Mbps",
+          RxBytes: "18.5 GB",
+          TxBytes: "4.1 GB",
+          AvgRtt: "12 ms",
+          PacketLoss: "0%",
+        },
+      ],
+    }),
+    1_700_000_000_000
+  );
+  assert.equal(jsonRes.diagnostics.recordsTotal, 1);
+  assert.equal(jsonRes.entries["sub_rate"].rxRate, "24 Mbps");
+  assert.equal(jsonRes.entries["sub_rate"].txRate, "10 Mbps");
+  assert.equal(jsonRes.entries["sub_rate"].rxTotal, "18.5 GB");
+  assert.equal(jsonRes.entries["sub_rate"].txTotal, "4.1 GB");
+  assert.equal(jsonRes.entries["sub_rate"].pingDetails, "12 ms • 0%");
+
+  // 3. Passive HTML endpoint discovery extracts routes without extra requests
+  const discovery = discoverReadOnlyPanelEndpoints([
+    `<a href="/BillPayment/Index">Billing</a><a href="/MACResellerMonitoring/PingClient?id=1">Ping</a><script src="/signalr/hubs"></script><script>var conn = $.connection.hub; conn.withUrl("/monitorHub"); fetch("https://livetraffic.ispdigital.cloud/api");</script>`,
+  ]);
+  assert.deepEqual(discovery.billingPathsDetected, ["/BillPayment/Index"]);
+  assert.equal(discovery.signalRDetected, true);
+  assert.deepEqual(discovery.signalRHubPaths, ["/monitorHub"]);
+  assert.deepEqual(discovery.pingActionTemplates, ["/MACResellerMonitoring/PingClient"]);
+  assert.equal(discovery.liveTrafficHostReferenced, true);
+
+  // 4. Truncated monitoring AJAX response (recordsTotal: 52 but returns only 10 rows with no page 2) must fail closed monitoringComplete=false
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async (url, init = {}) => {
+    const u = new URL(String(url));
+    if (u.pathname === "/Account/Login" && (init.method || "GET") === "GET") {
+      return new Response(`<form action="/Account/Login" method="post"><input name="UserName"/><input name="Password" type="password"/></form>`, { status: 200 });
+    }
+    if (u.pathname === "/Account/Login") {
+      return new Response("", { status: 302, headers: { location: "/Home/Index", "set-cookie": ".AspNet.ApplicationCookie=sess_trunc; Path=/" } });
+    }
+    if (u.pathname === "/Home/Index") return new Response("<html>Dashboard</html>", { status: 200 });
+    if (u.pathname === "/MACResellerClient/Index") {
+      return new Response(
+        `<html><div>Showing 1 to 1 of 1 entries</div><table><thead><tr><th>User Name</th><th>Full Name</th><th>Status</th></tr></thead><tbody><tr><td>sub_01</td><td>User 1</td><td>Active</td></tr></tbody></table></html>`,
+        { status: 200 }
+      );
+    }
+    if (u.pathname === "/MACResellerMonitoring/Index") {
+      return new Response(
+        `<html><select id="macResellerId"><option value="27" selected>Rocket</option></select><table><thead><tr><th>User Name</th><th>Status</th></tr></thead><tbody></tbody></table></html>`,
+        { status: 200 }
+      );
+    }
+    if (u.pathname.startsWith("/MACResellerMonitoring/MacResellerMonitorAjax")) {
+      const start = Number(
+        u.searchParams.get("start") ||
+          new URLSearchParams(String(init.body || "")).get("start") ||
+          0
+      );
+      if (start === 0) {
+        return new Response(
+          JSON.stringify({
+            recordsTotal: 52,
+            data: Array.from({ length: 10 }, (_, i) => ({ UserName: `sub_${i + 1}`, OnlineStatus: "Online" })),
+          }),
+          { status: 200, headers: { "content-type": "application/json" } }
+        );
+      }
+      return new Response(JSON.stringify({ recordsTotal: 52, data: [] }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    }
+    return new Response("Not Found", { status: 404 });
+  };
+  try {
+    const snap = await new IspPanelClient().fetchFullSnapshot({
+      panelUrl: "https://rocketinternet.ispdigital.cloud",
+      username: "admin",
+      password: "pw",
+    });
+    assert.equal(snap.monitoringComplete, false, "Partial monitoring response (10/52) must set monitoringComplete=false");
+    assert.match(String(snap.monitoringError || ""), /declared 52 records/);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
+test("verify-live-isp.js supports zero-relogin session reuse, dynamic subscriber counts, and Cloud Connect vault mode", async () => {
+  const { runLiveProbe } = require("../scripts/verify-live-isp");
+  const { createCloudConnectApp } = require("../dist/api/server");
+  const prevMasterKey = process.env.CLOUD_CONNECT_MASTER_KEY;
+  process.env.CLOUD_CONNECT_MASTER_KEY = crypto.randomBytes(32).toString("base64");
+
+  let loginPosts = 0;
+  const realFetch = globalThis.fetch;
+
+  const subs58 = Array.from({ length: 58 }, (_, i) => ({
+    UserName: `dyn_user_${String(i + 1).padStart(2, "0")}`,
+    FullName: `Dyn ${i + 1}`,
+    MobileNo: `01711111${String(i + 1).padStart(3, "0")}`,
+    PackageName: "25 Mbps",
+    MonthlyFee: 900,
+    DueAmount: i >= 50 ? 900 : 0,
+    Status: "Active",
+  }));
+
+  globalThis.fetch = async (url, init = {}) => {
+    const u = new URL(String(url));
+    if (u.hostname === "127.0.0.1") return realFetch(url, init);
+    const cookieHeader = String((init.headers && (init.headers.Cookie || init.headers.cookie)) || "");
+    if (u.pathname === "/Account/Login" && (init.method || "GET") === "GET") {
+      return new Response(`<form action="/Account/Login" method="post"><input name="UserName"/><input name="Password" type="password"/></form>`, { status: 200 });
+    }
+    if (u.pathname === "/Account/Login" && init.method === "POST") {
+      loginPosts += 1;
+      return new Response("", {
+        status: 302,
+        headers: { location: "/Home/Index", "set-cookie": ".AspNet.ApplicationCookie=sess_reuse_58; Path=/; HttpOnly" },
+      });
+    }
+    if (!cookieHeader.includes("sess_reuse_58")) {
+      return new Response("", { status: 302, headers: { location: "/Account/Login" } });
+    }
+    if (u.pathname === "/Home/Index") return new Response("<html><body>Dashboard</body></html>", { status: 200 });
+    if (u.pathname === "/MACResellerClient/Index") {
+      return new Response(
+        `<html><body><script>$('#t').DataTable({ ajax: { type: "POST", url: "/MACResellerClient/AjaxCustomerList" } });</script></body></html>`,
+        { status: 200 }
+      );
+    }
+    if (u.pathname === "/MACResellerClient/AjaxCustomerList") {
+      return new Response(
+        JSON.stringify({ recordsTotal: 58, recordsFiltered: 58, data: subs58 }),
+        { status: 200, headers: { "content-type": "application/json" } }
+      );
+    }
+    if (u.pathname === "/MACResellerMonitoring/Index") {
+      return new Response(
+        `<html><body><select id="macResellerId"><option value="27" selected>Rocket</option></select><table><thead><tr><th>User Name</th><th>Status</th></tr></thead><tbody></tbody></table></body></html>`,
+        { status: 200 }
+      );
+    }
+    if (u.pathname.startsWith("/MACResellerMonitoring/MacResellerMonitorAjax")) {
+      return new Response(
+        JSON.stringify({
+          recordsTotal: 50,
+          recordsFiltered: 50,
+          data: subs58.slice(0, 50).map((s, idx) => ({
+            UserName: s.UserName,
+            OnlineStatus: idx < 40 ? "Online" : "Offline",
+          })),
+        }),
+        { status: 200, headers: { "content-type": "application/json" } }
+      );
+    }
+    return new Response("Not Found", { status: 404 });
+  };
+
+  try {
+    // 1. Direct mode with dynamic 58 subscribers (no BASELINE_SUBSCRIBER_COUNT gate) + session reuse check
+    const directRes = await runLiveProbe({
+      ISP_PANEL_URL: "https://rocketinternet.ispdigital.cloud",
+      ISP_PANEL_USERNAME: "admin",
+      ISP_PANEL_PASSWORD: "secret",
+    });
+    assert.equal(directRes.exitCode, 0, JSON.stringify(directRes.report));
+    assert.equal(directRes.report.clientIndex.subscriberCount, 58);
+    assert.equal(directRes.report.clientIndex.deltaFromBaseline, 6);
+    assert.equal(directRes.report.sessionReuse.verified, true);
+    assert.equal(directRes.report.sessionReuse.reLoginAvoided, true);
+    assert.equal(loginPosts, 1, "Second cold fetchFullSnapshot must reuse session with 0 extra logins");
+    assert.equal(directRes.report.monitoringCoverageGap.unmonitoredByConnectionStatus.DUE, 8);
+
+    // 2. Cloud Connect Vault mode via Express server (0 plaintext panel creds in env)
+    const db = createMemoryFirestore({ "admins/admin_v": { uid: "admin_v", role: "ADMIN" } });
+    const app = createCloudConnectApp({
+      db,
+      auth: {
+        async verifyIdToken() {
+          return { uid: "admin_v", email: "sidratulmuntahahumaysha@gmail.com", email_verified: true, name: "Admin" };
+        },
+      },
+    });
+    const srv = await new Promise((resolve) => {
+      const s = app.listen(0, "127.0.0.1", () =>
+        resolve({ s, baseUrl: `http://127.0.0.1:${s.address().port}` })
+      );
+    });
+    try {
+      await realFetch(`${srv.baseUrl}/v1/cloud/panels/connect`, {
+        method: "POST",
+        headers: { Authorization: "Bearer tok", "Content-Type": "application/json" },
+        body: JSON.stringify({
+          panelName: "Vault Panel",
+          panelUrl: "https://rocketinternet.ispdigital.cloud",
+          panelUsername: "admin",
+          panelPassword: "secret",
+        }),
+      });
+      const vaultRes = await runLiveProbe({
+        CLOUD_CONNECT_BASE_URL: srv.baseUrl,
+        FIREBASE_ID_TOKEN: "tok",
+        TRIGGER_SYNC: "true",
+      });
+      assert.equal(vaultRes.exitCode, 0, JSON.stringify(vaultRes.report));
+      assert.equal(vaultRes.report.mode, "CLOUD_CONNECT_VAULT");
+      assert.equal(vaultRes.report.clientIndex.subscriberCount, 58);
+      assert.equal(vaultRes.report.pendingIntegrations.liveTrafficHost.status, "BLOCKED_PENDING_LIVE_EVIDENCE");
+    } finally {
+      await new Promise((resolve) => srv.s.close(resolve));
+    }
+  } finally {
+    globalThis.fetch = realFetch;
+    if (prevMasterKey === undefined) delete process.env.CLOUD_CONNECT_MASTER_KEY;
+    else process.env.CLOUD_CONNECT_MASTER_KEY = prevMasterKey;
+  }
+});
+
 

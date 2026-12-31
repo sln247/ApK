@@ -1,33 +1,30 @@
 #!/usr/bin/env node
 /**
- * Read-only Live ISP Panel Integration Probe (Zero-PII Output).
+ * Read-only Live ISP Panel & Cloud Connect Verification Probe (Zero-PII / Zero-Secret Output).
  *
- * Uses the compiled IspPanelClient (`dist/panel/ispPanelClient.js`) strictly in read-only mode
- * to gather evidence for:
- *   1. Client Index subscriber count & pagination completeness
- *   2. Comparison against expected baseline (default: 52)
- *   3. Client Details field-presence coverage (keys & counts only — never values/PII)
- *   4. Client Monitor response shape, status distribution & completeness
+ * Supports two modes:
+ *   1. Direct ISP Panel Mode (`ISP_PANEL_URL`, `ISP_PANEL_USERNAME`, `ISP_PANEL_PASSWORD`):
+ *      - Fetches Client Index + Monitoring snapshot via compiled `IspPanelClient`.
+ *      - Tests cold-instance session cookie reuse (`allowAutoReLogin: false`) to prove
+ *        no duplicate login is required while session cookies stay valid.
+ *      - Reports dynamic subscriber count (plus optional baseline delta), unmonitored gap
+ *        breakdown by ACTIVE/DUE/SUSPENDED/UNKNOWN, telemetry coverage (Ping/RX/TX),
+ *        billing column coverage, and passive HTML endpoint discovery.
+ *   2. Cloud Connect Vault Mode (`FIREBASE_ID_TOKEN`, optional `CLOUD_CONNECT_BASE_URL`):
+ *      - Inspects `/health`, `/v1/cloud/status`, and `/v1/cloud/sync-logs` (and optionally
+ *        `POST /v1/cloud/sync/trigger` when `TRIGGER_SYNC=true`) using the existing server
+ *        vault session—without requiring plaintext ISP credentials in env.
  *
  * Deliberately does NOT contact or invent contracts for:
- *   - Billing / Billing List API (PENDING_LIVE_EVIDENCE)
+ *   - Billing / Billing List API (PENDING_LIVE_EVIDENCE unless live captures verify it)
  *   - SignalR event names / payloads (PENDING_LIVE_EVIDENCE)
  *   - livetraffic.ispdigital.cloud traffic data (BLOCKED_PENDING_LIVE_EVIDENCE)
- *   - Ping / RX / TX telemetry APIs (PENDING_LIVE_EVIDENCE)
- *
- * Required env vars:
- *   ISP_PANEL_URL       (https://...)
- *   ISP_PANEL_USERNAME
- *   ISP_PANEL_PASSWORD
- * Optional env vars:
- *   ISP_PANEL_API_KEY
- *   BASELINE_SUBSCRIBER_COUNT (default: 52)
- *   OUT_JSON                  (optional path to write sanitized JSON report)
+ *   - Standalone Ping / RX / TX action APIs (PENDING_LIVE_EVIDENCE)
  *
  * Exit codes:
- *   0 = probe completed and baseline matched with complete client & monitoring snapshots
+ *   0 = probe completed cleanly with complete client & monitoring snapshots
  *   1 = probe executed but returned incomplete/mismatch/error diagnostics
- *   2 = required live credentials are not configured (no network call made)
+ *   2 = neither live ISP credentials nor FIREBASE_ID_TOKEN were provided (zero requests made)
  */
 "use strict";
 
@@ -35,7 +32,13 @@ const fs = require("node:fs");
 const path = require("node:path");
 
 const { assertSafePanelUrl } = require("../dist/crypto/vault");
-const { IspPanelClient, classifyMonitoringStatus } = require("../dist/panel/ispPanelClient");
+const {
+  IspPanelClient,
+  classifyMonitoringStatus,
+  reconcileSubscribersAndMonitoring,
+} = require("../dist/panel/ispPanelClient");
+
+const DEFAULT_BACKEND_URL = "https://rocket-isp-cloud-backend.onrender.com";
 
 const TRACKED_SUBSCRIBER_FIELDS = [
   "subscriberKey",
@@ -127,30 +130,162 @@ function summarizeFieldCoverage(records, trackedKeys) {
   };
 }
 
-function buildPendingIntegrations() {
+function buildPendingIntegrations(endpointDiscovery = null) {
   return {
     billingApi: {
       status: "PENDING_LIVE_EVIDENCE",
       probed: false,
+      discoveredPaths: endpointDiscovery?.billingPathsDetected || [],
       note: "Endpoint contracts and schemas are not yet verified from authorized live captures.",
     },
     signalR: {
       status: "PENDING_LIVE_EVIDENCE",
       probed: false,
+      signalRScriptDetected: Boolean(endpointDiscovery?.signalRDetected),
+      discoveredHubPaths: endpointDiscovery?.signalRHubPaths || [],
       note: "Hub negotiation URL, event names, and payload schemas are awaiting live capture.",
     },
     liveTrafficHost: {
       host: "livetraffic.ispdigital.cloud",
       status: "BLOCKED_PENDING_LIVE_EVIDENCE",
       probed: false,
+      referencedInPanelHtml: Boolean(endpointDiscovery?.liveTrafficHostReferenced),
       note: "Explicitly not contacted; awaiting authorized capture and contract verification.",
     },
     pingRxTxSource: {
       status: "PENDING_LIVE_EVIDENCE",
       probed: false,
-      note: "No Ping/RX/TX endpoint invented. Only monitoring status fields observed from MacResellerMonitorAjax are reported.",
+      pingActionTemplates: endpointDiscovery?.pingActionTemplates || [],
+      trafficActionTemplates: endpointDiscovery?.trafficActionTemplates || [],
+      note: "No Ping/RX/TX action endpoint invented. Only table/AJAX fields observed from MacResellerMonitorAjax are reported.",
     },
   };
+}
+
+function validateCloudConnectBackendUrl(rawUrl) {
+  const parsed = new URL(String(rawUrl || "").trim() || DEFAULT_BACKEND_URL);
+  const hostLower = parsed.hostname.toLowerCase();
+  const isLoopback = hostLower === "127.0.0.1" || hostLower === "localhost";
+  if (parsed.protocol !== "https:" && !(parsed.protocol === "http:" && isLoopback)) {
+    throw new Error(`Unsafe Cloud Connect backend URL protocol: ${parsed.protocol}`);
+  }
+  return `${parsed.protocol}//${parsed.host}`;
+}
+
+async function runCloudConnectVaultProbe(env) {
+  const token = String(env.FIREBASE_ID_TOKEN || "").trim();
+  const startedAtMs = Date.now();
+  let baseUrl = "";
+  try {
+    baseUrl = validateCloudConnectBackendUrl(env.CLOUD_CONNECT_BASE_URL || DEFAULT_BACKEND_URL);
+  } catch (err) {
+    return {
+      exitCode: 1,
+      report: {
+        ok: false,
+        mode: "CLOUD_CONNECT_VAULT",
+        status: "INVALID_BACKEND_URL",
+        checkedAtIso: new Date().toISOString(),
+        error: err instanceof Error ? err.message : "Invalid Cloud Connect backend URL.",
+        pendingIntegrations: buildPendingIntegrations(),
+      },
+    };
+  }
+
+  const headers = {
+    Accept: "application/json",
+    Authorization: `Bearer ${token}`,
+  };
+  const fetchJson = async (pathSuffix, method = "GET") => {
+    const res = await fetch(`${baseUrl}${pathSuffix}`, { method, headers });
+    const text = await res.text();
+    let json = null;
+    try {
+      json = JSON.parse(text);
+    } catch {
+      json = null;
+    }
+    return { status: res.status, ok: res.ok, json };
+  };
+
+  try {
+    const healthRes = await fetchJson("/health");
+    const statusRes = await fetchJson("/v1/cloud/status");
+    const logsRes = await fetchJson("/v1/cloud/sync-logs?limit=5");
+    let triggerRes = null;
+    if (String(env.TRIGGER_SYNC || "").trim().toLowerCase() === "true") {
+      triggerRes = await fetchJson("/v1/cloud/sync/trigger", "POST");
+    }
+
+    const statusJson = statusRes.json || {};
+    const activePanel = statusJson.activePanel || null;
+    const endpointDiscovery =
+      triggerRes?.json?.snapshotDiagnostics?.endpointDiscovery ||
+      statusJson.endpointDiscovery ||
+      activePanel?.snapshotDiagnostics?.endpointDiscovery ||
+      null;
+    const monitoringDiag =
+      triggerRes?.json?.snapshotDiagnostics?.monitoringDiagnostics ||
+      statusJson.monitoringDiagnostics ||
+      activePanel?.snapshotDiagnostics?.monitoringDiagnostics ||
+      null;
+    const healthy =
+      Boolean(healthRes.ok && statusRes.ok) &&
+      statusJson.cloudConnectState === "CONNECTED" &&
+      statusJson.dataHealth === "HEALTHY";
+
+    return {
+      exitCode: healthy ? 0 : 1,
+      report: {
+        ok: healthy,
+        mode: "CLOUD_CONNECT_VAULT",
+        status: healthy ? "CLOUD_CONNECT_VAULT_VERIFIED" : "CLOUD_CONNECT_DEGRADED_OR_AUTH_REQUIRED",
+        checkedAtIso: new Date().toISOString(),
+        durationMs: Date.now() - startedAtMs,
+        backendHost: new URL(baseUrl).host,
+        health: healthRes.json?.sync || null,
+        lifecycle: {
+          cloudConnectState: statusJson.cloudConnectState || "",
+          dataHealth: statusJson.dataHealth || "",
+          sessionState: statusJson.sessionState || "",
+          hasEncryptedSession: Boolean(statusJson.hasEncryptedSession),
+          lastSessionValidatedAtMs: Number(statusJson.lastSessionValidatedAtMs || 0),
+          lastSyncAtMs: Number(statusJson.lastSyncAtMs || 0),
+          monitoringComplete: Boolean(statusJson.monitoringComplete),
+        },
+        clientIndex: activePanel
+          ? {
+              subscriberCount: Number(activePanel.subscriberCount || 0),
+              onlineCount: Number(activePanel.onlineCount || 0),
+              offlineCount: Number(activePanel.offlineCount || 0),
+              unknownCount: Number(activePanel.unknownCount || 0),
+              totalMonitored: Number(activePanel.totalMonitored || 0),
+              unmonitoredCount: Number(activePanel.unmonitoredCount || 0),
+              diagnostics: activePanel.snapshotDiagnostics || null,
+            }
+          : null,
+        monitoringCoverageGap: monitoringDiag,
+        endpointDiscovery,
+        recentLogsCount: Array.isArray(logsRes.json?.logs) ? logsRes.json.logs.length : 0,
+        syncTriggered: Boolean(triggerRes),
+        triggerOk: triggerRes ? triggerRes.ok : null,
+        pendingIntegrations: buildPendingIntegrations(endpointDiscovery),
+      },
+    };
+  } catch (err) {
+    return {
+      exitCode: 1,
+      report: {
+        ok: false,
+        mode: "CLOUD_CONNECT_VAULT",
+        status: "CLOUD_CONNECT_PROBE_FAILED",
+        checkedAtIso: new Date().toISOString(),
+        durationMs: Date.now() - startedAtMs,
+        error: err instanceof Error ? err.message : "Cloud Connect probe failed.",
+        pendingIntegrations: buildPendingIntegrations(),
+      },
+    };
+  }
 }
 
 async function runLiveProbe(env = process.env) {
@@ -158,8 +293,21 @@ async function runLiveProbe(env = process.env) {
   const username = String(env.ISP_PANEL_USERNAME || "").trim();
   const password = String(env.ISP_PANEL_PASSWORD || "");
   const apiKey = String(env.ISP_PANEL_API_KEY || "").trim();
+  const firebaseIdToken = String(env.FIREBASE_ID_TOKEN || "").trim();
+  const preferVaultMode =
+    String(env.PROBE_MODE || "").trim().toUpperCase() === "CLOUD_CONNECT" ||
+    (!panelUrl && !username && !password && Boolean(firebaseIdToken));
+
+  if (preferVaultMode && firebaseIdToken) {
+    return runCloudConnectVaultProbe(env);
+  }
+
+  const hasExplicitBaseline = String(env.BASELINE_SUBSCRIBER_COUNT ?? "").trim().length > 0;
   const parsedBaseline = Number.parseInt(String(env.BASELINE_SUBSCRIBER_COUNT || "52"), 10);
   const baselineCount = Number.isFinite(parsedBaseline) && parsedBaseline >= 0 ? parsedBaseline : 52;
+  const strictBaselineMatch =
+    hasExplicitBaseline ||
+    String(env.STRICT_BASELINE_MATCH || "").trim().toLowerCase() === "true";
 
   if (!panelUrl || !username || !password) {
     return {
@@ -168,8 +316,17 @@ async function runLiveProbe(env = process.env) {
         ok: false,
         status: "MISSING_LIVE_CREDENTIALS",
         checkedAtIso: new Date().toISOString(),
-        requiredEnvVars: ["ISP_PANEL_URL", "ISP_PANEL_USERNAME", "ISP_PANEL_PASSWORD"],
-        optionalEnvVars: ["ISP_PANEL_API_KEY", "BASELINE_SUBSCRIBER_COUNT", "OUT_JSON"],
+        requiredEnvVars: [
+          "Either (ISP_PANEL_URL, ISP_PANEL_USERNAME, ISP_PANEL_PASSWORD) OR FIREBASE_ID_TOKEN",
+        ],
+        optionalEnvVars: [
+          "ISP_PANEL_API_KEY",
+          "BASELINE_SUBSCRIBER_COUNT",
+          "VERIFY_SESSION_REUSE",
+          "CLOUD_CONNECT_BASE_URL",
+          "TRIGGER_SYNC",
+          "OUT_JSON",
+        ],
         message: "Live ISP credentials not provided; zero network requests were made.",
         pendingIntegrations: buildPendingIntegrations(),
       },
@@ -196,12 +353,55 @@ async function runLiveProbe(env = process.env) {
   const client = new IspPanelClient();
   const startedAtMs = Date.now();
   try {
-    const snapshot = await client.fetchFullSnapshot({
+    const creds = {
       panelUrl,
       username,
       password,
       ...(apiKey ? { apiKey } : {}),
-    });
+    };
+    const snapshot = await client.fetchFullSnapshot(creds);
+
+    // Optional cold-instance cookie reuse verification (enabled by default unless VERIFY_SESSION_REUSE=false)
+    let sessionReuse = {
+      checked: false,
+      verified: false,
+      cookieNamesCount: snapshot.sessionSnapshot?.cookieNames?.length || 0,
+      reLoginAvoided: false,
+      reusedSubscriberCount: 0,
+      reusedMonitoringComplete: false,
+      error: "",
+    };
+    if (
+      String(env.VERIFY_SESSION_REUSE || "true").trim().toLowerCase() !== "false" &&
+      snapshot.sessionSnapshot
+    ) {
+      sessionReuse.checked = true;
+      try {
+        const coldClient = new IspPanelClient();
+        const reusedSnap = await coldClient.fetchFullSnapshot(creds, {
+          persistedSession: snapshot.sessionSnapshot,
+          allowAutoReLogin: false,
+        });
+        sessionReuse.reLoginAvoided = true;
+        sessionReuse.reusedSubscriberCount = Array.isArray(reusedSnap.subscribers)
+          ? reusedSnap.subscribers.length
+          : 0;
+        sessionReuse.reusedMonitoringComplete = reusedSnap.monitoringComplete !== false;
+        sessionReuse.verified =
+          reusedSnap.clientListComplete !== false &&
+          sessionReuse.reusedMonitoringComplete &&
+          sessionReuse.reusedSubscriberCount > 0;
+      } catch (reuseErr) {
+        sessionReuse.error =
+          reuseErr instanceof Error ? reuseErr.message : "Session reuse check failed.";
+      }
+    }
+
+    const reconciled = reconcileSubscribersAndMonitoring(
+      snapshot.subscribers || [],
+      snapshot.monitoringByKey || {},
+      snapshot.monitoringDiagnostics
+    );
     const monitoringRows = Object.values(snapshot.monitoringByKey || {});
     let onlineCount = 0;
     let offlineCount = 0;
@@ -220,35 +420,59 @@ async function runLiveProbe(env = process.env) {
       else unknownCount += 1;
     }
 
-    const subscriberCount = Array.isArray(snapshot.subscribers) ? snapshot.subscribers.length : 0;
+    const subscriberList = Array.isArray(snapshot.subscribers) ? snapshot.subscribers : [];
+    const subscriberCount = subscriberList.length;
+    const clientStatusDistribution = { ACTIVE: 0, DUE: 0, SUSPENDED: 0, UNKNOWN: 0 };
+    let monthlyFeePopulatedCount = 0;
+    let dueAmountPopulatedCount = 0;
+    let billingCyclePopulatedCount = 0;
+    for (const sub of subscriberList) {
+      const st = sub.connectionStatus || "UNKNOWN";
+      clientStatusDistribution[st] = (clientStatusDistribution[st] || 0) + 1;
+      if (Number(sub.monthlyFeeBdt || 0) > 0) monthlyFeePopulatedCount += 1;
+      if (Number(sub.dueAmountBdt || 0) > 0) dueAmountPopulatedCount += 1;
+      if (String(sub.billingCycle || "").trim().length > 0) billingCyclePopulatedCount += 1;
+    }
+
     const totalMonitored = onlineCount + offlineCount + unknownCount;
-    const unmonitoredCount = Math.max(0, subscriberCount - totalMonitored);
+    const unmonitoredCount = reconciled.diagnostics.unmonitoredSubscribersCount;
     const matchesBaseline = subscriberCount === baselineCount;
-    const clientComplete = snapshot.clientListComplete !== false;
+    const clientComplete = snapshot.clientListComplete !== false && subscriberCount > 0;
     const monitoringComplete = snapshot.monitoringComplete !== false;
-    const ok = matchesBaseline && clientComplete && monitoringComplete;
+    const sessionReuseOk = !sessionReuse.checked || sessionReuse.verified;
+    const ok =
+      clientComplete &&
+      monitoringComplete &&
+      sessionReuseOk &&
+      (!strictBaselineMatch || matchesBaseline);
+
+    const monDiag = reconciled.diagnostics;
+    const coveragePct =
+      subscriberCount > 0
+        ? Math.round((monDiag.matchedSubscribersCount / subscriberCount) * 1000) / 10
+        : 0;
 
     return {
       exitCode: ok ? 0 : 1,
       report: {
         ok,
+        mode: "DIRECT_PANEL",
         status: ok ? "LIVE_SNAPSHOT_VERIFIED" : "LIVE_SNAPSHOT_INCOMPLETE_OR_MISMATCH",
         checkedAtIso: new Date().toISOString(),
         durationMs: Date.now() - startedAtMs,
         panelHost: normalizedHost,
+        sessionReuse,
         clientIndex: {
           subscriberCount,
           baselineCount,
           deltaFromBaseline: subscriberCount - baselineCount,
           matchesBaseline,
+          strictBaselineMatch,
           clientListComplete: clientComplete,
           clientListError: snapshot.clientListError || "",
           diagnostics: snapshot.clientDiagnostics || null,
         },
-        clientDetailsMapping: summarizeFieldCoverage(
-          snapshot.subscribers || [],
-          TRACKED_SUBSCRIBER_FIELDS
-        ),
+        clientDetailsMapping: summarizeFieldCoverage(subscriberList, TRACKED_SUBSCRIBER_FIELDS),
         clientMonitor: {
           monitoringComplete,
           monitoringPagesFetched: snapshot.monitoringPagesFetched || 0,
@@ -261,11 +485,41 @@ async function runLiveProbe(env = process.env) {
           statusDistribution,
           fieldCoverage: summarizeFieldCoverage(monitoringRows, TRACKED_MONITORING_FIELDS),
         },
+        monitoringCoverageGap: {
+          subscriberCount,
+          recordsTotal: monDiag.recordsTotal,
+          rowsParsed: monDiag.rowsParsed,
+          uniqueMonitored: monDiag.uniqueMonitored,
+          rejectedRows: monDiag.rejectedRows,
+          matchedSubscribersCount: monDiag.matchedSubscribersCount,
+          matchedByAliasCount: monDiag.matchedByAliasCount,
+          unmatchedMonitoringCount: monDiag.unmatchedMonitoringCount,
+          unmonitoredSubscribersCount: monDiag.unmonitoredSubscribersCount,
+          unmonitoredByConnectionStatus: monDiag.unmonitoredByConnectionStatus,
+          monitoringCoveragePercent: coveragePct,
+        },
+        telemetryCoverage: {
+          pingPopulatedCount: monDiag.pingPopulatedCount,
+          rxRatePopulatedCount: monDiag.rxRatePopulatedCount,
+          txRatePopulatedCount: monDiag.txRatePopulatedCount,
+          rxTotalPopulatedCount: monDiag.rxTotalPopulatedCount,
+          txTotalPopulatedCount: monDiag.txTotalPopulatedCount,
+          liveIpPopulatedCount: monDiag.liveIpPopulatedCount,
+          uptimePopulatedCount: monDiag.uptimePopulatedCount,
+          callerIdMacPopulatedCount: monDiag.callerIdMacPopulatedCount,
+        },
+        billingCoverage: {
+          monthlyFeePopulatedCount,
+          dueAmountPopulatedCount,
+          billingCyclePopulatedCount,
+          clientStatusDistribution,
+        },
+        endpointDiscovery: snapshot.endpointDiscovery || null,
         onlineOfflineSource: {
           source: "MacResellerMonitorAjax (exact status classification only; Offline != Total - Online)",
           pingRxTxStatus: "PENDING_LIVE_EVIDENCE",
         },
-        pendingIntegrations: buildPendingIntegrations(),
+        pendingIntegrations: buildPendingIntegrations(snapshot.endpointDiscovery || null),
       },
     };
   } catch (err) {
@@ -273,6 +527,7 @@ async function runLiveProbe(env = process.env) {
       exitCode: 1,
       report: {
         ok: false,
+        mode: "DIRECT_PANEL",
         status: "LIVE_PROBE_FAILED",
         checkedAtIso: new Date().toISOString(),
         durationMs: Date.now() - startedAtMs,
@@ -303,4 +558,9 @@ if (require.main === module) {
   main();
 }
 
-module.exports = { runLiveProbe, summarizeFieldCoverage, buildPendingIntegrations };
+module.exports = {
+  runLiveProbe,
+  summarizeFieldCoverage,
+  buildPendingIntegrations,
+  validateCloudConnectBackendUrl,
+};

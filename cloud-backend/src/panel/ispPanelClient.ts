@@ -139,6 +139,52 @@ export interface ClientListSnapshotDiagnostics {
   lastPageError: string;
 }
 
+export interface UnmonitoredStatusBreakdown {
+  ACTIVE: number;
+  DUE: number;
+  SUSPENDED: number;
+  UNKNOWN: number;
+}
+
+export interface MonitoringParseDiagnostics {
+  recordsTotal: number;
+  rowsParsed: number;
+  uniqueMonitored: number;
+  rejectedRows: number;
+  rejectedBlankId: number;
+  rejectedShortId: number;
+  duplicateRows: number;
+}
+
+export interface MonitoringSnapshotDiagnostics extends MonitoringParseDiagnostics {
+  matchedSubscribersCount: number;
+  matchedByAliasCount: number;
+  unmatchedMonitoringCount: number;
+  unmonitoredSubscribersCount: number;
+  unmonitoredByConnectionStatus: UnmonitoredStatusBreakdown;
+  onlineCount: number;
+  offlineCount: number;
+  unknownCount: number;
+  pingPopulatedCount: number;
+  rxRatePopulatedCount: number;
+  txRatePopulatedCount: number;
+  rxTotalPopulatedCount: number;
+  txTotalPopulatedCount: number;
+  liveIpPopulatedCount: number;
+  uptimePopulatedCount: number;
+  callerIdMacPopulatedCount: number;
+}
+
+export interface PanelEndpointDiscovery {
+  billingPathsDetected: string[];
+  signalRDetected: boolean;
+  signalRHubPaths: string[];
+  signalRScriptRefs: string[];
+  pingActionTemplates: string[];
+  trafficActionTemplates: string[];
+  liveTrafficHostReferenced: boolean;
+}
+
 export interface PanelSyncSnapshot {
   normalizedBaseUrl: string;
   fetchedAtMs: number;
@@ -147,6 +193,8 @@ export interface PanelSyncSnapshot {
   monitoringComplete: boolean;
   monitoringError?: string;
   monitoringPagesFetched: number;
+  monitoringDiagnostics?: MonitoringSnapshotDiagnostics;
+  endpointDiscovery?: PanelEndpointDiscovery;
   clientListComplete?: boolean;
   clientListError?: string;
   clientDiagnostics?: ClientListSnapshotDiagnostics;
@@ -202,6 +250,173 @@ export function normalizeSubscriberKey(raw: string): string {
     .replace(/[^a-z0-9_]+/g, "_")
     .replace(/^_+|_+$/g, "")
     .slice(0, 40);
+}
+
+/**
+ * Generates candidate secondary matching aliases for cross-table reconciliation
+ * (e.g. "user01 (10.10.1.5)" or "user01 / 10.10.1.5" -> "user01", or clientCode),
+ * without altering the primary Firestore subscriberKey convention.
+ */
+export function extractSubscriberMatchAliases(sub: {
+  subscriberKey?: string;
+  subscriberId?: string;
+  clientCode?: string;
+}): string[] {
+  const aliases = new Set<string>();
+  const primary = String(sub.subscriberKey || "").trim();
+  const candidates = [String(sub.subscriberId || "").trim(), String(sub.clientCode || "").trim()];
+  for (const raw of candidates) {
+    if (!raw) continue;
+    const norm = normalizeSubscriberKey(raw);
+    if (norm.length >= 2 && norm !== primary) aliases.add(norm);
+    const beforeParen = raw.split("(")[0].trim();
+    const beforeSlash = beforeParen.split(/\s+\/\s+|\s*\|\s*|\r?\n/)[0].trim();
+    for (const part of [beforeParen, beforeSlash]) {
+      const n = normalizeSubscriberKey(part);
+      if (n.length >= 2 && n !== primary) aliases.add(n);
+      if (part.includes("@")) {
+        const beforeAt = normalizeSubscriberKey(part.split("@")[0].trim());
+        if (beforeAt.length >= 2 && beforeAt !== primary) aliases.add(beforeAt);
+      }
+    }
+  }
+  return Array.from(aliases);
+}
+
+export function reconcileSubscribersAndMonitoring(
+  subscribers: PanelSubscriberRow[],
+  monitoringByKey: Record<string, PanelMonitoringRow>,
+  parseDiag?: Partial<MonitoringParseDiagnostics>
+): {
+  matchedBySubscriberKey: Record<string, PanelMonitoringRow>;
+  unmatchedMonitoringRows: PanelMonitoringRow[];
+  diagnostics: MonitoringSnapshotDiagnostics;
+} {
+  const matchedBySubscriberKey: Record<string, PanelMonitoringRow> = {};
+  const usedMonitoringKeys = new Set<string>();
+  let matchedByAliasCount = 0;
+
+  // Build unambiguous 1-to-1 alias lookup for subscribers and monitoring rows.
+  const subAliasCounts = new Map<string, number>();
+  for (const sub of subscribers) {
+    for (const alias of extractSubscriberMatchAliases(sub)) {
+      subAliasCounts.set(alias, (subAliasCounts.get(alias) || 0) + 1);
+    }
+  }
+  const monAliasToKey = new Map<string, string | null>();
+  for (const [mKey, mRow] of Object.entries(monitoringByKey)) {
+    const mAliases = [mKey, ...extractSubscriberMatchAliases(mRow)];
+    for (const alias of mAliases) {
+      if (!monAliasToKey.has(alias)) {
+        monAliasToKey.set(alias, mKey);
+      } else if (monAliasToKey.get(alias) !== mKey) {
+        monAliasToKey.set(alias, null); // ambiguous collision -> disable alias match
+      }
+    }
+  }
+
+  // Pass 1: exact subscriberKey match
+  for (const sub of subscribers) {
+    const exact = monitoringByKey[sub.subscriberKey];
+    if (exact) {
+      matchedBySubscriberKey[sub.subscriberKey] = exact;
+      usedMonitoringKeys.add(sub.subscriberKey);
+    }
+  }
+
+  // Pass 2: unique unambiguous alias fallback
+  for (const sub of subscribers) {
+    if (matchedBySubscriberKey[sub.subscriberKey]) continue;
+    for (const alias of extractSubscriberMatchAliases(sub)) {
+      if ((subAliasCounts.get(alias) || 0) !== 1) continue;
+      const monKey = monAliasToKey.get(alias);
+      if (!monKey || usedMonitoringKeys.has(monKey)) continue;
+      const monRow = monitoringByKey[monKey];
+      if (!monRow) continue;
+      matchedBySubscriberKey[sub.subscriberKey] = monRow;
+      usedMonitoringKeys.add(monKey);
+      matchedByAliasCount += 1;
+      break;
+    }
+  }
+
+  const unmatchedMonitoringRows: PanelMonitoringRow[] = [];
+  for (const [mKey, mRow] of Object.entries(monitoringByKey)) {
+    if (!usedMonitoringKeys.has(mKey)) {
+      unmatchedMonitoringRows.push(mRow);
+    }
+  }
+
+  const unmonitoredByConnectionStatus: UnmonitoredStatusBreakdown = {
+    ACTIVE: 0,
+    DUE: 0,
+    SUSPENDED: 0,
+    UNKNOWN: 0,
+  };
+  let unmonitoredSubscribersCount = 0;
+  for (const sub of subscribers) {
+    if (!matchedBySubscriberKey[sub.subscriberKey]) {
+      unmonitoredSubscribersCount += 1;
+      unmonitoredByConnectionStatus[sub.connectionStatus] += 1;
+    }
+  }
+
+  const monRows = Object.values(monitoringByKey);
+  let onlineCount = 0;
+  let offlineCount = 0;
+  let unknownCount = 0;
+  let pingPopulatedCount = 0;
+  let rxRatePopulatedCount = 0;
+  let txRatePopulatedCount = 0;
+  let rxTotalPopulatedCount = 0;
+  let txTotalPopulatedCount = 0;
+  let liveIpPopulatedCount = 0;
+  let uptimePopulatedCount = 0;
+  let callerIdMacPopulatedCount = 0;
+  for (const row of monRows) {
+    const cls = classifyMonitoringStatus(row.monitoringStatus);
+    if (cls === "ONLINE") onlineCount += 1;
+    else if (cls === "OFFLINE") offlineCount += 1;
+    else unknownCount += 1;
+    if (row.pingDetails && row.pingDetails.trim()) pingPopulatedCount += 1;
+    if (row.rxRate && row.rxRate.trim()) rxRatePopulatedCount += 1;
+    if (row.txRate && row.txRate.trim()) txRatePopulatedCount += 1;
+    if (row.rxTotal && row.rxTotal.trim()) rxTotalPopulatedCount += 1;
+    if (row.txTotal && row.txTotal.trim()) txTotalPopulatedCount += 1;
+    if (row.liveIp && row.liveIp.trim()) liveIpPopulatedCount += 1;
+    if (row.uptime && row.uptime.trim()) uptimePopulatedCount += 1;
+    if (row.callerIdMac && row.callerIdMac.trim()) callerIdMacPopulatedCount += 1;
+  }
+
+  return {
+    matchedBySubscriberKey,
+    unmatchedMonitoringRows,
+    diagnostics: {
+      recordsTotal: parseDiag?.recordsTotal ?? 0,
+      rowsParsed: parseDiag?.rowsParsed ?? monRows.length,
+      uniqueMonitored: monRows.length,
+      rejectedRows: parseDiag?.rejectedRows ?? 0,
+      rejectedBlankId: parseDiag?.rejectedBlankId ?? 0,
+      rejectedShortId: parseDiag?.rejectedShortId ?? 0,
+      duplicateRows: parseDiag?.duplicateRows ?? 0,
+      matchedSubscribersCount: Object.keys(matchedBySubscriberKey).length,
+      matchedByAliasCount,
+      unmatchedMonitoringCount: unmatchedMonitoringRows.length,
+      unmonitoredSubscribersCount,
+      unmonitoredByConnectionStatus,
+      onlineCount,
+      offlineCount,
+      unknownCount,
+      pingPopulatedCount,
+      rxRatePopulatedCount,
+      txRatePopulatedCount,
+      rxTotalPopulatedCount,
+      txTotalPopulatedCount,
+      liveIpPopulatedCount,
+      uptimePopulatedCount,
+      callerIdMacPopulatedCount,
+    },
+  };
 }
 
 function parsePanelDateMs(value: unknown): number | undefined {
@@ -1366,12 +1581,25 @@ export function extractSubscribersFromJsonWithDiagnostics(
   };
 }
 
-export function extractMonitoringFromHtml(
+export function extractMonitoringFromHtmlWithDiagnostics(
   html: string,
   observedAtMs: number = Date.now()
-): Record<string, PanelMonitoringRow> {
+): {
+  entries: Record<string, PanelMonitoringRow>;
+  diagnostics: MonitoringParseDiagnostics;
+} {
+  const expectedTotal = extractExpectedTotalEntries(html);
+  const emptyDiag: MonitoringParseDiagnostics = {
+    recordsTotal: expectedTotal,
+    rowsParsed: 0,
+    uniqueMonitored: 0,
+    rejectedRows: 0,
+    rejectedBlankId: 0,
+    rejectedShortId: 0,
+    duplicateRows: 0,
+  };
   const tableRows = parseTableRows(selectPanelTableHtml(html, MONITORING_TABLE_IDS));
-  if (tableRows.length < 2) return {};
+  if (tableRows.length < 2) return { entries: {}, diagnostics: emptyDiag };
 
   // Scan up to the first 5 rows so a group/banner row before headers does not break parsing.
   // Fail closed if no semantic ID column is found.
@@ -1389,27 +1617,44 @@ export function extractMonitoringFromHtml(
       break;
     }
   }
-  if (headerRowIndex < 0 || idIdx < 0) return {};
+  if (headerRowIndex < 0 || idIdx < 0) return { entries: {}, diagnostics: emptyDiag };
 
   const ipIdx = findHeaderIndex(header, ["ipaddress", "ip", "address", "liveip"]);
   const macIdx = findHeaderIndex(header, ["callerid", "mac", "macaddress"]);
   const uptimeIdx = findHeaderIndex(header, ["uptime", "duration"]);
-  const rxIdx = findHeaderIndex(header, ["rxrate", "download", "downloadrate"]);
-  const txIdx = findHeaderIndex(header, ["txrate", "upload", "uploadrate"]);
-  const rxTotalIdx = findHeaderIndex(header, ["rxtotal", "downtotal"]);
-  const txTotalIdx = findHeaderIndex(header, ["txtotal", "uptotal"]);
-  const pingIdx = findHeaderIndex(header, ["ping", "latency"]);
+  const rxIdx = findHeaderIndex(header, ["rxrate", "rxspeed", "download", "downloadrate", "downloadspeed"]);
+  const txIdx = findHeaderIndex(header, ["txrate", "txspeed", "upload", "uploadrate", "uploadspeed"]);
+  const rxTotalIdx = findHeaderIndex(header, ["rxtotal", "totalrx", "rxbytes", "downtotal", "downloadtotal"]);
+  const txTotalIdx = findHeaderIndex(header, ["txtotal", "totaltx", "txbytes", "uptotal", "uploadtotal"]);
+  const pingIdx = findHeaderIndex(header, ["ping", "pingdetails", "latency", "rtt"]);
   const statusIdx = findHeaderIndex(header, MONITORING_STATUS_HEADER_ALIASES);
   const serverIdx = findHeaderIndex(header, ["servername", "server", "nas"]);
 
   const out: Record<string, PanelMonitoringRow> = {};
+  let rowsParsed = 0;
+  let rejectedRows = 0;
+  let rejectedBlankId = 0;
+  let rejectedShortId = 0;
+  let duplicateRows = 0;
+
   for (const row of tableRows.slice(headerRowIndex + 1)) {
+    rowsParsed += 1;
     const rawId = (row[idIdx] || "").trim();
+    if (!rawId) {
+      rejectedRows += 1;
+      rejectedBlankId += 1;
+      continue;
+    }
     const key = normalizeSubscriberKey(rawId);
-    if (!key || key.length < 2) continue;
+    if (!key || key.length < 2) {
+      rejectedRows += 1;
+      rejectedShortId += 1;
+      continue;
+    }
 
     const statusRaw = statusIdx >= 0 && row[statusIdx] ? row[statusIdx].trim() : "";
     const classification = classifyMonitoringStatus(statusRaw);
+    if (out[key]) duplicateRows += 1;
 
     out[key] = {
       subscriberKey: key,
@@ -1428,24 +1673,56 @@ export function extractMonitoringFromHtml(
       observedAtMs,
     };
   }
-  return out;
+  return {
+    entries: out,
+    diagnostics: {
+      recordsTotal: expectedTotal,
+      rowsParsed,
+      uniqueMonitored: Object.keys(out).length,
+      rejectedRows,
+      rejectedBlankId,
+      rejectedShortId,
+      duplicateRows,
+    },
+  };
 }
 
-export function extractMonitoringFromJson(
+export function extractMonitoringFromHtml(
+  html: string,
+  observedAtMs: number = Date.now()
+): Record<string, PanelMonitoringRow> {
+  return extractMonitoringFromHtmlWithDiagnostics(html, observedAtMs).entries;
+}
+
+export function extractMonitoringFromJsonWithDiagnostics(
   rawJson: string,
   observedAtMs: number = Date.now(),
   fallbackHeaders: string[] = []
-): Record<string, PanelMonitoringRow> {
+): {
+  entries: Record<string, PanelMonitoringRow>;
+  diagnostics: MonitoringParseDiagnostics;
+} {
+  const emptyDiag: MonitoringParseDiagnostics = {
+    recordsTotal: 0,
+    rowsParsed: 0,
+    uniqueMonitored: 0,
+    rejectedRows: 0,
+    rejectedBlankId: 0,
+    rejectedShortId: 0,
+    duplicateRows: 0,
+  };
   let parsed: unknown;
   try {
     parsed = JSON.parse(rawJson);
   } catch {
-    return {};
+    return { entries: {}, diagnostics: emptyDiag };
   }
   let rows: unknown[] | null = null;
   let rootObj: Record<string, unknown> | null = null;
+  let recordsTotal = 0;
   if (Array.isArray(parsed)) {
     rows = parsed;
+    recordsTotal = parsed.length;
   } else if (parsed && typeof parsed === "object") {
     rootObj = parsed as Record<string, unknown>;
     const candidate =
@@ -1453,8 +1730,25 @@ export function extractMonitoringFromJson(
     if (Array.isArray(candidate)) {
       rows = candidate;
     }
+    const totalCandidates = [
+      rootObj.recordsTotal,
+      rootObj.iTotalRecords,
+      rootObj.iTotalDisplayRecords,
+      rootObj.recordsFiltered,
+      rootObj.total,
+      rootObj.totalCount,
+    ];
+    for (const cand of totalCandidates) {
+      const n = Number(cand);
+      if (Number.isFinite(n) && n > 0) {
+        recordsTotal = Math.trunc(n);
+        break;
+      }
+    }
   }
-  if (!rows || rows.length === 0) return {};
+  if (!rows || rows.length === 0) {
+    return { entries: {}, diagnostics: { ...emptyDiag, recordsTotal } };
+  }
 
   const pickStr = (obj: Record<string, unknown>, keys: string[]): string => {
     for (const k of keys) {
@@ -1472,11 +1766,11 @@ export function extractMonitoringFromJson(
   const arrIpIdx = hasArrayRows ? findHeaderIndex(colHeaders, ["ipaddress", "ip", "address", "liveip"]) : -1;
   const arrMacIdx = hasArrayRows ? findHeaderIndex(colHeaders, ["callerid", "mac", "macaddress"]) : -1;
   const arrUptimeIdx = hasArrayRows ? findHeaderIndex(colHeaders, ["uptime", "duration"]) : -1;
-  const arrRxIdx = hasArrayRows ? findHeaderIndex(colHeaders, ["rxrate", "download", "downloadrate"]) : -1;
-  const arrTxIdx = hasArrayRows ? findHeaderIndex(colHeaders, ["txrate", "upload", "uploadrate"]) : -1;
-  const arrRxTotalIdx = hasArrayRows ? findHeaderIndex(colHeaders, ["rxtotal", "downtotal"]) : -1;
-  const arrTxTotalIdx = hasArrayRows ? findHeaderIndex(colHeaders, ["txtotal", "uptotal"]) : -1;
-  const arrPingIdx = hasArrayRows ? findHeaderIndex(colHeaders, ["ping", "latency"]) : -1;
+  const arrRxIdx = hasArrayRows ? findHeaderIndex(colHeaders, ["rxrate", "rxspeed", "download", "downloadrate", "downloadspeed"]) : -1;
+  const arrTxIdx = hasArrayRows ? findHeaderIndex(colHeaders, ["txrate", "txspeed", "upload", "uploadrate", "uploadspeed"]) : -1;
+  const arrRxTotalIdx = hasArrayRows ? findHeaderIndex(colHeaders, ["rxtotal", "totalrx", "rxbytes", "downtotal", "downloadtotal"]) : -1;
+  const arrTxTotalIdx = hasArrayRows ? findHeaderIndex(colHeaders, ["txtotal", "totaltx", "txbytes", "uptotal", "uploadtotal"]) : -1;
+  const arrPingIdx = hasArrayRows ? findHeaderIndex(colHeaders, ["ping", "pingdetails", "latency", "rtt"]) : -1;
   const arrServerIdx = hasArrayRows ? findHeaderIndex(colHeaders, ["servername", "server", "nas"]) : -1;
 
   const cellText = (arr: unknown[], idx: number): string =>
@@ -1485,14 +1779,31 @@ export function extractMonitoringFromJson(
       : "";
 
   const out: Record<string, PanelMonitoringRow> = {};
+  let rowsParsed = 0;
+  let rejectedRows = 0;
+  let rejectedBlankId = 0;
+  let rejectedShortId = 0;
+  let duplicateRows = 0;
+
   for (const item of rows) {
     if (Array.isArray(item)) {
       if (arrIdIdx < 0) continue;
+      rowsParsed += 1;
       const rawId = cellText(item, arrIdIdx);
+      if (!rawId) {
+        rejectedRows += 1;
+        rejectedBlankId += 1;
+        continue;
+      }
       const key = normalizeSubscriberKey(rawId);
-      if (!key || key.length < 2) continue;
+      if (!key || key.length < 2) {
+        rejectedRows += 1;
+        rejectedShortId += 1;
+        continue;
+      }
       const statusRaw = cellText(item, arrStatusIdx);
       const classification = classifyMonitoringStatus(statusRaw);
+      if (out[key]) duplicateRows += 1;
       out[key] = {
         subscriberKey: key,
         subscriberId: rawId.slice(0, 40),
@@ -1513,6 +1824,7 @@ export function extractMonitoringFromJson(
     }
 
     if (!item || typeof item !== "object") continue;
+    rowsParsed += 1;
     const obj = item as Record<string, unknown>;
     const rawId = pickStr(obj, [
       "subscriberId",
@@ -1535,8 +1847,17 @@ export function extractMonitoringFromJson(
       "ClientName",
       "name",
     ]);
+    if (!rawId) {
+      rejectedRows += 1;
+      rejectedBlankId += 1;
+      continue;
+    }
     const key = normalizeSubscriberKey(rawId);
-    if (!key || key.length < 2) continue;
+    if (!key || key.length < 2) {
+      rejectedRows += 1;
+      rejectedShortId += 1;
+      continue;
+    }
     // The live ISP Panel XAPI exposes ConnectivityStatus as a boolean and
     // IsActive as an HTML badge. Prefer the explicit boolean when present;
     // otherwise fall back to the textual/HTML status fields.
@@ -1567,6 +1888,15 @@ export function extractMonitoringFromJson(
         "state",
       ]);
     const classification = classifyMonitoringStatus(statusRaw);
+    const avgPingVal = pickStr(obj, ["avgRtt", "AvgRtt", "avg_rtt"]);
+    const lossVal = pickStr(obj, ["packetLoss", "PacketLoss", "loss"]);
+    const rawPing = pickStr(obj, ["pingDetails", "PingDetails", "pingResult", "PingResult", "ping", "Ping", "latency", "Latency"]);
+    const resolvedPing =
+      rawPing ||
+      (avgPingVal
+        ? `${avgPingVal.includes("ms") ? avgPingVal : `${avgPingVal} ms`}${lossVal ? ` • ${lossVal}` : ""}`
+        : "");
+    if (out[key]) duplicateRows += 1;
     out[key] = {
       subscriberKey: key,
       subscriberId: rawId.slice(0, 40),
@@ -1575,12 +1905,12 @@ export function extractMonitoringFromJson(
       liveIp: pickStr(obj, ["liveIp", "live_ip", "ipAddress", "ip_address", "IpAddress", "ip"]).slice(0, 64),
       uptime: pickStr(obj, ["uptime", "Uptime", "duration"]).slice(0, 40),
       callerIdMac: pickStr(obj, ["callerIdMac", "callerId", "CallerId", "CalledId", "calledId", "mac", "macAddress"]).slice(0, 40),
-      rxRate: pickStr(obj, ["rxRate", "RxRate", "download", "downloadRate"]).slice(0, 32),
-      txRate: pickStr(obj, ["txRate", "TxRate", "upload", "uploadRate"]).slice(0, 32),
-      rxTotal: pickStr(obj, ["rxTotal", "RxTotal", "downTotal"]).slice(0, 32),
-      txTotal: pickStr(obj, ["txTotal", "TxTotal", "upTotal"]).slice(0, 32),
+      rxRate: pickStr(obj, ["rxRate", "RxRate", "rxSpeed", "RxSpeed", "rx_rate", "download", "downloadRate", "downloadSpeed", "DownloadSpeed"]).slice(0, 32),
+      txRate: pickStr(obj, ["txRate", "TxRate", "txSpeed", "TxSpeed", "tx_rate", "upload", "uploadRate", "uploadSpeed", "UploadSpeed"]).slice(0, 32),
+      rxTotal: pickStr(obj, ["rxTotal", "RxTotal", "totalRx", "TotalRx", "rxBytes", "RxBytes", "rx_total", "downTotal", "downloadTotal"]).slice(0, 32),
+      txTotal: pickStr(obj, ["txTotal", "TxTotal", "totalTx", "TotalTx", "txBytes", "TxBytes", "tx_total", "upTotal", "uploadTotal"]).slice(0, 32),
       nasInterface: pickStr(obj, ["nasInterface", "serverName", "ServerName", "server", "nas"]).slice(0, 60),
-      pingDetails: pickStr(obj, ["pingDetails", "ping", "latency"]).slice(0, 120),
+      pingDetails: resolvedPing.slice(0, 120),
       lastLinkUpOrDownTime: pickStr(obj, ["LastLinkUpOrDownTime", "lastLinkUpOrDownTime"]).slice(0, 80) || undefined,
       lastLinkUpOrDownTimeMs: parsePanelDateMs(
         obj.LastLinkUpOrDownTimeDate ??
@@ -1596,7 +1926,26 @@ export function extractMonitoringFromJson(
       observedAtMs,
     };
   }
-  return out;
+  return {
+    entries: out,
+    diagnostics: {
+      recordsTotal,
+      rowsParsed,
+      uniqueMonitored: Object.keys(out).length,
+      rejectedRows,
+      rejectedBlankId,
+      rejectedShortId,
+      duplicateRows,
+    },
+  };
+}
+
+export function extractMonitoringFromJson(
+  rawJson: string,
+  observedAtMs: number = Date.now(),
+  fallbackHeaders: string[] = []
+): Record<string, PanelMonitoringRow> {
+  return extractMonitoringFromJsonWithDiagnostics(rawJson, observedAtMs, fallbackHeaders).entries;
 }
 
 interface CachedPanelSession {
@@ -1890,6 +2239,7 @@ export class IspPanelClient {
     monitoringHeaderHints: string[];
     monitoringComplete: boolean;
     monitoringError: string;
+    endpointDiscovery: PanelEndpointDiscovery;
     diagnostics: PanelVerificationDiagnostics;
   }> {
     // Primary client endpoint (MAC Reseller) with standard admin fallback if 404
@@ -2579,7 +2929,7 @@ export class IspPanelClient {
             fallbackUrl.searchParams.set("subZone", "");
             fallbackUrl.searchParams.set("box", "");
             fallbackUrl.searchParams.set("connectionType", "");
-            fallbackUrl.searchParams.set("status", "0");
+            fallbackUrl.searchParams.set("status", extracted.status ?? "0");
             fallbackUrl.searchParams.set("orderBy", "");
             fallbackUrl.searchParams.set("_", String(Date.now()));
             if (isSafeReadOnlyMonitoringPath(fallbackUrl.pathname)) {
@@ -2678,14 +3028,23 @@ export class IspPanelClient {
                     const obj = JSON.parse(ajaxRes.body) as Record<string, unknown>;
                     const arr = obj?.data ?? obj?.aaData ?? obj?.rows ?? obj?.monitoring ?? obj?.active;
                     const rowLen = Array.isArray(arr) ? arr.length : 0;
-                    const totalRec = Number(
-                      obj?.recordsTotal ??
-                        obj?.iTotalRecords ??
-                        obj?.iTotalDisplayRecords ??
-                        obj?.recordsFiltered ??
-                        0
-                    );
-                    return { rowLen, totalRec: Number.isFinite(totalRec) ? Math.trunc(totalRec) : 0 };
+                    const totalCandidates = [
+                      obj?.recordsTotal,
+                      obj?.iTotalRecords,
+                      obj?.iTotalDisplayRecords,
+                      obj?.recordsFiltered,
+                      obj?.total,
+                      obj?.totalCount,
+                    ];
+                    let totalRec = 0;
+                    for (const cand of totalCandidates) {
+                      const n = Number(cand);
+                      if (Number.isFinite(n) && n > 0) {
+                        totalRec = Math.trunc(n);
+                        break;
+                      }
+                    }
+                    return { rowLen, totalRec };
                   } catch {
                     return { rowLen: 0, totalRec: 0 };
                   }
@@ -2774,6 +3133,12 @@ export class IspPanelClient {
       dashboardProbeStatus: clientsPage.status,
     };
 
+    const endpointDiscovery = discoverReadOnlyPanelEndpoints([
+      postLandingHtml,
+      clientsPage.body || "",
+      monitoringPage.body || "",
+    ]);
+
     return {
       clientsHtml: clientsPage.body,
       clientSubscribers: Array.from(combinedByKey.values()),
@@ -2784,6 +3149,7 @@ export class IspPanelClient {
       monitoringHeaderHints,
       monitoringComplete,
       monitoringError,
+      endpointDiscovery,
       diagnostics: fullDiagnostics,
     };
   }
@@ -3081,24 +3447,77 @@ export class IspPanelClient {
       monitoringHeaderHints,
       monitoringComplete,
       monitoringError,
+      endpointDiscovery,
     } = await this.fetchClientAndMonitoringPages(baseUrl, jar, diagnostics, postLandingHtml);
 
     const now = Date.now();
     const monitoringByKey: Record<string, PanelMonitoringRow> = {};
+    let maxExpectedMonTotal = 0;
+    let totalMonRowsParsed = 0;
+    let totalMonRejected = 0;
+    let totalMonRejectedBlank = 0;
+    let totalMonRejectedShort = 0;
+    let totalMonDuplicates = 0;
+
     for (const pageHtml of monitoringHtmlPages) {
-      Object.assign(monitoringByKey, extractMonitoringFromHtml(pageHtml, now));
+      const res = extractMonitoringFromHtmlWithDiagnostics(pageHtml, now);
+      maxExpectedMonTotal = Math.max(maxExpectedMonTotal, res.diagnostics.recordsTotal);
+      totalMonRowsParsed += res.diagnostics.rowsParsed;
+      totalMonRejected += res.diagnostics.rejectedRows;
+      totalMonRejectedBlank += res.diagnostics.rejectedBlankId;
+      totalMonRejectedShort += res.diagnostics.rejectedShortId;
+      totalMonDuplicates += res.diagnostics.duplicateRows;
+      for (const [k, row] of Object.entries(res.entries)) {
+        if (monitoringByKey[k]) totalMonDuplicates += 1;
+        monitoringByKey[k] = row;
+      }
     }
     for (const pageJson of monitoringJsonPages) {
-      Object.assign(monitoringByKey, extractMonitoringFromJson(pageJson, now, monitoringHeaderHints));
+      const res = extractMonitoringFromJsonWithDiagnostics(pageJson, now, monitoringHeaderHints);
+      maxExpectedMonTotal = Math.max(maxExpectedMonTotal, res.diagnostics.recordsTotal);
+      totalMonRowsParsed += res.diagnostics.rowsParsed;
+      totalMonRejected += res.diagnostics.rejectedRows;
+      totalMonRejectedBlank += res.diagnostics.rejectedBlankId;
+      totalMonRejectedShort += res.diagnostics.rejectedShortId;
+      totalMonDuplicates += res.diagnostics.duplicateRows;
+      for (const [k, row] of Object.entries(res.entries)) {
+        if (monitoringByKey[k]) totalMonDuplicates += 1;
+        monitoringByKey[k] = row;
+      }
     }
+
+    const reconciled = reconcileSubscribersAndMonitoring(clientSubscribers, monitoringByKey, {
+      recordsTotal: maxExpectedMonTotal,
+      rowsParsed: totalMonRowsParsed,
+      rejectedRows: totalMonRejected,
+      rejectedBlankId: totalMonRejectedBlank,
+      rejectedShortId: totalMonRejectedShort,
+      duplicateRows: totalMonDuplicates,
+    });
+
+    let effectiveMonitoringComplete = monitoringComplete;
+    let effectiveMonitoringError = monitoringError;
+    if (
+      effectiveMonitoringComplete &&
+      maxExpectedMonTotal > 0 &&
+      totalMonRowsParsed < maxExpectedMonTotal
+    ) {
+      effectiveMonitoringComplete = false;
+      effectiveMonitoringError =
+        effectiveMonitoringError ||
+        `Monitoring endpoint declared ${maxExpectedMonTotal} records, but pagination parsed only ${totalMonRowsParsed} rows.`;
+    }
+
     return {
       normalizedBaseUrl: baseUrl,
       fetchedAtMs: now,
       subscribers: clientSubscribers,
       monitoringByKey,
-      monitoringComplete,
-      monitoringError: monitoringError || undefined,
+      monitoringComplete: effectiveMonitoringComplete,
+      monitoringError: effectiveMonitoringError || undefined,
       monitoringPagesFetched: monitoringHtmlPages.length + monitoringJsonPages.length,
+      monitoringDiagnostics: reconciled.diagnostics,
+      endpointDiscovery,
       clientListComplete: clientDiagnostics.clientListComplete,
       clientListError: clientDiagnostics.lastPageError || undefined,
       clientDiagnostics,
@@ -3327,6 +3746,7 @@ export interface MonitoringFilterParams {
   macResellerId?: string;
   server?: string;
   service?: string;
+  status?: string;
 }
 
 /**
@@ -3347,7 +3767,7 @@ export function validatePositiveIntParam(raw: unknown): string | null {
  */
 export function extractMonitoringFilterParams(rawHtml: string): MonitoringFilterParams {
   const result: MonitoringFilterParams = {};
-  const keys: Array<keyof MonitoringFilterParams> = ["macResellerId", "server", "service"];
+  const keys: Array<"macResellerId" | "server" | "service"> = ["macResellerId", "server", "service"];
   for (const key of keys) {
     const keyNamePattern =
       key === "macResellerId" ? "(?:macResellerId|mac_reseller_id)" : key;
@@ -3360,14 +3780,27 @@ export function extractMonitoringFilterParams(rawHtml: string): MonitoringFilter
     if (selectMatch) {
       const selectBody = selectMatch[1] || "";
       const optSelectedFirst = selectBody.match(
-        /<option\b[^>]*\bselected(?:\s*=\s*["']?selected["']?)?[^>]*\bvalue\s*=\s*["']?([^"'\s>]+)["']?/i
+        /<option\b[^>]*\bselected(?:\s*=\s*["']?selected["']?)?[^>]*\bvalue\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i
       );
       const optValueFirst = selectBody.match(
-        /<option\b[^>]*\bvalue\s*=\s*["']?([^"'\s>]+)["']?[^>]*\bselected(?:\s*=\s*["']?selected["']?)?/i
+        /<option\b[^>]*\bvalue\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))[^>]*\bselected(?:\s*=\s*["']?selected["']?)?/i
       );
-      const selectedVal = validatePositiveIntParam(optSelectedFirst?.[1] || optValueFirst?.[1]);
+      const hasExplicitSelected = Boolean(optSelectedFirst || optValueFirst);
+      const rawSelectedVal =
+        optSelectedFirst?.[1] ??
+        optSelectedFirst?.[2] ??
+        optSelectedFirst?.[3] ??
+        optValueFirst?.[1] ??
+        optValueFirst?.[2] ??
+        optValueFirst?.[3];
+      const selectedVal = validatePositiveIntParam(rawSelectedVal);
       if (selectedVal) {
         result[key] = selectedVal;
+        continue;
+      }
+      // For optional filters (server/service), if the HTML explicitly selected "0" or "" ("All"),
+      // do not override "All" with a narrow single option. Only macResellerId must be > 0.
+      if (hasExplicitSelected && key !== "macResellerId") {
         continue;
       }
       // If ASP.NET MVC omitted the `selected` attribute for a single-reseller dropdown,
@@ -3424,6 +3857,38 @@ export function extractMonitoringFilterParams(rawHtml: string): MonitoringFilter
       }
     }
   }
+
+  // Extract explicit status option from <select id|name="status"> when present (e.g. "0" or "" for All)
+  const statusSelectMatch = rawHtml.match(
+    /<select\b[^>]*\b(?:name|id)\s*=\s*["']status["'][^>]*>([\s\S]*?)<\/select>/i
+  );
+  if (statusSelectMatch) {
+    const body = statusSelectMatch[1] || "";
+    const optSelFirst = body.match(
+      /<option\b[^>]*\bselected(?:\s*=\s*["']?selected["']?)?[^>]*\bvalue\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i
+    );
+    const optValFirst = body.match(
+      /<option\b[^>]*\bvalue\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))[^>]*\bselected(?:\s*=\s*["']?selected["']?)?/i
+    );
+    const selectedRaw =
+      optSelFirst?.[1] ??
+      optSelFirst?.[2] ??
+      optSelFirst?.[3] ??
+      optValFirst?.[1] ??
+      optValFirst?.[2] ??
+      optValFirst?.[3];
+    if (selectedRaw !== undefined && /^[0-9]{0,4}$/.test(selectedRaw.trim())) {
+      result.status = selectedRaw.trim();
+    } else {
+      const allOpt = body.match(
+        /<option\b[^>]*\bvalue\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))[^>]*>\s*(?:all|--\s*all\s*--|--\s*select\s*--)\s*<\/option>/i
+      );
+      const allRaw = allOpt?.[1] ?? allOpt?.[2] ?? allOpt?.[3];
+      if (allRaw !== undefined && /^[0-9]{0,4}$/.test(allRaw.trim())) {
+        result.status = allRaw.trim();
+      }
+    }
+  }
   return result;
 }
 
@@ -3441,9 +3906,64 @@ export function extractMonitoringFilterParamsFromSources(
     if (!merged.macResellerId && found.macResellerId) merged.macResellerId = found.macResellerId;
     if (!merged.server && found.server) merged.server = found.server;
     if (!merged.service && found.service) merged.service = found.service;
-    if (merged.macResellerId && merged.server && merged.service) break;
+    if (merged.status === undefined && found.status !== undefined) merged.status = found.status;
+    if (merged.macResellerId && merged.server && merged.service && merged.status !== undefined) break;
   }
   return merged;
+}
+
+/**
+ * Passively scans already-fetched authenticated panel HTML bodies for read-only
+ * endpoint discovery (Billing paths, SignalR hubs, Ping/Traffic action templates,
+ * and livetraffic references) without issuing unverified HTTP calls or emitting PII.
+ */
+export function discoverReadOnlyPanelEndpoints(htmlPages: string[]): PanelEndpointDiscovery {
+  const billingPaths = new Set<string>();
+  const signalRHubs = new Set<string>();
+  const signalRScripts = new Set<string>();
+  const pingTemplates = new Set<string>();
+  const trafficTemplates = new Set<string>();
+  let signalRDetected = false;
+  let liveTrafficHostReferenced = false;
+
+  const sanitizeRoute = (raw: string): string =>
+    raw.split("?")[0].split("#")[0].replace(/\s+/g, "").slice(0, 100);
+
+  for (const html of htmlPages) {
+    if (!html) continue;
+    if (/livetraffic\.ispdigital\.cloud/i.test(html)) {
+      liveTrafficHostReferenced = true;
+    }
+    if (/signalr|hubconnection|\$\.connection\./i.test(html)) {
+      signalRDetected = true;
+    }
+    for (const m of html.matchAll(/["'](\/(?:BillPayment|Billing|MACResellerBill|ClientBill|Invoice)[A-Za-z0-9_\/]{0,80})["'?]/gi)) {
+      billingPaths.add(sanitizeRoute(m[1]));
+    }
+    for (const m of html.matchAll(/["']([^"']*signalr[^"']{0,80})["']/gi)) {
+      const val = sanitizeRoute(m[1]);
+      if (val.endsWith(".js") || val.includes("/signalr")) signalRScripts.add(val);
+    }
+    for (const m of html.matchAll(/(?:withUrl|\$\.connection\.url|hubUrl)\s*\(?\s*["']([^"']{2,100})["']/gi)) {
+      signalRHubs.add(sanitizeRoute(m[1]));
+    }
+    for (const m of html.matchAll(/["'](\/MACResellerMonitoring\/[A-Za-z0-9_\/]*ping[A-Za-z0-9_\/]{0,60})["'?]/gi)) {
+      pingTemplates.add(sanitizeRoute(m[1]));
+    }
+    for (const m of html.matchAll(/["'](\/MACResellerMonitoring\/[A-Za-z0-9_\/]*(?:traffic|bandwidth|graph|rate)[A-Za-z0-9_\/]{0,60})["'?]/gi)) {
+      trafficTemplates.add(sanitizeRoute(m[1]));
+    }
+  }
+
+  return {
+    billingPathsDetected: Array.from(billingPaths).sort().slice(0, 15),
+    signalRDetected,
+    signalRHubPaths: Array.from(signalRHubs).sort().slice(0, 10),
+    signalRScriptRefs: Array.from(signalRScripts).sort().slice(0, 10),
+    pingActionTemplates: Array.from(pingTemplates).sort().slice(0, 10),
+    trafficActionTemplates: Array.from(trafficTemplates).sort().slice(0, 10),
+    liveTrafficHostReferenced,
+  };
 }
 
 export function extractMonitoringPaginationUrls(
