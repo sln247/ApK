@@ -2446,8 +2446,17 @@ export class IspPanelClient {
               sendParams: true,
             });
             const ajaxRes = ajaxOutcome.res;
+            const errorExcerpt =
+              ajaxRes.status >= 400
+                ? ` "${ajaxRes.body
+                    .replace(/<style[\s\S]*?<\/style>/gi, " ")
+                    .replace(/<[^>]+>/g, " ")
+                    .replace(/\s+/g, " ")
+                    .trim()
+                    .slice(0, 160)}"`
+                : "";
             ajaxTrace.push(
-              `${safePath(reqItem.url)} ${ajaxRes.status} ${/^\s*[\[{]/.test(ajaxRes.body) ? "json" : "html"} ${ajaxRes.body.length}b`
+              `${safePath(reqItem.url)} ${ajaxRes.status} ${/^\s*[\[{]/.test(ajaxRes.body) ? "json" : "html"} ${ajaxRes.body.length}b${errorExcerpt}`
             );
             if (ajaxOutcome.sessionExpired) {
               throw new PanelDiagnosticError(
@@ -2506,8 +2515,18 @@ export class IspPanelClient {
           }
         }
         if (!monitoringComplete && ajaxTrace.length > 0) {
-          // Paths, status codes and sizes only; no cookies, tokens or panel data.
-          monitoringError = `${monitoringError} Tried: ${ajaxTrace.join("; ")}`.slice(0, 600);
+          // Paths, status codes, sizes and a short server error excerpt; no cookies, tokens or subscriber data.
+          const pageRefs = Array.from(
+            new Set(
+              Array.from(
+                monitoringPage.body.matchAll(/["'](\/MACResellerMonitoring\/[A-Za-z0-9_\/]{2,80})["'?]/gi)
+              ).map((m) => m[1])
+            )
+          ).slice(0, 20);
+          monitoringError = `${monitoringError} Tried: ${ajaxTrace.join("; ")} PageRefs: ${pageRefs.join(",")}`.slice(
+            0,
+            900
+          );
         }
       }
     } else {
