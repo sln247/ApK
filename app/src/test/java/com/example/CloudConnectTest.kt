@@ -1029,4 +1029,190 @@ class CloudConnectTest {
             .assertIsDisplayed()
             .assertTextContains("not completed an initial cycle", substring = true)
     }
+
+    @Test
+    fun resolveCloudStatuses_coversAllSevenLifecycleStatesAndStrictDataHealthGating() {
+        // 1. NOT_CONNECTED
+        val notConnected = resolveCloudStatuses(account = null, activePanel = null, isSyncing = false)
+        assertEquals("NOT_CONNECTED", notConnected.cloudConnectState)
+        assertEquals("Not Connected", notConnected.cloudConnectStateLabel)
+        assertEquals("UNAUTHENTICATED", notConnected.dataHealth)
+
+        // 2. AUTHENTICATED (session created, initial sync not finished yet)
+        val authenticated = resolveCloudStatuses(
+            account = CloudAccountProfile(
+                userId = "a1",
+                activePanelId = "p1",
+                syncStatus = "CONNECTED",
+                connectionStatus = "CONNECTED",
+                cloudConnectState = "AUTHENTICATED",
+                sessionState = "ACTIVE",
+                lastSyncAtMs = 0L
+            ),
+            activePanel = IspPanelConfig(
+                panelId = "p1",
+                status = "ACTIVE",
+                cloudConnectState = "AUTHENTICATED",
+                sessionState = "ACTIVE",
+                hasEncryptedSession = true,
+                lastSyncAtMs = 0L,
+                monitoringComplete = false
+            )
+        )
+        assertEquals("AUTHENTICATED", authenticated.cloudConnectState)
+        assertEquals("Authenticated", authenticated.cloudConnectStateLabel)
+        assertEquals("UNAUTHENTICATED", authenticated.dataHealth)
+
+        // 3. SYNCING
+        val syncing = resolveCloudStatuses(
+            account = CloudAccountProfile(userId = "a1", activePanelId = "p1", connectionStatus = "CONNECTED"),
+            activePanel = IspPanelConfig(panelId = "p1", status = "ACTIVE", lastSyncAtMs = 0L),
+            isSyncing = true
+        )
+        assertEquals("SYNCING", syncing.cloudConnectState)
+        assertEquals("Syncing", syncing.cloudConnectStateLabel)
+        assertEquals("UNAUTHENTICATED", syncing.dataHealth)
+
+        // 4. CONNECTED -> HEALTHY only when monitoringComplete && !isStale && lastSyncAtMs > 0
+        val connected = resolveCloudStatuses(
+            account = CloudAccountProfile(
+                userId = "a1",
+                activePanelId = "p1",
+                connectionStatus = "CONNECTED",
+                lastSyncStatus = "SYNCED",
+                lastSyncAtMs = 1_700_000_000_000L
+            ),
+            activePanel = IspPanelConfig(
+                panelId = "p1",
+                status = "ACTIVE",
+                sessionState = "ACTIVE",
+                hasEncryptedSession = true,
+                lastSyncAtMs = 1_700_000_000_000L,
+                monitoringComplete = true,
+                isStale = false
+            )
+        )
+        assertEquals("CONNECTED", connected.cloudConnectState)
+        assertEquals("Connected", connected.cloudConnectStateLabel)
+        assertEquals("HEALTHY", connected.dataHealth)
+        assertEquals("ACTIVE", connected.sessionState)
+
+        // 5. DEGRADED
+        val degraded = resolveCloudStatuses(
+            account = CloudAccountProfile(
+                userId = "a1",
+                activePanelId = "p1",
+                connectionStatus = "CONNECTED",
+                lastSyncStatus = "PARTIAL",
+                lastSyncAtMs = 1_700_000_000_000L
+            ),
+            activePanel = IspPanelConfig(
+                panelId = "p1",
+                status = "ACTIVE",
+                lastSyncAtMs = 1_700_000_000_000L,
+                monitoringComplete = false,
+                isStale = true
+            )
+        )
+        assertEquals("DEGRADED", degraded.cloudConnectState)
+        assertEquals("Degraded", degraded.cloudConnectStateLabel)
+        assertEquals("DEGRADED", degraded.dataHealth)
+
+        // 6. AUTH_REQUIRED
+        val authReq = resolveCloudStatuses(
+            account = CloudAccountProfile(userId = "a1", activePanelId = "p1", connectionStatus = "AUTH_REQUIRED"),
+            activePanel = IspPanelConfig(panelId = "p1", status = "AUTH_REQUIRED", credentialStatus = "AUTH_FAILED")
+        )
+        assertEquals("AUTH_REQUIRED", authReq.cloudConnectState)
+        assertEquals("Authentication Required", authReq.cloudConnectStateLabel)
+        assertEquals("UNAUTHENTICATED", authReq.dataHealth)
+        assertEquals("INVALID", authReq.sessionState)
+
+        // 7. SESSION_EXPIRED
+        val sessionExpired = resolveCloudStatuses(
+            account = CloudAccountProfile(
+                userId = "a1",
+                activePanelId = "p1",
+                connectionStatus = "AUTH_REQUIRED",
+                cloudConnectState = "SESSION_EXPIRED",
+                sessionState = "EXPIRED"
+            ),
+            activePanel = IspPanelConfig(
+                panelId = "p1",
+                status = "AUTH_REQUIRED",
+                cloudConnectState = "SESSION_EXPIRED",
+                sessionState = "EXPIRED",
+                lastSyncError = "ISP Panel session expired"
+            )
+        )
+        assertEquals("SESSION_EXPIRED", sessionExpired.cloudConnectState)
+        assertEquals("Session Expired", sessionExpired.cloudConnectStateLabel)
+        assertEquals("UNAUTHENTICATED", sessionExpired.dataHealth)
+        assertEquals("EXPIRED", sessionExpired.sessionState)
+    }
+
+    @Test
+    fun cloudConnectTab_displaysSessionExpiredLifecycleAndDataHealthAndReopensCredentialForm() {
+        val account = CloudAccountProfile(
+            userId = "admin_1",
+            email = "admin@rocket.net",
+            activePanelId = "pnl_exp",
+            syncStatus = "PANEL_AUTH_REQUIRED",
+            connectionStatus = "AUTH_REQUIRED",
+            lastSyncStatus = "AUTH_REQUIRED",
+            cloudConnectState = "SESSION_EXPIRED",
+            dataHealth = "UNAUTHENTICATED",
+            sessionState = "EXPIRED",
+            syncErrorMessage = "ISP Panel session expired during monitoring fetch"
+        )
+        val panel = IspPanelConfig(
+            panelId = "pnl_exp",
+            userId = "admin_1",
+            panelName = "Rocket Main",
+            panelUrl = "https://rocketinternet.ispdigital.cloud",
+            panelUsername = "reseller_admin",
+            status = "AUTH_REQUIRED",
+            credentialStatus = "AUTH_FAILED",
+            cloudConnectState = "SESSION_EXPIRED",
+            dataHealth = "UNAUTHENTICATED",
+            sessionState = "EXPIRED",
+            lastSyncError = "ISP Panel session expired during monitoring fetch"
+        )
+        composeRule.setContent {
+            RocketIspTheme {
+                CloudConnectTab(
+                    account = account,
+                    panels = listOf(panel),
+                    devices = emptyList(),
+                    backups = emptyList(),
+                    syncLogs = emptyList(),
+                    currentDeviceId = "dev_1",
+                    isBackendConfigured = true,
+                    isBusy = false,
+                    onTestPanel = { _, _, _, _ -> },
+                    onConnectOrReplacePanel = { _, _, _, _, _, _ -> },
+                    onSwitchPanel = {},
+                    onDisconnectPanel = {},
+                    onTriggerServerSync = {},
+                    onCreateBackup = {},
+                    onRestoreBackup = { _, _ -> },
+                    onRevokeDevice = {},
+                    onDeleteCloudData = {},
+                    backendBaseUrl = "https://rocket-isp-cloud-backend.onrender.com"
+                )
+            }
+        }
+        composeRule.onNodeWithTag("cloud_connect_lifecycle_state")
+            .assertIsDisplayed()
+            .assertTextContains("State: Session Expired")
+        composeRule.onNodeWithTag("cloud_connect_data_health")
+            .assertIsDisplayed()
+            .assertTextContains("Data Health: Unauthenticated")
+        composeRule.onNodeWithTag("cloud_connect_session_state")
+            .assertIsDisplayed()
+            .assertTextContains("Session: Expired")
+        composeRule.onNodeWithTag("cloud_connect_tab_list")
+            .performScrollToNode(hasTestTag("cloud_connect_panel_url_input"))
+        composeRule.onNodeWithTag("cloud_connect_panel_url_input").assertIsDisplayed()
+    }
 }

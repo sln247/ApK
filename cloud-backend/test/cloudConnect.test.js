@@ -5994,3 +5994,522 @@ test("Scheduler Lifecycle: startBackgroundSchedulerLoop generates unique ownerId
   }
 });
 
+test("Auth & Session Vault: connect stores encryptedSession, cold-restart sync reuses cookie with 0 logins, and failed login never marks Healthy", async () => {
+  const { createCloudConnectApp } = require("../dist/api/server");
+  const prevMasterKey = process.env.CLOUD_CONNECT_MASTER_KEY;
+  process.env.CLOUD_CONNECT_MASTER_KEY = crypto.randomBytes(32).toString("base64");
+
+  const db = createMemoryFirestore({
+    "admins/admin_sess": { uid: "admin_sess", role: "ADMIN" },
+  });
+  const authStub = {
+    async verifyIdToken(token) {
+      if (token !== "admin-token") throw new Error("Unauthorized");
+      return {
+        uid: "admin_sess",
+        email: "sidratulmuntahahumaysha@gmail.com",
+        email_verified: true,
+        name: "Rocket Admin",
+      };
+    },
+  };
+
+  let loginPostCount = 0;
+  let capturedResellerId = "";
+  const validCookie = "ASP.NET_SessionId=vault_sess_cookie_98765";
+  const realFetch = globalThis.fetch;
+
+  const app = createCloudConnectApp({ db, auth: authStub, messaging: null });
+  const srv = await new Promise((resolve) => {
+    const s = app.listen(0, "127.0.0.1", () =>
+      resolve({ s, baseUrl: `http://127.0.0.1:${s.address().port}` })
+    );
+  });
+
+  globalThis.fetch = async (url, init = {}) => {
+    const u = new URL(String(url));
+    if (u.origin === srv.baseUrl) {
+      return realFetch(url, init);
+    }
+    const headers = init.headers || {};
+    const cookieHeader = String(headers.Cookie || headers.cookie || "");
+    const hasSession = cookieHeader.includes("vault_sess_cookie_98765");
+
+    if (u.pathname === "/Account/Login" && (init.method || "GET") === "GET") {
+      return new Response(
+        `<form action="/Account/Login" method="post">
+           <input type="hidden" name="__RequestVerificationToken" value="csrf_tok_123" />
+           <input name="UserName" /><input name="Password" type="password" />
+         </form>`,
+        { status: 200, headers: { "content-type": "text/html", "set-cookie": "CSRF_PRE=pre1; Path=/; HttpOnly" } }
+      );
+    }
+    if (u.pathname === "/Account/Login" && init.method === "POST") {
+      loginPostCount += 1;
+      const bodyStr = String(init.body || "");
+      if (!bodyStr.includes("Password=correct_pass")) {
+        return new Response(
+          `<div class="validation-summary-errors">Invalid login attempt</div>
+           <form action="/Account/Login" method="post">
+             <input type="hidden" name="__RequestVerificationToken" value="csrf_tok_123" />
+             <input name="UserName" /><input name="Password" type="password" />
+           </form>`,
+          { status: 200, headers: { "content-type": "text/html" } }
+        );
+      }
+      return new Response("", {
+        status: 302,
+        headers: {
+          location: "/Home/Index",
+          "set-cookie": `${validCookie}; Path=/; HttpOnly`,
+        },
+      });
+    }
+    if (!hasSession) {
+      return new Response("", { status: 302, headers: { location: "/Account/Login" } });
+    }
+    if (u.pathname === "/Home/Index") {
+      return new Response("<html><body><h1>Reseller Dashboard</h1></body></html>", {
+        status: 200,
+        headers: { "content-type": "text/html" },
+      });
+    }
+    if (u.pathname === "/Client/Index") {
+      return new Response(
+        `<html><body>
+          <div>Showing 1 to 2 of 2 entries</div>
+          <table><thead><tr>
+            <th>User Name</th><th>Full Name</th><th>Mobile</th><th>Package</th><th>Bill</th><th>Due</th><th>Status</th><th>macResellerId</th>
+          </tr></thead><tbody>
+            <tr><td>sub_01</td><td>Alice Rahman</td><td>01711000001</td><td>20Mbps</td><td>1000</td><td>0</td><td>Active</td><td>77</td></tr>
+            <tr><td>sub_02</td><td>Bob Karim</td><td>01711000002</td><td>15Mbps</td><td>800</td><td>800</td><td>Active</td><td>77</td></tr>
+          </tbody></table>
+        </body></html>`,
+        { status: 200, headers: { "content-type": "text/html" } }
+      );
+    }
+    if (u.pathname === "/MACResellerMonitoring/Index") {
+      return new Response(
+        `<html><body><script>
+          $('#mon').DataTable({ ajax: { url: "/MACResellerMonitoring/MacResellerMonitorAjax/?macResellerId=77" } });
+        </script>
+        <table><thead><tr><th>User Name</th><th>Status</th></tr></thead><tbody></tbody></table>
+        </body></html>`,
+        { status: 200, headers: { "content-type": "text/html" } }
+      );
+    }
+    if (u.pathname.startsWith("/MACResellerMonitoring/MacResellerMonitorAjax")) {
+      capturedResellerId = new URLSearchParams(String(init.body || "")).get("macResellerId") ||
+        u.searchParams.get("macResellerId") || "";
+      return new Response(
+        JSON.stringify({
+          recordsTotal: 2,
+          recordsFiltered: 2,
+          data: [
+            { UserName: "sub_01", OnlineStatus: "Online", RxRate: "12 Mbps", TxRate: "8 Mbps" },
+            { UserName: "sub_02", OnlineStatus: "Offline", RxRate: "0 Mbps", TxRate: "0 Mbps" },
+          ],
+        }),
+        { status: 200, headers: { "content-type": "application/json" } }
+      );
+    }
+    return new Response("Not found", { status: 404 });
+  };
+
+  try {
+    // 1. Failed login MUST NOT mark AUTHENTICATED/CONNECTED or store vault/subscribers
+    const badRes = await realFetch(`${srv.baseUrl}/v1/cloud/panels/connect`, {
+      method: "POST",
+      headers: { Authorization: "Bearer admin-token", "Content-Type": "application/json" },
+      body: JSON.stringify({
+        panelName: "Rocket Main",
+        panelUrl: "https://rocketinternet.ispdigital.cloud",
+        panelUsername: "reseller_admin",
+        panelPassword: "wrong_password",
+      }),
+    });
+    assert.equal(badRes.status, 400);
+    const badJson = await badRes.json();
+    assert.equal(badJson.ok, false);
+    assert.equal(badJson.authRequired, true);
+    assert.equal(badJson.dataHealth, "UNAUTHENTICATED");
+    assert.equal(badJson.cloudConnectState, "AUTH_REQUIRED");
+    assert.equal(db.store.get("cloud_accounts/admin_sess"), undefined);
+    assert.equal(loginPostCount, 1);
+
+    // 2. Valid login connects & syncs once using the SAME opened session (total loginPostCount == 2, only 1 for valid connect!)
+    const okRes = await realFetch(`${srv.baseUrl}/v1/cloud/panels/connect`, {
+      method: "POST",
+      headers: { Authorization: "Bearer admin-token", "Content-Type": "application/json" },
+      body: JSON.stringify({
+        panelName: "Rocket Main",
+        panelUrl: "https://rocketinternet.ispdigital.cloud",
+        panelUsername: "reseller_admin",
+        panelPassword: "correct_pass",
+      }),
+    });
+    assert.equal(okRes.status, 200);
+    const okJson = await okRes.json();
+    assert.equal(okJson.ok, true);
+    assert.equal(okJson.cloudConnectState, "CONNECTED");
+    assert.equal(okJson.dataHealth, "HEALTHY");
+    assert.equal(okJson.syncedCount, 2);
+    assert.equal(okJson.onlineCount, 1);
+    assert.equal(capturedResellerId, "77");
+    assert.equal(loginPostCount, 2, "connect + initial sync must share 1 login without duplicate POST /Account/Login");
+
+    // Verify encrypted session lives ONLY in server_vault and NOT leaked in cloud_accounts/panels
+    const vaultDoc = db.store.get(`server_vault/admin_sess/panels/${okJson.panelId}`);
+    const panelDoc = db.store.get(`cloud_accounts/admin_sess/panels/${okJson.panelId}`);
+    assert.ok(vaultDoc?.encryptedSession, "encryptedSession must be stored in server_vault");
+    assert.equal(vaultDoc?.sessionState, "ACTIVE");
+    assert.equal(JSON.stringify(panelDoc).includes("vault_sess_cookie_98765"), false);
+    assert.equal(JSON.stringify(panelDoc).includes("correct_pass"), false);
+    assert.equal(panelDoc?.hasEncryptedSession, true);
+
+    // Verify billing & monitoring columns mapped accurately
+    const subDoc1 = db.store.get(`cloud_accounts/admin_sess/panels/${okJson.panelId}/subscribers/sub_01`);
+    const subDoc2 = db.store.get(`cloud_accounts/admin_sess/panels/${okJson.panelId}/subscribers/sub_02`);
+    assert.equal(subDoc1?.monthlyFeeBdt, 1000);
+    assert.equal(subDoc2?.dueAmountBdt, 800);
+    assert.equal(subDoc1?.connectionStatus, "ACTIVE");
+    assert.equal(subDoc2?.connectionStatus, "DUE");
+    assert.equal(subDoc1?.activeOnline, true);
+    assert.equal(subDoc2?.activeOnline, false);
+    assert.equal(subDoc1?.monitoringStatus, "Online");
+    assert.equal(subDoc2?.monitoringStatus, "Offline");
+
+    // 3. Simulate cold restart: brand-new IspPanelClient + CloudSyncEngine hydrates vault cookie with 0 logins
+    const loginsBeforeRestart = loginPostCount;
+    const coldEngine = new CloudSyncEngine(db, null, new IspPanelClient());
+    const coldSync = await coldEngine.syncPanelWithRetry("admin_sess", okJson.panelId, "COLD_RESTART_SYNC");
+    assert.equal(coldSync.syncedCount, 2);
+    assert.equal(coldSync.monitoringComplete, true);
+    assert.equal(loginPostCount, loginsBeforeRestart, "Cold restart must reuse persisted encryptedSession with 0 logins");
+
+    const statusRes = await realFetch(`${srv.baseUrl}/v1/cloud/status`, {
+      headers: { Authorization: "Bearer admin-token" },
+    });
+    const statusJson = await statusRes.json();
+    assert.equal(statusJson.cloudConnectState, "CONNECTED");
+    assert.equal(statusJson.cloudConnectStateLabel, "Connected");
+    assert.equal(statusJson.dataHealth, "HEALTHY");
+    assert.equal(statusJson.sessionState, "ACTIVE");
+    assert.equal(statusJson.hasEncryptedSession, true);
+  } finally {
+    globalThis.fetch = realFetch;
+    await new Promise((resolve) => srv.s.close(resolve));
+    if (prevMasterKey === undefined) delete process.env.CLOUD_CONNECT_MASTER_KEY;
+    else process.env.CLOUD_CONNECT_MASTER_KEY = prevMasterKey;
+  }
+});
+
+test("Session Expiry Anti-Loop: auto-logout transitions to SESSION_EXPIRED, pauses scheduler/trigger without login hammering, and recovers on re-auth", async () => {
+  const { createCloudConnectApp } = require("../dist/api/server");
+  const prevMasterKey = process.env.CLOUD_CONNECT_MASTER_KEY;
+  process.env.CLOUD_CONNECT_MASTER_KEY = crypto.randomBytes(32).toString("base64");
+
+  const db = createMemoryFirestore({
+    "admins/admin_exp": { uid: "admin_exp", role: "ADMIN" },
+  });
+  const authStub = {
+    async verifyIdToken(token) {
+      if (token !== "admin-token") throw new Error("Unauthorized");
+      return { uid: "admin_exp", email: "sidratulmuntahahumaysha@gmail.com", email_verified: true, name: "Admin" };
+    },
+  };
+
+  let sessionExpiredOnPanel = false;
+  let loginPosts = 0;
+  let clientFetchesAfterExpiry = 0;
+  const realFetch = globalThis.fetch;
+
+  const app = createCloudConnectApp({ db, auth: authStub, messaging: null });
+  const srv = await new Promise((resolve) => {
+    const s = app.listen(0, "127.0.0.1", () =>
+      resolve({ s, baseUrl: `http://127.0.0.1:${s.address().port}` })
+    );
+  });
+
+  globalThis.fetch = async (url, init = {}) => {
+    const u = new URL(String(url));
+    if (u.origin === srv.baseUrl) return realFetch(url, init);
+    if (u.pathname === "/Account/Login" && (init.method || "GET") === "GET") {
+      return new Response(
+        `<form action="/Account/Login" method="post"><input type="hidden" name="__RequestVerificationToken" value="tok1" /><input name="UserName" /><input name="Password" type="password" /></form>`,
+        { status: 200, headers: { "content-type": "text/html" } }
+      );
+    }
+    if (u.pathname === "/Account/Login" && init.method === "POST") {
+      loginPosts += 1;
+      return new Response("", {
+        status: 302,
+        headers: { location: "/Home/Index", "set-cookie": "ASP.NET_SessionId=sess_active_1; Path=/; HttpOnly" },
+      });
+    }
+    if (sessionExpiredOnPanel) {
+      clientFetchesAfterExpiry += 1;
+      return new Response("", { status: 302, headers: { location: "/Account/Login" } });
+    }
+    if (u.pathname === "/Home/Index") {
+      return new Response("<html><body>Dashboard</body></html>", { status: 200 });
+    }
+    if (u.pathname === "/Client/Index") {
+      return new Response(
+        `<html><body><div>Showing 1 to 1 of 1 entries</div><table><thead><tr><th>User Name</th><th>Full Name</th><th>Status</th></tr></thead><tbody><tr><td>sub_99</td><td>Test Sub</td><td>Active</td></tr></tbody></table></body></html>`,
+        { status: 200 }
+      );
+    }
+    if (u.pathname === "/MACResellerMonitoring/Index") {
+      return new Response(
+        `<html><body><script>$('#m').DataTable({ ajax: { url: "/MACResellerMonitoring/MacResellerMonitorAjax/?macResellerId=44" } });</script><table><thead><tr><th>User Name</th><th>Status</th></tr></thead><tbody></tbody></table></body></html>`,
+        { status: 200 }
+      );
+    }
+    if (u.pathname.startsWith("/MACResellerMonitoring/MacResellerMonitorAjax")) {
+      return new Response(
+        JSON.stringify({ recordsTotal: 1, recordsFiltered: 1, data: [{ UserName: "sub_99", OnlineStatus: "Online" }] }),
+        { status: 200, headers: { "content-type": "application/json" } }
+      );
+    }
+    return new Response("Not Found", { status: 404 });
+  };
+
+  try {
+    const connectRes = await realFetch(`${srv.baseUrl}/v1/cloud/panels/connect`, {
+      method: "POST",
+      headers: { Authorization: "Bearer admin-token", "Content-Type": "application/json" },
+      body: JSON.stringify({
+        panelName: "Main Panel",
+        panelUrl: "https://rocketinternet.ispdigital.cloud",
+        panelUsername: "admin",
+        panelPassword: "pw1",
+      }),
+    });
+    const connectJson = await connectRes.json();
+    assert.equal(connectRes.status, 200);
+    assert.equal(connectJson.cloudConnectState, "CONNECTED");
+    const loginsAfterInitial = loginPosts;
+
+    // Force ISP panel auto-logout / session expiry
+    sessionExpiredOnPanel = true;
+    const syncRes = await realFetch(`${srv.baseUrl}/v1/cloud/sync/trigger`, {
+      method: "POST",
+      headers: { Authorization: "Bearer admin-token", "Content-Type": "application/json" },
+      body: JSON.stringify({ panelId: connectJson.panelId }),
+    });
+    assert.equal(syncRes.status, 502);
+    const syncErrJson = await syncRes.json();
+    assert.equal(syncErrJson.authRequired, true);
+    assert.equal(syncErrJson.sessionExpired, true);
+    assert.equal(syncErrJson.cloudConnectState, "SESSION_EXPIRED");
+    assert.equal(syncErrJson.dataHealth, "UNAUTHENTICATED");
+    assert.equal(loginPosts, loginsAfterInitial, "Session expiry during sync must NOT trigger silent login loop");
+
+    // Verify status endpoint exposes SESSION_EXPIRED & UNAUTHENTICATED and vault cleared encryptedSession
+    const statusJson = await (await realFetch(`${srv.baseUrl}/v1/cloud/status`, {
+      headers: { Authorization: "Bearer admin-token" },
+    })).json();
+    assert.equal(statusJson.cloudConnectState, "SESSION_EXPIRED");
+    assert.equal(statusJson.cloudConnectStateLabel, "Session Expired");
+    assert.equal(statusJson.dataHealth, "UNAUTHENTICATED");
+    assert.equal(statusJson.sessionState, "EXPIRED");
+    assert.equal(statusJson.sessionExpired, true);
+    const vaultDoc = db.store.get(`server_vault/admin_exp/panels/${connectJson.panelId}`);
+    assert.equal(vaultDoc?.encryptedSession, "");
+    assert.equal(vaultDoc?.sessionState, "EXPIRED");
+
+    // Verify scheduler AND manual trigger make 0 requests to ISP panel while SESSION_EXPIRED
+    clientFetchesAfterExpiry = 0;
+    const schedEngine = new CloudSyncEngine(db, null, new IspPanelClient());
+    const syncedCount = await schedEngine.runScheduledSyncAll({ ownerId: "anti_loop_test" });
+    assert.equal(syncedCount, 0);
+    const blockedTrigger = await realFetch(`${srv.baseUrl}/v1/cloud/sync/trigger`, {
+      method: "POST",
+      headers: { Authorization: "Bearer admin-token", "Content-Type": "application/json" },
+      body: JSON.stringify({ panelId: connectJson.panelId }),
+    });
+    assert.equal(blockedTrigger.status, 401);
+    const blockedJson = await blockedTrigger.json();
+    assert.equal(blockedJson.sessionExpired, true);
+    assert.equal(blockedJson.cloudConnectState, "SESSION_EXPIRED");
+    assert.equal(clientFetchesAfterExpiry, 0, "Neither scheduler nor trigger may hit panel while SESSION_EXPIRED");
+    assert.equal(loginPosts, loginsAfterInitial);
+
+    // Re-authenticate cleanly -> restores CONNECTED + HEALTHY
+    sessionExpiredOnPanel = false;
+    const reconnectRes = await realFetch(`${srv.baseUrl}/v1/cloud/panels/connect`, {
+      method: "POST",
+      headers: { Authorization: "Bearer admin-token", "Content-Type": "application/json" },
+      body: JSON.stringify({
+        panelName: "Main Panel",
+        panelUrl: "https://rocketinternet.ispdigital.cloud",
+        panelUsername: "admin",
+        panelPassword: "pw1",
+      }),
+    });
+    assert.equal(reconnectRes.status, 200);
+    const reconnectJson = await reconnectRes.json();
+    assert.equal(reconnectJson.cloudConnectState, "CONNECTED");
+    assert.equal(reconnectJson.dataHealth, "HEALTHY");
+  } finally {
+    globalThis.fetch = realFetch;
+    await new Promise((resolve) => srv.s.close(resolve));
+    if (prevMasterKey === undefined) delete process.env.CLOUD_CONNECT_MASTER_KEY;
+    else process.env.CLOUD_CONNECT_MASTER_KEY = prevMasterKey;
+  }
+});
+
+test("Status Lifecycle & DataHealth Gating: /v1/cloud/status accurately classifies all 7 states and prevents unhealthy data from appearing HEALTHY", async () => {
+  const { createCloudConnectApp } = require("../dist/api/server");
+  const prevMasterKey = process.env.CLOUD_CONNECT_MASTER_KEY;
+  process.env.CLOUD_CONNECT_MASTER_KEY = crypto.randomBytes(32).toString("base64");
+
+  const db = createMemoryFirestore();
+  const authStub = {
+    async verifyIdToken() {
+      return { uid: "admin_states", email: "sidratulmuntahahumaysha@gmail.com", email_verified: true, name: "Admin" };
+    },
+  };
+  const app = createCloudConnectApp({ db, auth: authStub, messaging: null });
+  const srv = await new Promise((resolve) => {
+    const s = app.listen(0, "127.0.0.1", () =>
+      resolve({ s, baseUrl: `http://127.0.0.1:${s.address().port}` })
+    );
+  });
+
+  const getStatus = async () => {
+    const res = await fetch(`${srv.baseUrl}/v1/cloud/status`, {
+      headers: { Authorization: "Bearer tok" },
+    });
+    assert.equal(res.status, 200);
+    return res.json();
+  };
+
+  try {
+    // 1. NOT_CONNECTED
+    const s1 = await getStatus();
+    assert.equal(s1.cloudConnectState, "NOT_CONNECTED");
+    assert.equal(s1.dataHealth, "UNAUTHENTICATED");
+
+    // 2. AUTHENTICATED (session established, first sync not completed yet)
+    await db.collection("cloud_accounts").doc("admin_states").set({
+      userId: "admin_states",
+      activePanelId: "p_state",
+      syncStatus: "CONNECTED",
+      connectionStatus: "CONNECTED",
+      cloudConnectState: "AUTHENTICATED",
+      sessionState: "ACTIVE",
+      lastSyncStatus: "IDLE",
+      lastSyncAtMs: 0,
+    });
+    await db.collection("cloud_accounts").doc("admin_states").collection("panels").doc("p_state").set({
+      panelId: "p_state",
+      panelUrl: "https://rocketinternet.ispdigital.cloud",
+      status: "ACTIVE",
+      cloudConnectState: "AUTHENTICATED",
+      sessionState: "ACTIVE",
+      hasEncryptedSession: true,
+      lastSyncAtMs: 0,
+      monitoringComplete: false,
+    });
+    const s2 = await getStatus();
+    assert.equal(s2.cloudConnectState, "AUTHENTICATED");
+    assert.equal(s2.dataHealth, "UNAUTHENTICATED");
+
+    // 3. SYNCING
+    await db.collection("cloud_accounts").doc("admin_states").collection("panels").doc("p_state").set({
+      panelId: "p_state",
+      panelUrl: "https://rocketinternet.ispdigital.cloud",
+      status: "ACTIVE",
+      lastSyncStatus: "SYNCING",
+      lastSyncAtMs: 0,
+      monitoringComplete: false,
+    });
+    const s3 = await getStatus();
+    assert.equal(s3.cloudConnectState, "SYNCING");
+    assert.equal(s3.dataHealth, "UNAUTHENTICATED");
+
+    // 4. CONNECTED + HEALTHY
+    const freshTs = Date.now();
+    await db.collection("cloud_accounts").doc("admin_states").set({
+      userId: "admin_states",
+      activePanelId: "p_state",
+      syncStatus: "CONNECTED",
+      connectionStatus: "CONNECTED",
+      cloudConnectState: "CONNECTED",
+      sessionState: "ACTIVE",
+      lastSyncStatus: "SYNCED",
+      lastSyncAtMs: freshTs,
+      isStale: false,
+    });
+    await db.collection("cloud_accounts").doc("admin_states").collection("panels").doc("p_state").set({
+      panelId: "p_state",
+      panelUrl: "https://rocketinternet.ispdigital.cloud",
+      status: "ACTIVE",
+      cloudConnectState: "CONNECTED",
+      sessionState: "ACTIVE",
+      hasEncryptedSession: true,
+      lastSyncStatus: "SYNCED",
+      lastSyncAtMs: freshTs,
+      monitoringComplete: true,
+      isStale: false,
+    });
+    const s4 = await getStatus();
+    assert.equal(s4.cloudConnectState, "CONNECTED");
+    assert.equal(s4.dataHealth, "HEALTHY");
+
+    // 5. DEGRADED (monitoring incomplete)
+    await db.collection("cloud_accounts").doc("admin_states").collection("panels").doc("p_state").set({
+      panelId: "p_state",
+      panelUrl: "https://rocketinternet.ispdigital.cloud",
+      status: "ACTIVE",
+      cloudConnectState: "DEGRADED",
+      sessionState: "ACTIVE",
+      hasEncryptedSession: true,
+      lastSyncStatus: "PARTIAL",
+      lastSyncAtMs: freshTs,
+      monitoringComplete: false,
+      isStale: true,
+    });
+    const s5 = await getStatus();
+    assert.equal(s5.cloudConnectState, "DEGRADED");
+    assert.equal(s5.dataHealth, "DEGRADED");
+
+    // 6. AUTH_REQUIRED
+    await db.collection("cloud_accounts").doc("admin_states").collection("panels").doc("p_state").set({
+      panelId: "p_state",
+      panelUrl: "https://rocketinternet.ispdigital.cloud",
+      status: "AUTH_REQUIRED",
+      credentialStatus: "AUTH_FAILED",
+      cloudConnectState: "AUTH_REQUIRED",
+      sessionState: "INVALID",
+      lastSyncAtMs: freshTs,
+      monitoringComplete: false,
+      isStale: true,
+    });
+    const s6 = await getStatus();
+    assert.equal(s6.cloudConnectState, "AUTH_REQUIRED");
+    assert.equal(s6.dataHealth, "UNAUTHENTICATED");
+
+    // 7. SESSION_EXPIRED
+    await db.collection("cloud_accounts").doc("admin_states").collection("panels").doc("p_state").set({
+      panelId: "p_state",
+      panelUrl: "https://rocketinternet.ispdigital.cloud",
+      status: "AUTH_REQUIRED",
+      credentialStatus: "AUTH_FAILED",
+      cloudConnectState: "SESSION_EXPIRED",
+      sessionState: "EXPIRED",
+      lastSyncAtMs: freshTs,
+      monitoringComplete: false,
+      isStale: true,
+    });
+    const s7 = await getStatus();
+    assert.equal(s7.cloudConnectState, "SESSION_EXPIRED");
+    assert.equal(s7.dataHealth, "UNAUTHENTICATED");
+  } finally {
+    await new Promise((resolve) => srv.s.close(resolve));
+    if (prevMasterKey === undefined) delete process.env.CLOUD_CONNECT_MASTER_KEY;
+    else process.env.CLOUD_CONNECT_MASTER_KEY = prevMasterKey;
+  }
+});

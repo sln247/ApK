@@ -15,7 +15,38 @@ import {
   PanelDiagnosticError,
   PanelMonitoringRow,
   PanelSubscriberRow,
+  SerializedPanelSession,
 } from "../panel/ispPanelClient";
+
+export type CloudConnectLifecycleState =
+  | "NOT_CONNECTED"
+  | "AUTH_REQUIRED"
+  | "AUTHENTICATED"
+  | "SYNCING"
+  | "CONNECTED"
+  | "DEGRADED"
+  | "SESSION_EXPIRED";
+
+export type CloudDataHealth = "HEALTHY" | "DEGRADED" | "UNAUTHENTICATED";
+
+export function formatCloudConnectStateLabel(state: CloudConnectLifecycleState): string {
+  switch (state) {
+    case "NOT_CONNECTED":
+      return "Not Connected";
+    case "AUTH_REQUIRED":
+      return "Authentication Required";
+    case "AUTHENTICATED":
+      return "Authenticated";
+    case "SYNCING":
+      return "Syncing";
+    case "CONNECTED":
+      return "Connected";
+    case "DEGRADED":
+      return "Degraded";
+    case "SESSION_EXPIRED":
+      return "Session Expired";
+  }
+}
 
 export const SCHEDULER_LOCK_COLLECTION = "system_locks";
 export const SCHEDULER_LOCK_DOC_ID = "cloud_sync_scheduler";
@@ -65,12 +96,35 @@ export function shouldAcceptMonitoringUpdate(input: ConflictMergeInput): boolean
   return incomingTs >= existingTs;
 }
 
+export function isPanelSessionExpiredError(err: unknown): boolean {
+  if (err instanceof PanelDiagnosticError) {
+    if (err.code === "SESSION_EXPIRED") return true;
+    if (
+      err.code === "SESSION_COOKIE_FAILED" &&
+      err.failedStep !== "LOGIN_POST" &&
+      err.failedStep !== "SESSION_COOKIE_CHECK"
+    ) {
+      return true;
+    }
+  }
+  const msg = (err instanceof Error ? err.message : String(err || "")).toLowerCase();
+  return (
+    msg.includes("session expired") ||
+    msg.includes("session_expired") ||
+    msg.includes("auto logout") ||
+    msg.includes("logged out") ||
+    msg.includes("re-authentication required")
+  );
+}
+
 export function isPanelAuthError(err: unknown): boolean {
+  if (isPanelSessionExpiredError(err)) return true;
   if (err instanceof PanelDiagnosticError) {
     return (
       err.code === "INVALID_CREDENTIALS" ||
       err.code === "CSRF_VALIDATION_FAILED" ||
       err.code === "SESSION_COOKIE_FAILED" ||
+      err.code === "SESSION_EXPIRED" ||
       err.code === "LOGIN_FORM_MISMATCH"
     );
   }
@@ -163,6 +217,11 @@ export class CloudSyncEngine {
     private readonly panelClient: IspPanelClient = new IspPanelClient()
   ) {}
 
+  isSyncInFlight(userId: string, panelId: string): boolean {
+    if (!userId || !panelId) return false;
+    return this.inFlightPanelSyncs.has(`${userId}:${panelId}`);
+  }
+
   async connectOrReplacePanel(params: {
     userId: string;
     email: string;
@@ -177,6 +236,9 @@ export class CloudSyncEngine {
     archivedPanelIds: string[];
     verificationMessage: string;
     connectionStatus: "CONNECTED" | "AUTH_REQUIRED";
+    cloudConnectState: CloudConnectLifecycleState;
+    cloudConnectStateLabel: string;
+    dataHealth: CloudDataHealth;
     initialSyncStatus: "SYNCED" | "PARTIAL" | "FAILED" | "AUTH_REQUIRED";
     initialSyncError: string;
     syncedCount: number;
@@ -195,8 +257,22 @@ export class CloudSyncEngine {
       apiKey: params.apiKey?.trim() || undefined,
     };
 
-    // CRITICAL PHASE 5 RULE: Authentication MUST succeed BEFORE switching or archiving active panel.
-    const probe = await this.panelClient.verifyAndProbe(creds);
+    // CRITICAL RULE: Authentication MUST succeed BEFORE switching/archiving active panel or storing authenticated state.
+    const clientWithSession = this.panelClient as IspPanelClient & {
+      verifyAndOpenSession?: (c: PanelCredentials) => Promise<{
+        verification: Awaited<ReturnType<IspPanelClient["verifyAndProbe"]>>;
+        session: SerializedPanelSession;
+      }>;
+    };
+    let probe: Awaited<ReturnType<IspPanelClient["verifyAndProbe"]>>;
+    let initialSession: SerializedPanelSession | null = null;
+    if (typeof clientWithSession.verifyAndOpenSession === "function") {
+      const opened = await clientWithSession.verifyAndOpenSession(creds);
+      probe = opened.verification;
+      initialSession = opened.session;
+    } else {
+      probe = await this.panelClient.verifyAndProbe(creds);
+    }
 
     const accountRef = this.db.collection("cloud_accounts").doc(params.userId);
     const accountSnap = await accountRef.get();
@@ -228,6 +304,9 @@ export class CloudSyncEngine {
 
     const newPanelId = buildPanelNamespaceId(cleanUrl, creds.username);
     const encryptedPayload = encryptVaultSecret(JSON.stringify(creds));
+    const encryptedSessionPayload = initialSession
+      ? encryptVaultSecret(JSON.stringify(initialSession))
+      : "";
 
     const batch = this.db.batch();
     batch.set(
@@ -240,6 +319,16 @@ export class CloudSyncEngine {
         panelId: newPanelId,
         userId: params.userId,
         encryptedCredentials: encryptedPayload,
+        ...(encryptedSessionPayload
+          ? {
+              encryptedSession: encryptedSessionPayload,
+              sessionState: "ACTIVE",
+              sessionEstablishedAtMs: initialSession?.establishedAtMs || nowMs,
+              lastSessionValidatedAtMs: initialSession?.lastValidatedAtMs || nowMs,
+            }
+          : {
+              sessionState: "NONE",
+            }),
         updatedAt: FieldValue.serverTimestamp(),
       }
     );
@@ -252,6 +341,12 @@ export class CloudSyncEngine {
       panelUsername: creds.username.slice(0, 120),
       status: "ACTIVE",
       credentialStatus: "VAULT_ENCRYPTED",
+      cloudConnectState: "AUTHENTICATED",
+      dataHealth: "UNAUTHENTICATED",
+      sessionState: initialSession ? "ACTIVE" : "NONE",
+      hasEncryptedSession: Boolean(initialSession),
+      sessionEstablishedAtMs: initialSession ? initialSession.establishedAtMs : 0,
+      lastSessionValidatedAtMs: initialSession ? initialSession.lastValidatedAtMs : 0,
       lastSuccessfulConnectionMs: nowMs,
       lastSyncAtMs: 0,
       lastSyncError: "",
@@ -276,6 +371,9 @@ export class CloudSyncEngine {
         activePanelId: newPanelId,
         syncStatus: "CONNECTED",
         connectionStatus: "CONNECTED",
+        cloudConnectState: "AUTHENTICATED",
+        dataHealth: "UNAUTHENTICATED",
+        sessionState: initialSession ? "ACTIVE" : "NONE",
         lastSyncStatus: "SYNCING",
         syncErrorMessage: "",
         lastSyncAtMs: 0,
@@ -289,6 +387,9 @@ export class CloudSyncEngine {
         activePanelId: newPanelId,
         syncStatus: "CONNECTED",
         connectionStatus: "CONNECTED",
+        cloudConnectState: "AUTHENTICATED",
+        dataHealth: "UNAUTHENTICATED",
+        sessionState: initialSession ? "ACTIVE" : "NONE",
         lastSyncStatus: "SYNCING",
         syncErrorMessage: "",
         updatedAt: FieldValue.serverTimestamp(),
@@ -315,6 +416,8 @@ export class CloudSyncEngine {
 
     // Perform initial server-side sync independently so sync errors never erase a valid panel connection or vault entry.
     let connectionStatus: "CONNECTED" | "AUTH_REQUIRED" = "CONNECTED";
+    let cloudConnectState: CloudConnectLifecycleState = "CONNECTED";
+    let dataHealth: CloudDataHealth = "HEALTHY";
     let initialSyncStatus: "SYNCED" | "PARTIAL" | "FAILED" | "AUTH_REQUIRED" = "SYNCED";
     let initialSyncError = "";
     let syncedCount = probe.clientCount;
@@ -337,8 +440,10 @@ export class CloudSyncEngine {
       unknownCount = syncOutcome.unknownCount;
       totalMonitored = syncOutcome.totalMonitored;
       unmonitoredCount = syncOutcome.unmonitoredCount;
-      if (!syncOutcome.monitoringComplete) {
+      if (!syncOutcome.monitoringComplete || syncedCount <= 0) {
         initialSyncStatus = "PARTIAL";
+        cloudConnectState = "DEGRADED";
+        dataHealth = "DEGRADED";
         initialSyncError = (
           syncOutcome.monitoringNote ||
           syncOutcome.completenessReason ||
@@ -349,11 +454,20 @@ export class CloudSyncEngine {
       initialSyncError = (
         syncErr instanceof Error ? syncErr.message : String(syncErr || "Initial cloud sync failed")
       ).slice(0, 300);
-      if (isPanelAuthError(syncErr)) {
+      if (isPanelSessionExpiredError(syncErr)) {
         connectionStatus = "AUTH_REQUIRED";
+        cloudConnectState = "SESSION_EXPIRED";
+        dataHealth = "UNAUTHENTICATED";
+        initialSyncStatus = "AUTH_REQUIRED";
+      } else if (isPanelAuthError(syncErr)) {
+        connectionStatus = "AUTH_REQUIRED";
+        cloudConnectState = "AUTH_REQUIRED";
+        dataHealth = "UNAUTHENTICATED";
         initialSyncStatus = "AUTH_REQUIRED";
       } else {
         connectionStatus = "CONNECTED";
+        cloudConnectState = "DEGRADED";
+        dataHealth = "DEGRADED";
         initialSyncStatus = "FAILED";
       }
     }
@@ -363,6 +477,9 @@ export class CloudSyncEngine {
       archivedPanelIds,
       verificationMessage: probe.message,
       connectionStatus,
+      cloudConnectState,
+      cloudConnectStateLabel: formatCloudConnectStateLabel(cloudConnectState),
+      dataHealth,
       initialSyncStatus,
       initialSyncError,
       syncedCount,
@@ -455,14 +572,46 @@ export class CloudSyncEngine {
     const errMsg =
       lastError instanceof Error ? lastError.message : "Cloud sync failed";
     const nowMs = Date.now();
-    const isAuthFailure = isPanelAuthError(lastError);
+    const isSessionExpired = isPanelSessionExpiredError(lastError);
+    const isAuthFailure = isSessionExpired || isPanelAuthError(lastError);
+    const nextCloudConnectState: CloudConnectLifecycleState = isSessionExpired
+      ? "SESSION_EXPIRED"
+      : isAuthFailure
+      ? "AUTH_REQUIRED"
+      : "DEGRADED";
+    const nextDataHealth: CloudDataHealth = isAuthFailure ? "UNAUTHENTICATED" : "DEGRADED";
+    const nextSessionState = isSessionExpired
+      ? "EXPIRED"
+      : isAuthFailure
+      ? "INVALID"
+      : "ACTIVE";
 
     const accountRef = this.db.collection("cloud_accounts").doc(userId);
     const panelRef = accountRef.collection("panels").doc(panelId);
 
+    if (isAuthFailure) {
+      const vaultRef = this.db
+        .collection("server_vault")
+        .doc(userId)
+        .collection("panels")
+        .doc(panelId);
+      const vaultCheck = await vaultRef.get();
+      if (vaultCheck.exists) {
+        await vaultRef.update({
+          encryptedSession: "",
+          sessionState: nextSessionState,
+          sessionInvalidatedAtMs: nowMs,
+          updatedAt: FieldValue.serverTimestamp(),
+        });
+      }
+    }
+
     await panelRef.update({
       status: isAuthFailure ? "AUTH_REQUIRED" : "ACTIVE",
       credentialStatus: isAuthFailure ? "AUTH_FAILED" : "VAULT_ENCRYPTED",
+      cloudConnectState: nextCloudConnectState,
+      dataHealth: nextDataHealth,
+      ...(isAuthFailure ? { sessionState: nextSessionState, hasEncryptedSession: false } : {}),
       lastSyncError: errMsg.slice(0, 300),
       isStale: true,
       monitoringFreshness: "STALE",
@@ -471,6 +620,9 @@ export class CloudSyncEngine {
     await accountRef.update({
       syncStatus: isAuthFailure ? "PANEL_AUTH_REQUIRED" : "CONNECTED",
       connectionStatus: isAuthFailure ? "AUTH_REQUIRED" : "CONNECTED",
+      cloudConnectState: nextCloudConnectState,
+      dataHealth: nextDataHealth,
+      ...(isAuthFailure ? { sessionState: nextSessionState } : {}),
       lastSyncStatus: isAuthFailure ? "AUTH_REQUIRED" : "FAILED",
       syncErrorMessage: errMsg.slice(0, 300),
       isStale: true,
@@ -482,7 +634,11 @@ export class CloudSyncEngine {
       logId,
       userId,
       panelId,
-      eventType: isAuthFailure ? "PANEL_AUTH_FAILURE" : "PANEL_SYNC_FAILURE",
+      eventType: isSessionExpired
+        ? "PANEL_SESSION_EXPIRED"
+        : isAuthFailure
+        ? "PANEL_AUTH_FAILURE"
+        : "PANEL_SYNC_FAILURE",
       status: "ERROR",
       syncedCount: 0,
       onlineCount: 0,
@@ -501,19 +657,75 @@ export class CloudSyncEngine {
     panelId: string,
     source: string
   ): Promise<SyncPanelResult> {
-    const vaultSnap = await this.db
+    const vaultRef = this.db
       .collection("server_vault")
       .doc(userId)
       .collection("panels")
-      .doc(panelId)
-      .get();
+      .doc(panelId);
+    const vaultSnap = await vaultRef.get();
 
     if (!vaultSnap.exists) {
       throw new Error("Encrypted panel credentials not found in server vault.");
     }
+    const storedSessionState = String(vaultSnap.get("sessionState") || "");
+    if (storedSessionState === "EXPIRED") {
+      throw new PanelDiagnosticError(
+        "SESSION_EXPIRED",
+        "Session Expired",
+        "SESSION_VALIDATION",
+        "ISP Panel session expired or was logged out. Re-authentication required."
+      );
+    }
+    if (storedSessionState === "INVALID") {
+      throw new PanelDiagnosticError(
+        "INVALID_CREDENTIALS",
+        "Invalid Credentials",
+        "SESSION_VALIDATION",
+        "ISP Panel authentication required. Re-enter valid credentials in Cloud Connect."
+      );
+    }
+
     const encrypted = vaultSnap.get("encryptedCredentials") as string;
     const creds = JSON.parse(decryptVaultSecret(encrypted)) as PanelCredentials;
-    const snapshot = await this.panelClient.fetchFullSnapshot(creds);
+    const encryptedSessionRaw = String(vaultSnap.get("encryptedSession") || "");
+    let persistedSession: SerializedPanelSession | null = null;
+    if (encryptedSessionRaw) {
+      try {
+        persistedSession = JSON.parse(decryptVaultSecret(encryptedSessionRaw)) as SerializedPanelSession;
+      } catch {
+        persistedSession = null;
+      }
+    }
+
+    const snapshot = await this.panelClient.fetchFullSnapshot(
+      creds,
+      persistedSession
+        ? { persistedSession, allowAutoReLogin: false }
+        : undefined
+    );
+
+    if (
+      snapshot.clientDiagnostics?.completenessReason === "SESSION_EXPIRED_MID_PAGINATION" ||
+      snapshot.clientDiagnostics?.sessionExpiredOnPage
+    ) {
+      throw new PanelDiagnosticError(
+        "SESSION_EXPIRED",
+        "Session Expired",
+        "CLIENT_PAGINATION",
+        snapshot.clientListError ||
+          "ISP Panel session expired while reading paginated subscriber list."
+      );
+    }
+
+    if (snapshot.sessionSnapshot) {
+      await vaultRef.update({
+        encryptedSession: encryptVaultSecret(JSON.stringify(snapshot.sessionSnapshot)),
+        sessionState: "ACTIVE",
+        sessionEstablishedAtMs: snapshot.sessionSnapshot.establishedAtMs,
+        lastSessionValidatedAtMs: snapshot.sessionSnapshot.lastValidatedAtMs,
+        updatedAt: FieldValue.serverTimestamp(),
+      });
+    }
 
     const accountRef = this.db.collection("cloud_accounts").doc(userId);
     const panelRef = accountRef.collection("panels").doc(panelId);
@@ -914,10 +1126,21 @@ export class CloudSyncEngine {
       lastSuccessfulSnapshotAtMs,
     };
 
+    const hasActiveSession = Boolean(snapshot.sessionSnapshot || persistedSession);
+    const sessionValidatedMs =
+      snapshot.sessionSnapshot?.lastValidatedAtMs ||
+      persistedSession?.lastValidatedAtMs ||
+      snapshot.fetchedAtMs;
+
     if (finalSnapshotComplete) {
       await panelRef.update({
         status: "ACTIVE",
         credentialStatus: "VAULT_ENCRYPTED",
+        cloudConnectState: "CONNECTED",
+        dataHealth: "HEALTHY",
+        sessionState: hasActiveSession ? "ACTIVE" : "NONE",
+        hasEncryptedSession: hasActiveSession,
+        ...(hasActiveSession ? { lastSessionValidatedAtMs: sessionValidatedMs } : {}),
         lastSuccessfulConnectionMs: snapshot.fetchedAtMs,
         lastSyncAtMs: snapshot.fetchedAtMs,
         ...(syncBatchId ? { lastSyncBatchId: syncBatchId } : {}),
@@ -939,6 +1162,9 @@ export class CloudSyncEngine {
       await accountRef.update({
         syncStatus: "CONNECTED",
         connectionStatus: "CONNECTED",
+        cloudConnectState: "CONNECTED",
+        dataHealth: "HEALTHY",
+        sessionState: hasActiveSession ? "ACTIVE" : "NONE",
         lastSyncStatus: "SYNCED",
         syncErrorMessage: "",
         lastSyncAtMs: snapshot.fetchedAtMs,
@@ -956,6 +1182,11 @@ export class CloudSyncEngine {
       await panelRef.update({
         status: "ACTIVE",
         credentialStatus: "VAULT_ENCRYPTED",
+        cloudConnectState: "DEGRADED",
+        dataHealth: "DEGRADED",
+        sessionState: hasActiveSession ? "ACTIVE" : "NONE",
+        hasEncryptedSession: hasActiveSession,
+        ...(hasActiveSession ? { lastSessionValidatedAtMs: sessionValidatedMs } : {}),
         lastSyncStatus: "PARTIAL",
         lastSyncError: statusNote.slice(0, 300),
         ...(subscriberSnapshotMirrorMatches
@@ -977,6 +1208,9 @@ export class CloudSyncEngine {
       await accountRef.update({
         syncStatus: "CONNECTED",
         connectionStatus: "CONNECTED",
+        cloudConnectState: "DEGRADED",
+        dataHealth: "DEGRADED",
+        sessionState: hasActiveSession ? "ACTIVE" : "NONE",
         lastSyncStatus: "PARTIAL",
         syncErrorMessage: statusNote.slice(0, 300),
         isStale: true,
@@ -1113,6 +1347,42 @@ export class CloudSyncEngine {
         for (const acc of accountsSnap.docs) {
           const activePanelId = acc.get("activePanelId") as string;
           if (!activePanelId) continue;
+
+          // Never trigger repeated background logins or sync loops when panel awaits authentication/re-login.
+          const accLifecycle = String(acc.get("cloudConnectState") || "");
+          const accSyncStatus = String(acc.get("syncStatus") || "");
+          if (
+            accLifecycle === "AUTH_REQUIRED" ||
+            accLifecycle === "SESSION_EXPIRED" ||
+            accLifecycle === "NOT_CONNECTED" ||
+            accSyncStatus === "PANEL_AUTH_REQUIRED" ||
+            accSyncStatus === "DISCONNECTED"
+          ) {
+            continue;
+          }
+          const panelSnap = await this.db
+            .collection("cloud_accounts")
+            .doc(acc.id)
+            .collection("panels")
+            .doc(activePanelId)
+            .get();
+          if (panelSnap.exists) {
+            const pnlStatus = String(panelSnap.get("status") || "");
+            const pnlLifecycle = String(panelSnap.get("cloudConnectState") || "");
+            const pnlSessionState = String(panelSnap.get("sessionState") || "");
+            if (
+              pnlStatus === "AUTH_REQUIRED" ||
+              pnlStatus === "DISCONNECTED" ||
+              pnlLifecycle === "AUTH_REQUIRED" ||
+              pnlLifecycle === "SESSION_EXPIRED" ||
+              pnlLifecycle === "NOT_CONNECTED" ||
+              pnlSessionState === "EXPIRED" ||
+              pnlSessionState === "INVALID"
+            ) {
+              continue;
+            }
+          }
+
           attempted += 1;
           try {
             const syncResult = await this.syncPanelWithRetry(acc.id, activePanelId, "CLOUD_SCHEDULER", 2);

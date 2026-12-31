@@ -485,6 +485,9 @@ class AdminSyncViewModel(
                 displayName = primary.displayName.ifBlank { secondary.displayName },
                 connectionStatus = primary.connectionStatus.ifBlank { secondary.connectionStatus },
                 lastSyncStatus = primary.lastSyncStatus.ifBlank { secondary.lastSyncStatus },
+                cloudConnectState = primary.cloudConnectState.ifBlank { secondary.cloudConnectState },
+                dataHealth = primary.dataHealth.ifBlank { secondary.dataHealth },
+                sessionState = primary.sessionState.ifBlank { secondary.sessionState },
                 syncErrorMessage = primary.syncErrorMessage.ifBlank { secondary.syncErrorMessage },
                 lastSyncAtMs = maxOf(primary.lastSyncAtMs, secondary.lastSyncAtMs),
                 lastBackupAtMs = maxOf(primary.lastBackupAtMs, secondary.lastBackupAtMs)
@@ -644,14 +647,23 @@ class AdminSyncViewModel(
                     onSuccess = { outcome: PanelConnectOutcome ->
                         // Always refresh backend status so Cloud Connect UI updates immediately even if Firestore cache lags.
                         refreshCloudStateFromBackendInternal(ccRepo, bootstrapIfNeeded = false)
-                        if (outcome.connectionStatus == "AUTH_REQUIRED") {
+                        if (outcome.connectionStatus == "AUTH_REQUIRED" ||
+                            outcome.cloudConnectState == "SESSION_EXPIRED" ||
+                            outcome.cloudConnectState == "AUTH_REQUIRED"
+                        ) {
                             _panelConnectionError.value = outcome.initialSyncError.ifBlank {
-                                "Panel saved in vault, but ISP Panel authentication is required."
+                                if (outcome.cloudConnectState == "SESSION_EXPIRED") {
+                                    "ISP Panel session expired. Re-enter credentials to establish a new session."
+                                } else {
+                                    "Panel saved in vault, but ISP Panel authentication is required."
+                                }
                             }
                         } else {
                             _panelConnectionError.value = null
                         }
                         val message = when {
+                            outcome.cloudConnectState == "SESSION_EXPIRED" ->
+                                "ISP Panel session expired during initial sync: ${outcome.initialSyncError}"
                             outcome.connectionStatus == "AUTH_REQUIRED" ->
                                 "Panel connected in vault, but panel authentication is required: ${outcome.initialSyncError}"
                             outcome.initialSyncStatus == "FAILED" ->

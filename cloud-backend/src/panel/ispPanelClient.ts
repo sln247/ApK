@@ -9,6 +9,17 @@ export interface PanelCredentials {
   apiKey?: string;
 }
 
+export interface SerializedPanelSession {
+  baseUrl: string;
+  cookies: Record<string, string>;
+  cookieNames: string[];
+  establishedAtMs: number;
+  lastValidatedAtMs: number;
+  expiresAtMs: number;
+  sessionState: "ACTIVE" | "EXPIRED";
+  postLandingPath?: string;
+}
+
 export interface PanelSubscriberRow {
   subscriberKey: string;
   subscriberId: string;
@@ -62,6 +73,7 @@ export type PanelAuthFailureCode =
   | "LOGIN_FORM_MISMATCH"
   | "CSRF_VALIDATION_FAILED"
   | "SESSION_COOKIE_FAILED"
+  | "SESSION_EXPIRED"
   | "DASHBOARD_ACCESS_FAILED"
   | "CONNECTION_TIMEOUT"
   | "BACKEND_API_ERROR";
@@ -138,6 +150,7 @@ export interface PanelSyncSnapshot {
   clientListComplete?: boolean;
   clientListError?: string;
   clientDiagnostics?: ClientListSnapshotDiagnostics;
+  sessionSnapshot?: SerializedPanelSession;
 }
 
 export type MonitoringClassification = "ONLINE" | "OFFLINE" | "UNKNOWN";
@@ -478,6 +491,31 @@ export class SimpleCookieJar {
         lower !== "xsrf-token"
       );
     });
+  }
+
+  exportCookies(): Record<string, string> {
+    const out: Record<string, string> = {};
+    for (const [k, v] of this.cookies.entries()) {
+      if (k && v) out[k] = v;
+    }
+    return out;
+  }
+
+  importCookies(cookies: Record<string, string> | undefined | null): void {
+    if (!cookies || typeof cookies !== "object") return;
+    for (const [rawKey, rawVal] of Object.entries(cookies)) {
+      const key = String(rawKey || "").trim();
+      const val = String(rawVal || "").trim();
+      if (key && val) {
+        this.cookies.set(key, val);
+      }
+    }
+  }
+
+  static fromCookies(cookies: Record<string, string> | undefined | null): SimpleCookieJar {
+    const jar = new SimpleCookieJar();
+    jar.importCookies(cookies);
+    return jar;
   }
 }
 
@@ -1565,29 +1603,63 @@ interface CachedPanelSession {
   baseUrl: string;
   jar: SimpleCookieJar;
   diagnostics: Partial<PanelVerificationDiagnostics>;
+  postLandingHtml?: string;
   lease: PanelSessionLease;
 }
 
 // Conservative defaults: the panel's real expiry is not measured, so an expired
-// session is also detected from the response and replaced with a fresh login.
+// session is also detected from the response and surfaced cleanly.
 const DEFAULT_SESSION_POLICY: PanelSessionPolicyConfig = {
   maxAgeMs: 30 * 60_000,
   idleTimeoutMs: 10 * 60_000,
   maxRequests: 10, // snapshot reuses per login
 };
 
+export interface FetchSnapshotOptions {
+  persistedSession?: SerializedPanelSession | null;
+  allowAutoReLogin?: boolean;
+}
+
 export class IspPanelClient {
   private readonly sessions = new Map<string, CachedPanelSession>();
   private readonly sessionBudget: PanelSessionBudget;
+  private readonly sessionMaxAgeMs: number;
 
   constructor(sessionPolicy: PanelSessionPolicyConfig = DEFAULT_SESSION_POLICY) {
     this.sessionBudget = new PanelSessionBudget(sessionPolicy);
+    this.sessionMaxAgeMs = sessionPolicy.maxAgeMs;
+  }
+
+  private buildSessionKey(creds: PanelCredentials): string {
+    return createHash("sha256")
+      .update(JSON.stringify([creds.panelUrl, creds.username, creds.password, creds.apiKey || ""]))
+      .digest("hex");
+  }
+
+  private buildSerializedSession(
+    baseUrl: string,
+    jar: SimpleCookieJar,
+    diagnostics: Partial<PanelVerificationDiagnostics>,
+    establishedAtMs: number,
+    validatedAtMs: number
+  ): SerializedPanelSession {
+    return {
+      baseUrl,
+      cookies: jar.exportCookies(),
+      cookieNames: jar.getCookieNames(),
+      establishedAtMs,
+      lastValidatedAtMs: validatedAtMs,
+      expiresAtMs: establishedAtMs + this.sessionMaxAgeMs,
+      sessionState: "ACTIVE",
+      postLandingPath: diagnostics.postLandingPath || "/",
+    };
   }
 
   private async authenticateJar(creds: PanelCredentials): Promise<{
     baseUrl: string;
     jar: SimpleCookieJar;
     diagnostics: Partial<PanelVerificationDiagnostics>;
+    postLandingHtml: string;
   }> {
     const parsed = assertSafePanelUrl(creds.panelUrl);
     const baseUrl = `${parsed.protocol}//${parsed.host}`;
@@ -1800,13 +1872,14 @@ export class IspPanelClient {
       );
     }
 
-    return { baseUrl, jar, diagnostics };
+    return { baseUrl, jar, diagnostics, postLandingHtml: postRes.body || "" };
   }
 
   private async fetchClientAndMonitoringPages(
     baseUrl: string,
     jar: SimpleCookieJar,
-    diagnostics: Partial<PanelVerificationDiagnostics>
+    diagnostics: Partial<PanelVerificationDiagnostics>,
+    postLandingHtml = ""
   ): Promise<{
     clientsHtml: string;
     clientSubscribers: PanelSubscriberRow[];
@@ -2392,6 +2465,7 @@ export class IspPanelClient {
         const extracted = extractMonitoringFilterParamsFromSources([
           monitoringPage.body,
           clientsPage.body || "",
+          postLandingHtml,
         ]);
         const resolveValidatedParam = (
           key: "macResellerId" | "server" | "service",
@@ -2673,7 +2747,7 @@ export class IspPanelClient {
   }
 
   async verifyAndProbe(creds: PanelCredentials): Promise<PanelVerificationResult> {
-    const { baseUrl, jar, diagnostics } = await this.authenticateJar(creds);
+    const { baseUrl, jar, diagnostics, postLandingHtml } = await this.authenticateJar(creds);
     const {
       clientSubscribers,
       monitoringHtmlPages,
@@ -2681,7 +2755,7 @@ export class IspPanelClient {
       monitoringHeaderHints,
       monitoringComplete,
       diagnostics: fullDiag,
-    } = await this.fetchClientAndMonitoringPages(baseUrl, jar, diagnostics);
+    } = await this.fetchClientAndMonitoringPages(baseUrl, jar, diagnostics, postLandingHtml);
 
     const subscribers = clientSubscribers;
     const now = Date.now();
@@ -2720,38 +2794,234 @@ export class IspPanelClient {
     };
   }
 
-  async fetchFullSnapshot(creds: PanelCredentials): Promise<PanelSyncSnapshot> {
-    const key = createHash("sha256")
-      .update(JSON.stringify([creds.panelUrl, creds.username, creds.password, creds.apiKey || ""]))
-      .digest("hex");
+  /**
+   * Performs initial login, verifies dashboard/client access, and preserves the authenticated
+   * session jar + serialized vault session so subsequent syncs reuse it without re-logging in.
+   */
+  async verifyAndOpenSession(creds: PanelCredentials): Promise<{
+    verification: PanelVerificationResult;
+    session: SerializedPanelSession;
+  }> {
+    const { baseUrl, jar, diagnostics, postLandingHtml } = await this.authenticateJar(creds);
+    const {
+      clientSubscribers,
+      monitoringHtmlPages,
+      monitoringJsonPages,
+      monitoringHeaderHints,
+      monitoringComplete,
+      diagnostics: fullDiag,
+    } = await this.fetchClientAndMonitoringPages(baseUrl, jar, diagnostics, postLandingHtml);
+
+    const now = Date.now();
+    const monitoring: Record<string, PanelMonitoringRow> = {};
+    for (const pageHtml of monitoringHtmlPages) {
+      Object.assign(monitoring, extractMonitoringFromHtml(pageHtml, now));
+    }
+    for (const pageJson of monitoringJsonPages) {
+      Object.assign(monitoring, extractMonitoringFromJson(pageJson, now, monitoringHeaderHints));
+    }
+    const monRows = Object.values(monitoring);
+    const onlineCount = monRows.filter(
+      (r) => classifyMonitoringStatus(r.monitoringStatus) === "ONLINE"
+    ).length;
+    const offlineCount = monRows.filter(
+      (r) => classifyMonitoringStatus(r.monitoringStatus) === "OFFLINE"
+    ).length;
+    const unknownCount = monRows.filter(
+      (r) => classifyMonitoringStatus(r.monitoringStatus) === "UNKNOWN"
+    ).length;
+    const totalMonitored = onlineCount + offlineCount + unknownCount;
+
+    const key = this.buildSessionKey(creds);
+    const lease = this.sessionBudget.createLease(now);
+    if (jar.hasNonCsrfSessionCookie()) {
+      this.sessions.set(key, {
+        baseUrl,
+        jar,
+        diagnostics: fullDiag,
+        postLandingHtml,
+        lease,
+      });
+    }
+
+    const session = this.buildSerializedSession(baseUrl, jar, fullDiag, now, now);
+    const verification: PanelVerificationResult = {
+      authenticated: true,
+      code: "AUTH_SUCCESS",
+      statusLabel: "Authentication Successful",
+      normalizedBaseUrl: baseUrl,
+      clientCount: clientSubscribers.length,
+      onlineCount,
+      offlineCount,
+      unknownCount,
+      totalMonitored,
+      monitoringComplete,
+      message: `Authentication Successful for ${baseUrl} (${clientSubscribers.length} subscribers detected, ${onlineCount} online, ${offlineCount} offline, ${unknownCount} unknown in monitoring).`,
+      diagnostics: fullDiag,
+    };
+    return { verification, session };
+  }
+
+  async fetchFullSnapshot(
+    creds: PanelCredentials,
+    options?: FetchSnapshotOptions
+  ): Promise<PanelSyncSnapshot> {
+    const key = this.buildSessionKey(creds);
+    const now = Date.now();
+    const persistedSession = options?.persistedSession ?? null;
+    const allowAutoReLogin =
+      options?.allowAutoReLogin ?? (persistedSession == null);
+
+    const toSessionExpiredError = (
+      reason: string,
+      diag?: Partial<PanelVerificationDiagnostics>
+    ): PanelDiagnosticError =>
+      new PanelDiagnosticError(
+        "SESSION_EXPIRED",
+        "Session Expired",
+        "SESSION_VALIDATION",
+        reason || "ISP Panel session expired or was logged out. Re-authentication required.",
+        diag
+      );
+
+    // 1. Try active in-memory session first.
     const cached = this.sessions.get(key);
-    if (cached && this.sessionBudget.recordRequest(cached.lease, Date.now()).allowed) {
+    if (cached && this.sessionBudget.recordRequest(cached.lease, now).allowed) {
       try {
         const snapshot = await this.fetchSnapshotWithSession(cached);
-        const expired = snapshot.clientDiagnostics?.completenessReason === "SESSION_EXPIRED_MID_PAGINATION";
-        if (!expired) {
-          // Any other incomplete result also gets a fresh login next time.
-          if (!snapshot.clientListComplete || !snapshot.monitoringComplete) this.sessions.delete(key);
+        const expiredMidPagination =
+          snapshot.clientDiagnostics?.completenessReason === "SESSION_EXPIRED_MID_PAGINATION";
+        if (!expiredMidPagination) {
+          if (!snapshot.clientListComplete || !snapshot.monitoringComplete) {
+            this.sessions.delete(key);
+          }
+          snapshot.sessionSnapshot = this.buildSerializedSession(
+            cached.baseUrl,
+            cached.jar,
+            cached.diagnostics,
+            cached.lease.createdAtMs,
+            snapshot.fetchedAtMs
+          );
           return snapshot;
         }
+        this.sessions.delete(key);
+        if (!allowAutoReLogin) {
+          throw toSessionExpiredError(
+            snapshot.clientListError || "ISP Panel session expired during pagination.",
+            cached.diagnostics
+          );
+        }
       } catch (err) {
-        if (!(err instanceof PanelDiagnosticError && err.code === "SESSION_COOKIE_FAILED")) {
+        if (
+          err instanceof PanelDiagnosticError &&
+          (err.code === "SESSION_COOKIE_FAILED" || err.code === "SESSION_EXPIRED")
+        ) {
+          this.sessions.delete(key);
+          if (!allowAutoReLogin) {
+            throw toSessionExpiredError(err.message, err.diagnostics || cached.diagnostics);
+          }
+        } else {
           this.sessions.delete(key);
           throw err;
         }
       }
     }
 
-    // No usable session: log in once.
+    // 2. If in-memory session was absent (e.g. cold restart), try persisted encrypted vault session.
+    if (persistedSession) {
+      let expectedBaseOrigin = "";
+      try {
+        expectedBaseOrigin = new URL(assertSafePanelUrl(creds.panelUrl).toString()).origin;
+      } catch {
+        expectedBaseOrigin = "";
+      }
+      let persistedOrigin = "";
+      try {
+        persistedOrigin = new URL(assertSafePanelUrl(persistedSession.baseUrl).toString()).origin;
+      } catch {
+        persistedOrigin = "";
+      }
+      const hydratedJar = SimpleCookieJar.fromCookies(persistedSession.cookies);
+      const isPersistedUsable =
+        persistedSession.sessionState === "ACTIVE" &&
+        expectedBaseOrigin.length > 0 &&
+        persistedOrigin === expectedBaseOrigin &&
+        persistedSession.expiresAtMs > now &&
+        hydratedJar.hasNonCsrfSessionCookie();
+
+      if (isPersistedUsable) {
+        const hydratedSession: CachedPanelSession = {
+          baseUrl: persistedOrigin,
+          jar: hydratedJar,
+          diagnostics: {
+            postLandingPath: persistedSession.postLandingPath || "/",
+            cookieNamesReceived: hydratedJar.getCookieNames(),
+          },
+          lease: this.sessionBudget.createLease(now),
+        };
+        try {
+          const snapshot = await this.fetchSnapshotWithSession(hydratedSession);
+          const expiredMidPagination =
+            snapshot.clientDiagnostics?.completenessReason === "SESSION_EXPIRED_MID_PAGINATION";
+          if (!expiredMidPagination) {
+            if (snapshot.clientListComplete && snapshot.monitoringComplete) {
+              this.sessions.set(key, hydratedSession);
+            }
+            snapshot.sessionSnapshot = this.buildSerializedSession(
+              hydratedSession.baseUrl,
+              hydratedSession.jar,
+              hydratedSession.diagnostics,
+              persistedSession.establishedAtMs || now,
+              snapshot.fetchedAtMs
+            );
+            return snapshot;
+          }
+          if (!allowAutoReLogin) {
+            throw toSessionExpiredError(
+              snapshot.clientListError || "ISP Panel session expired during pagination.",
+              hydratedSession.diagnostics
+            );
+          }
+        } catch (err) {
+          if (
+            err instanceof PanelDiagnosticError &&
+            (err.code === "SESSION_COOKIE_FAILED" || err.code === "SESSION_EXPIRED")
+          ) {
+            this.sessions.delete(key);
+            if (!allowAutoReLogin) {
+              throw toSessionExpiredError(err.message, err.diagnostics || hydratedSession.diagnostics);
+            }
+          } else {
+            this.sessions.delete(key);
+            throw err;
+          }
+        }
+      } else if (!allowAutoReLogin) {
+        throw toSessionExpiredError(
+          "Stored ISP Panel session expired or is missing valid cookies. Re-authentication required."
+        );
+      }
+    }
+
+    // 3. No usable session: authenticate cleanly when permitted.
     this.sessions.delete(key);
+    const auth = await this.authenticateJar(creds);
+    const authAtMs = Date.now();
     const session: CachedPanelSession = {
-      ...(await this.authenticateJar(creds)),
-      lease: this.sessionBudget.createLease(Date.now()),
+      ...auth,
+      lease: this.sessionBudget.createLease(authAtMs),
     };
     const snapshot = await this.fetchSnapshotWithSession(session);
     if (snapshot.clientListComplete && snapshot.monitoringComplete) {
       this.sessions.set(key, session);
     }
+    snapshot.sessionSnapshot = this.buildSerializedSession(
+      session.baseUrl,
+      session.jar,
+      session.diagnostics,
+      authAtMs,
+      snapshot.fetchedAtMs
+    );
     return snapshot;
   }
 
@@ -2759,6 +3029,7 @@ export class IspPanelClient {
     baseUrl,
     jar,
     diagnostics,
+    postLandingHtml = "",
   }: CachedPanelSession): Promise<PanelSyncSnapshot> {
     const {
       clientSubscribers,
@@ -2768,7 +3039,7 @@ export class IspPanelClient {
       monitoringHeaderHints,
       monitoringComplete,
       monitoringError,
-    } = await this.fetchClientAndMonitoringPages(baseUrl, jar, diagnostics);
+    } = await this.fetchClientAndMonitoringPages(baseUrl, jar, diagnostics, postLandingHtml);
 
     const now = Date.now();
     const monitoringByKey: Record<string, PanelMonitoringRow> = {};

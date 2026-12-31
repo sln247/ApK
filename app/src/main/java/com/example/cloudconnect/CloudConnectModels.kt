@@ -16,6 +16,10 @@ data class CloudAccountProfile(
     val syncStatus: String = "DISCONNECTED",
     val connectionStatus: String = "",
     val lastSyncStatus: String = "",
+    val cloudConnectState: String = "",
+    val dataHealth: String = "",
+    val sessionState: String = "",
+    val isStale: Boolean = false,
     val syncErrorMessage: String = "",
     val lastSyncAtMs: Long = 0L,
     val lastBackupAtMs: Long = 0L,
@@ -34,8 +38,14 @@ data class IspPanelConfig(
     val panelUsername: String = "",
     val status: String = "DISCONNECTED",
     val credentialStatus: String = "UNSET",
+    val cloudConnectState: String = "",
+    val dataHealth: String = "",
+    val sessionState: String = "",
+    val hasEncryptedSession: Boolean = false,
+    val lastSessionValidatedAtMs: Long = 0L,
     val lastSuccessfulConnectionMs: Long = 0L,
     val lastSyncAtMs: Long = 0L,
+    val lastSyncStatus: String = "",
     val lastSyncError: String = "",
     val subscriberCount: Int = 0,
     val onlineCount: Int = 0,
@@ -140,6 +150,8 @@ data class CloudConnectivityDiagnostic(
     val syncStatus: String = "DISCONNECTED",
     val connectionStatus: String = "DISCONNECTED",
     val lastSyncStatus: String = "IDLE",
+    val cloudConnectState: String = "",
+    val dataHealth: String = "",
     val errorMessage: String = "",
     val healthStatus: String = "",
     val syncHealthStatus: String = "",
@@ -154,7 +166,9 @@ data class PanelConnectOutcome(
     val initialSyncStatus: String,
     val initialSyncError: String,
     val syncedCount: Int,
-    val onlineCount: Int
+    val onlineCount: Int,
+    val cloudConnectState: String = "",
+    val dataHealth: String = ""
 )
 
 data class CloudBackendStateSnapshot(
@@ -166,8 +180,23 @@ data class CloudBackendStateSnapshot(
 data class ResolvedCloudStatus(
     val connectionStatus: String,
     val syncStatus: String,
-    val syncError: String
+    val syncError: String,
+    val cloudConnectState: String = "NOT_CONNECTED",
+    val cloudConnectStateLabel: String = "Not Connected",
+    val dataHealth: String = "UNAUTHENTICATED",
+    val sessionState: String = "NONE"
 )
+
+fun formatCloudConnectStateLabel(state: String): String = when (state.uppercase()) {
+    "NOT_CONNECTED" -> "Not Connected"
+    "AUTH_REQUIRED" -> "Authentication Required"
+    "AUTHENTICATED" -> "Authenticated"
+    "SYNCING" -> "Syncing"
+    "CONNECTED" -> "Connected"
+    "DEGRADED" -> "Degraded"
+    "SESSION_EXPIRED" -> "Session Expired"
+    else -> "Not Connected"
+}
 
 fun resolveCloudStatuses(
     account: CloudAccountProfile?,
@@ -177,11 +206,25 @@ fun resolveCloudStatuses(
     val syncError = activePanel?.lastSyncError?.takeIf { it.isNotBlank() }
         ?: account?.syncErrorMessage.orEmpty()
 
+    val rawPanelLifecycle = activePanel?.cloudConnectState.orEmpty().uppercase()
+    val rawAccountLifecycle = account?.cloudConnectState.orEmpty().uppercase()
+    val rawSessionState = activePanel?.sessionState?.takeIf { it.isNotBlank() }?.uppercase()
+        ?: account?.sessionState?.takeIf { it.isNotBlank() }?.uppercase().orEmpty()
+    val isSessionExpired =
+        rawPanelLifecycle == "SESSION_EXPIRED" ||
+            rawAccountLifecycle == "SESSION_EXPIRED" ||
+            rawSessionState == "EXPIRED" ||
+            syncError.contains("session expired", ignoreCase = true) ||
+            syncError.contains("auto logout", ignoreCase = true)
+
     val connectionStatus = when {
-        activePanel?.status == "AUTH_REQUIRED" ||
+        isSessionExpired ||
+            activePanel?.status == "AUTH_REQUIRED" ||
             activePanel?.credentialStatus == "AUTH_FAILED" ||
             account?.connectionStatus == "AUTH_REQUIRED" ||
-            account?.syncStatus == "PANEL_AUTH_REQUIRED" -> "AUTH_REQUIRED"
+            account?.syncStatus == "PANEL_AUTH_REQUIRED" ||
+            rawPanelLifecycle == "AUTH_REQUIRED" ||
+            rawAccountLifecycle == "AUTH_REQUIRED" -> "AUTH_REQUIRED"
 
         activePanel?.status == "ACTIVE" -> "CONNECTED"
 
@@ -198,6 +241,7 @@ fun resolveCloudStatuses(
     val syncStatus = when {
         isSyncing || account?.syncStatus == "SYNCING" || account?.lastSyncStatus == "SYNCING" -> "SYNCING"
         connectionStatus == "AUTH_REQUIRED" -> "AUTH_REQUIRED"
+        activePanel?.lastSyncStatus?.isNotBlank() == true -> activePanel.lastSyncStatus
         account?.lastSyncStatus?.isNotBlank() == true -> account.lastSyncStatus
         syncError.isNotBlank() -> "FAILED"
         (activePanel?.lastSyncAtMs ?: account?.lastSyncAtMs ?: 0L) > 0L -> "SYNCED"
@@ -205,10 +249,57 @@ fun resolveCloudStatuses(
         else -> "IDLE"
     }
 
+    val effectiveLastSyncAtMs = maxOf(activePanel?.lastSyncAtMs ?: 0L, account?.lastSyncAtMs ?: 0L)
+    val isDisconnected =
+        connectionStatus == "DISCONNECTED" ||
+            activePanel?.status == "DISCONNECTED" ||
+            (activePanel == null && account?.activePanelId.isNullOrBlank())
+
+    val cloudConnectState = when {
+        isSyncing || syncStatus == "SYNCING" || rawPanelLifecycle == "SYNCING" -> "SYNCING"
+        isSessionExpired -> "SESSION_EXPIRED"
+        connectionStatus == "AUTH_REQUIRED" -> "AUTH_REQUIRED"
+        isDisconnected -> "NOT_CONNECTED"
+        effectiveLastSyncAtMs <= 0L &&
+            (rawPanelLifecycle == "AUTHENTICATED" || rawAccountLifecycle == "AUTHENTICATED") &&
+            syncError.isBlank() -> "AUTHENTICATED"
+        activePanel?.monitoringComplete == true &&
+            !activePanel.isStale &&
+            account?.isStale != true &&
+            effectiveLastSyncAtMs > 0L &&
+            syncStatus != "FAILED" &&
+            syncStatus != "PARTIAL" -> "CONNECTED"
+        else -> "DEGRADED"
+    }
+
+    val dataHealth = when {
+        cloudConnectState == "CONNECTED" &&
+            activePanel?.monitoringComplete == true &&
+            !activePanel.isStale &&
+            account?.isStale != true &&
+            effectiveLastSyncAtMs > 0L -> "HEALTHY"
+        cloudConnectState in setOf("NOT_CONNECTED", "AUTH_REQUIRED", "SESSION_EXPIRED", "AUTHENTICATED") ||
+            effectiveLastSyncAtMs <= 0L -> "UNAUTHENTICATED"
+        else -> "DEGRADED"
+    }
+
+    val sessionState = when {
+        rawSessionState.isNotBlank() -> rawSessionState
+        cloudConnectState == "SESSION_EXPIRED" -> "EXPIRED"
+        cloudConnectState == "AUTH_REQUIRED" -> "INVALID"
+        cloudConnectState == "NOT_CONNECTED" -> "NONE"
+        activePanel?.hasEncryptedSession == true || effectiveLastSyncAtMs > 0L -> "ACTIVE"
+        else -> "NONE"
+    }
+
     return ResolvedCloudStatus(
         connectionStatus = connectionStatus,
         syncStatus = syncStatus,
-        syncError = syncError
+        syncError = syncError,
+        cloudConnectState = cloudConnectState,
+        cloudConnectStateLabel = formatCloudConnectStateLabel(cloudConnectState),
+        dataHealth = dataHealth,
+        sessionState = sessionState
     )
 }
 

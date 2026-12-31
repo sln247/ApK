@@ -186,6 +186,8 @@ class CloudConnectRepository(
                             syncStatus = json.optString("syncStatus", "DISCONNECTED"),
                             connectionStatus = json.optString("connectionStatus", json.optString("syncStatus", "DISCONNECTED")),
                             lastSyncStatus = json.optString("lastSyncStatus", "IDLE"),
+                            cloudConnectState = json.optString("cloudConnectState", ""),
+                            dataHealth = json.optString("dataHealth", ""),
                             errorMessage = json.optString("syncErrorMessage", ""),
                             healthStatus = health.healthStatus,
                             syncHealthStatus = health.syncHealthStatus,
@@ -627,7 +629,9 @@ class CloudConnectRepository(
             initialSyncStatus = json.optString("initialSyncStatus", "SYNCED"),
             initialSyncError = json.optString("initialSyncError", ""),
             syncedCount = json.optInt("syncedCount", 0),
-            onlineCount = json.optInt("onlineCount", 0)
+            onlineCount = json.optInt("onlineCount", 0),
+            cloudConnectState = json.optString("cloudConnectState", ""),
+            dataHealth = json.optString("dataHealth", "")
         )
     }
 
@@ -894,7 +898,17 @@ class CloudConnectRepository(
                     json.optString("completenessReason")
                 ).firstOrNull { it.isNotBlank() }.orEmpty()
 
+                val sessionExpired = json.optBoolean("sessionExpired", false) ||
+                    json.optString("cloudConnectState", "").equals("SESSION_EXPIRED", ignoreCase = true)
+
                 // HTTP 200 can still represent a partial snapshot. Never show that as success.
+                if (sessionExpired) {
+                    throw IllegalStateException(
+                        diagnostic.ifBlank {
+                            "ISP Panel session expired. Sign in again via Cloud Connect to resume sync."
+                        }
+                    )
+                }
                 if (!ok || syncStatus != "SYNCED" || synced <= 0) {
                     val detail = diagnostic.ifBlank {
                         "The ISP Panel did not return a complete, non-empty subscriber snapshot."
@@ -1053,6 +1067,10 @@ class CloudConnectRepository(
                 syncStatus = json.optString("syncStatus", "DISCONNECTED"),
                 connectionStatus = json.optString("connectionStatus", json.optString("syncStatus", "DISCONNECTED")),
                 lastSyncStatus = json.optString("lastSyncStatus", "IDLE"),
+                cloudConnectState = json.optString("cloudConnectState", ""),
+                dataHealth = json.optString("dataHealth", ""),
+                sessionState = json.optString("sessionState", ""),
+                isStale = json.optBoolean("isStale", false),
                 syncErrorMessage = json.optString("syncErrorMessage", ""),
                 lastSyncAtMs = json.optLong("lastSyncAtMs", 0L),
                 lastBackupAtMs = json.optLong("lastBackupAtMs", 0L)
@@ -1071,6 +1089,8 @@ class CloudConnectRepository(
                 syncStatus = account.syncStatus,
                 connectionStatus = account.connectionStatus,
                 lastSyncStatus = account.lastSyncStatus,
+                cloudConnectState = account.cloudConnectState,
+                dataHealth = account.dataHealth,
                 errorMessage = account.syncErrorMessage
             )
             return CloudBackendStateSnapshot(
@@ -1088,8 +1108,14 @@ class CloudConnectRepository(
             panelUsername = obj.optString("panelUsername", ""),
             status = obj.optString("status", "DISCONNECTED"),
             credentialStatus = obj.optString("credentialStatus", "UNSET"),
+            cloudConnectState = obj.optString("cloudConnectState", ""),
+            dataHealth = obj.optString("dataHealth", ""),
+            sessionState = obj.optString("sessionState", ""),
+            hasEncryptedSession = obj.optBoolean("hasEncryptedSession", false),
+            lastSessionValidatedAtMs = obj.optLong("lastSessionValidatedAtMs", 0L),
             lastSuccessfulConnectionMs = obj.optLong("lastSuccessfulConnectionMs", 0L),
             lastSyncAtMs = obj.optLong("lastSyncAtMs", 0L),
+            lastSyncStatus = obj.optString("lastSyncStatus", ""),
             lastSyncError = obj.optString("lastSyncError", ""),
             subscriberCount = obj.optInt("subscriberCount", 0),
             onlineCount = obj.optInt("onlineCount", 0),
@@ -1121,6 +1147,7 @@ class CloudConnectRepository(
                     "LOGIN_FORM_MISMATCH" -> "Login Form Mismatch"
                     "CSRF_VALIDATION_FAILED" -> "CSRF Validation Failed"
                     "SESSION_COOKIE_FAILED" -> "Session/Cookie Failed"
+                    "SESSION_EXPIRED" -> "Session Expired"
                     "DASHBOARD_ACCESS_FAILED" -> "Dashboard Access Failed"
                     "CONNECTION_TIMEOUT" -> "Connection Timeout"
                     else -> "Backend/API Error"
@@ -1156,6 +1183,10 @@ private fun DocumentSnapshot.toSafeCloudAccount(): CloudAccountProfile? = runCat
         syncStatus = getString("syncStatus") ?: "DISCONNECTED",
         connectionStatus = getString("connectionStatus").orEmpty(),
         lastSyncStatus = getString("lastSyncStatus").orEmpty(),
+        cloudConnectState = getString("cloudConnectState").orEmpty(),
+        dataHealth = getString("dataHealth").orEmpty(),
+        sessionState = getString("sessionState").orEmpty(),
+        isStale = getBoolean("isStale") ?: false,
         syncErrorMessage = getString("syncErrorMessage").orEmpty(),
         lastSyncAtMs = (get("lastSyncAtMs") as? Number)?.toLong() ?: 0L,
         lastBackupAtMs = (get("lastBackupAtMs") as? Number)?.toLong() ?: 0L,
@@ -1172,8 +1203,14 @@ private fun DocumentSnapshot.toSafePanelConfig(): IspPanelConfig? = runCatching 
         panelUsername = getString("panelUsername").orEmpty(),
         status = getString("status") ?: "DISCONNECTED",
         credentialStatus = getString("credentialStatus") ?: "UNSET",
+        cloudConnectState = getString("cloudConnectState").orEmpty(),
+        dataHealth = getString("dataHealth").orEmpty(),
+        sessionState = getString("sessionState").orEmpty(),
+        hasEncryptedSession = getBoolean("hasEncryptedSession") ?: false,
+        lastSessionValidatedAtMs = (get("lastSessionValidatedAtMs") as? Number)?.toLong() ?: 0L,
         lastSuccessfulConnectionMs = (get("lastSuccessfulConnectionMs") as? Number)?.toLong() ?: 0L,
         lastSyncAtMs = (get("lastSyncAtMs") as? Number)?.toLong() ?: 0L,
+        lastSyncStatus = getString("lastSyncStatus").orEmpty(),
         lastSyncError = getString("lastSyncError").orEmpty(),
         subscriberCount = (get("subscriberCount") as? Number)?.toInt() ?: 0,
         onlineCount = (get("onlineCount") as? Number)?.toInt() ?: 0,

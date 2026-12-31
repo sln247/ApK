@@ -248,10 +248,16 @@ class AdminSyncRepository(
                                             .coerceAtLeast(0L)
                                             .toInt()
                                         val monitoringComplete = panelSnapshot.getBoolean("monitoringComplete") == true
+                                        val panelDataHealth = panelSnapshot.getString("dataHealth").orEmpty()
+                                        val panelLifecycle = panelSnapshot.getString("cloudConnectState").orEmpty()
                                         val panelIsStale = panelSnapshot.getBoolean("isStale") == true ||
                                             accountIsStale ||
                                             !monitoringComplete ||
-                                            panelSyncStatus.equals("PARTIAL", ignoreCase = true)
+                                            panelSyncStatus.equals("PARTIAL", ignoreCase = true) ||
+                                            panelSyncStatus.equals("AUTH_REQUIRED", ignoreCase = true) ||
+                                            panelLifecycle.equals("SESSION_EXPIRED", ignoreCase = true) ||
+                                            panelLifecycle.equals("AUTH_REQUIRED", ignoreCase = true) ||
+                                            (panelDataHealth.isNotBlank() && !panelDataHealth.equals("HEALTHY", ignoreCase = true))
                                         val panelDiagnostics = SnapshotFilterDiagnostics(
                                             clientExpectedPages = (panelSnapshot.getLong("clientExpectedPages") ?: 0L).toInt().coerceAtLeast(0),
                                             clientPagesFetched = (panelSnapshot.getLong("clientPagesFetched") ?: 0L).toInt().coerceAtLeast(0),

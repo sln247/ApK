@@ -134,7 +134,18 @@ fun CloudConnectTab(
     var backendUrlInput by remember(backendBaseUrl) {
         mutableStateOf(backendBaseUrl)
     }
-    var showPanelForm by remember { mutableStateOf(activePanel == null || activePanel.status == "AUTH_REQUIRED") }
+    val initialResolvedStatus = resolveCloudStatuses(
+        account = account,
+        activePanel = activePanel,
+        isSyncing = isCloudSyncing
+    )
+    var showPanelForm by remember {
+        mutableStateOf(
+            activePanel == null ||
+                activePanel.status == "AUTH_REQUIRED" ||
+                initialResolvedStatus.cloudConnectState in setOf("AUTH_REQUIRED", "SESSION_EXPIRED", "NOT_CONNECTED")
+        )
+    }
     var panelName by remember { mutableStateOf("Rocket Main Panel") }
     var panelUrl by remember { mutableStateOf("https://rocketinternet.ispdigital.cloud") }
     var panelUser by remember { mutableStateOf("") }
@@ -144,15 +155,6 @@ fun CloudConnectTab(
     var showDeleteConfirm by remember { mutableStateOf(false) }
     var deleteConfirmText by remember { mutableStateOf("") }
 
-    LaunchedEffect(activePanel?.panelId, activePanel?.status) {
-        showPanelForm = activePanel == null || activePanel.status == "AUTH_REQUIRED"
-        if (activePanel != null && activePanel.status == "AUTH_REQUIRED") {
-            if (activePanel.panelName.isNotBlank()) panelName = activePanel.panelName
-            if (activePanel.panelUrl.isNotBlank()) panelUrl = activePanel.panelUrl
-            if (activePanel.panelUsername.isNotBlank()) panelUser = activePanel.panelUsername
-        }
-    }
-
     val resolvedStatus = resolveCloudStatuses(
         account = account,
         activePanel = activePanel,
@@ -161,6 +163,25 @@ fun CloudConnectTab(
     val connectionStatus = resolvedStatus.connectionStatus
     val syncStatus = resolvedStatus.syncStatus
     val syncError = resolvedStatus.syncError
+    val lifecycleState = resolvedStatus.cloudConnectState
+    val lifecycleLabel = resolvedStatus.cloudConnectStateLabel
+    val dataHealth = resolvedStatus.dataHealth
+    val sessionState = resolvedStatus.sessionState
+
+    LaunchedEffect(activePanel?.panelId, activePanel?.status, lifecycleState) {
+        val requiresCredentials =
+            activePanel == null ||
+                activePanel.status == "AUTH_REQUIRED" ||
+                lifecycleState == "SESSION_EXPIRED" ||
+                lifecycleState == "AUTH_REQUIRED" ||
+                lifecycleState == "NOT_CONNECTED"
+        showPanelForm = requiresCredentials
+        if (activePanel != null && (activePanel.status == "AUTH_REQUIRED" || lifecycleState == "SESSION_EXPIRED")) {
+            if (activePanel.panelName.isNotBlank()) panelName = activePanel.panelName
+            if (activePanel.panelUrl.isNotBlank()) panelUrl = activePanel.panelUrl
+            if (activePanel.panelUsername.isNotBlank()) panelUser = activePanel.panelUsername
+        }
+    }
 
     val timeFormatter = remember { SimpleDateFormat("dd MMM HH:mm", Locale.getDefault()) }
 
@@ -242,6 +263,33 @@ fun CloudConnectTab(
                     }
 
                     Spacer(modifier = Modifier.height(6.dp))
+                    val lifecycleColor = when (lifecycleState) {
+                        "CONNECTED" -> StatusSuccess
+                        "AUTHENTICATED", "SYNCING" -> RoyalBlue
+                        "DEGRADED", "AUTH_REQUIRED", "SESSION_EXPIRED" -> StatusWarning
+                        else -> colorScheme.onSurfaceVariant
+                    }
+                    val healthColor = when (dataHealth) {
+                        "HEALTHY" -> StatusSuccess
+                        "DEGRADED" -> StatusWarning
+                        else -> StatusError
+                    }
+                    val healthLabel = when (dataHealth) {
+                        "HEALTHY" -> "Healthy"
+                        "DEGRADED" -> "Degraded"
+                        else -> "Unauthenticated"
+                    }
+                    val sessionBadgeColor = when (sessionState) {
+                        "ACTIVE" -> StatusSuccess
+                        "EXPIRED", "INVALID" -> StatusWarning
+                        else -> colorScheme.onSurfaceVariant
+                    }
+                    val sessionBadgeLabel = when (sessionState) {
+                        "ACTIVE" -> if (activePanel?.hasEncryptedSession == true) "Session: Active (Vault)" else "Session: Active"
+                        "EXPIRED" -> "Session: Expired"
+                        "INVALID" -> "Session: Auth Failed"
+                        else -> "Session: None"
+                    }
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp)
@@ -272,6 +320,48 @@ fun CloudConnectTab(
                                 modifier = Modifier
                                     .padding(horizontal = 8.dp, vertical = 4.dp)
                                     .testTag("cloud_connect_sync_status")
+                            )
+                        }
+                        Surface(
+                            color = lifecycleColor.copy(alpha = 0.14f),
+                            shape = RoundedCornerShape(10.dp)
+                        ) {
+                            Text(
+                                text = "State: $lifecycleLabel",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = lifecycleColor,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier
+                                    .padding(horizontal = 8.dp, vertical = 4.dp)
+                                    .testTag("cloud_connect_lifecycle_state")
+                            )
+                        }
+                        Surface(
+                            color = healthColor.copy(alpha = 0.14f),
+                            shape = RoundedCornerShape(10.dp)
+                        ) {
+                            Text(
+                                text = "Data Health: $healthLabel",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = healthColor,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier
+                                    .padding(horizontal = 8.dp, vertical = 4.dp)
+                                    .testTag("cloud_connect_data_health")
+                            )
+                        }
+                        Surface(
+                            color = sessionBadgeColor.copy(alpha = 0.12f),
+                            shape = RoundedCornerShape(10.dp)
+                        ) {
+                            Text(
+                                text = sessionBadgeLabel,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = sessionBadgeColor,
+                                fontWeight = FontWeight.Medium,
+                                modifier = Modifier
+                                    .padding(horizontal = 8.dp, vertical = 4.dp)
+                                    .testTag("cloud_connect_session_state")
                             )
                         }
                     }
@@ -314,10 +404,10 @@ fun CloudConnectTab(
                     if (syncError.isNotBlank()) {
                         Spacer(modifier = Modifier.height(6.dp))
                         Text(
-                            text = if (connectionStatus == "AUTH_REQUIRED") {
-                                "Panel Authentication Required: $syncError"
-                            } else {
-                                "Last Sync Error: $syncError"
+                            text = when (lifecycleState) {
+                                "SESSION_EXPIRED" -> "Session Expired (Background Sync Paused): $syncError"
+                                "AUTH_REQUIRED" -> "Panel Authentication Required: $syncError"
+                                else -> "Last Sync Error: $syncError"
                             },
                             style = MaterialTheme.typography.bodySmall,
                             color = if (connectionStatus == "AUTH_REQUIRED") StatusWarning else StatusError,
@@ -539,10 +629,14 @@ fun CloudConnectTab(
                             fontFamily = JetBrainsMonoFontFamily,
                             color = if (activePanel.status == "AUTH_REQUIRED") StatusWarning else colorScheme.primary
                         )
-                        if (activePanel.status == "AUTH_REQUIRED") {
+                        if (activePanel.status == "AUTH_REQUIRED" || lifecycleState == "SESSION_EXPIRED") {
                             Spacer(modifier = Modifier.height(6.dp))
                             Text(
-                                text = "ISP Panel authentication failed or session expired. Re-enter credentials below to update the Cloud Vault.",
+                                text = if (lifecycleState == "SESSION_EXPIRED") {
+                                    "ISP Panel session expired or auto-logged out. Scheduled sync is paused to avoid login loops. Sign in again below to establish a fresh session."
+                                } else {
+                                    "ISP Panel authentication failed or credentials are missing. Enter valid credentials below to update the Cloud Vault."
+                                },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = StatusWarning
                             )
