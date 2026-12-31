@@ -649,15 +649,19 @@ jobs:
         run: |
           set -euo pipefail
           if [ -z "$CLOUD_CONNECT_BASE_URL" ] || [ -z "$CLOUD_CONNECT_CI_TOKEN" ]; then
-            echo "::notice::Skipping central update server publish because CLOUD_CONNECT_BASE_URL or CLOUD_CONNECT_CI_TOKEN is not configured."
-            exit 0
+            echo "::error::Cannot publish Rocket ISP Manager metadata to Central Update Server: CLOUD_CONNECT_BASE_URL or CLOUD_CONNECT_CI_TOKEN is not configured." >&2
+            exit 1
           fi
           BASE_URL="${CLOUD_CONNECT_BASE_URL%/}"
-          curl -fsS -X POST "${BASE_URL}/v1/updates/rocket_isp_manager/publish" \
+          PUBLISH_RESP="$(curl -fsS -X POST "${BASE_URL}/v1/updates/rocket_isp_manager/publish" \
             -H "Content-Type: application/json" \
             -H "X-CI-Publish-Token: ${CLOUD_CONNECT_CI_TOKEN}" \
-            --data-binary @release-assets/central-publish-payload.json
-          echo ""
+            --data-binary @release-assets/central-publish-payload.json)"
+          echo "${PUBLISH_RESP}"
+          if ! printf '%s' "${PUBLISH_RESP}" | grep -q '"ok":true'; then
+            echo "::error::Central Update Server publish for rocket_isp_manager did not confirm ok:true." >&2
+            exit 1
+          fi
           echo "Published Rocket ISP Manager release metadata to Central Update Server."
 
       - name: Clean up temporary keystore

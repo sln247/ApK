@@ -32,6 +32,23 @@ export function isFirebaseSchedulerEnabled(env: NodeJS.ProcessEnv = process.env)
   return raw === "true" || raw === "1" || raw === "yes";
 }
 
+/**
+ * Extracts strictly structured, non-PII tokens from monitoringNote for unauthenticated /health.
+ * Never emits raw HTML excerpts, query strings, cookies, tokens, credentials, or subscriber data.
+ */
+export function sanitizeMonitoringHealthNote(rawNote: string | undefined | null): string {
+  const note = String(rawNote || "");
+  if (!note) return "";
+  const tokens: string[] = [];
+  const httpMatch = note.match(/HTTP\s+(\d{3})/i);
+  if (httpMatch) tokens.push(`HTTP ${httpMatch[1]}`);
+  const paramsMatch = note.match(/params=([a-z_]+\/[a-z_]+\/[a-z_]+)/i);
+  if (paramsMatch) tokens.push(`params=${paramsMatch[1]}`);
+  const pathMatch = note.match(/(\/MACResellerMonitoring\/[A-Za-z0-9_\/]{1,60})/i);
+  if (pathMatch) tokens.push(`path=${pathMatch[1]}`);
+  return tokens.join(" ");
+}
+
 export interface ConflictMergeInput {
   existingMonitoringUpdatedAtMs?: number;
   incomingMonitoringUpdatedAtMs?: number;
@@ -1095,7 +1112,8 @@ export class CloudSyncEngine {
           if (syncResult.monitoringComplete) {
             succeeded += 1;
           } else {
-            lastCycleError = `PARTIAL: ${String(syncResult.completenessReason || "monitoring incomplete")}`;
+            const safeDetail = sanitizeMonitoringHealthNote(syncResult.monitoringNote);
+            lastCycleError = `PARTIAL: ${String(syncResult.completenessReason || "monitoring incomplete")}${safeDetail ? ` (${safeDetail})` : ""}`;
           }
           // Never create an automatic backup from an empty or partial snapshot.
           // This prevents transient ISP panel responses from filling backup history
@@ -1126,14 +1144,31 @@ export class CloudSyncEngine {
     } finally {
       if (lockAcquired) {
         try {
-          const snap = await lockRef.get();
-          if (snap.exists && String(snap.get("ownerId") || "") === ownerId) {
-            await lockRef.set({
-              ownerId,
-              acquiredAtMs: lockNowMs,
-              expiresAtMs: 0,
-              releasedAtMs: Date.now(),
+          const dbWithTx = this.db as Firestore & {
+            runTransaction?: <T>(fn: (tx: { get: (r: typeof lockRef) => Promise<{ exists: boolean; get: (f: string) => unknown }>; set: (r: typeof lockRef, d: Record<string, unknown>) => void }) => Promise<T>) => Promise<T>;
+          };
+          if (typeof dbWithTx.runTransaction === "function") {
+            await dbWithTx.runTransaction(async (tx) => {
+              const snap = await tx.get(lockRef);
+              if (snap.exists && String(snap.get("ownerId") || "") === ownerId) {
+                tx.set(lockRef, {
+                  ownerId,
+                  acquiredAtMs: lockNowMs,
+                  expiresAtMs: 0,
+                  releasedAtMs: Date.now(),
+                });
+              }
             });
+          } else {
+            const snap = await lockRef.get();
+            if (snap.exists && String(snap.get("ownerId") || "") === ownerId) {
+              await lockRef.set({
+                ownerId,
+                acquiredAtMs: lockNowMs,
+                expiresAtMs: 0,
+                releasedAtMs: Date.now(),
+              });
+            }
           }
         } catch {
           // Lease naturally expires after SCHEDULER_LOCK_TTL_MS if release fails.

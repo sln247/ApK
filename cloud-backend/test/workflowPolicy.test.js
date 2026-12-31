@@ -60,3 +60,16 @@ test("Policy: scheduler flags prevent accidental overlap between Render and Fire
   const serverEntrySource = fs.readFileSync(path.join(REPO_ROOT, "cloud-backend/src/serverEntry.ts"), "utf8");
   assert.equal(serverEntrySource.includes("isBackgroundSchedulerEnabled"), true);
 });
+
+test("Policy: release publish metadata step never silently succeeds when CLOUD_CONNECT_CI_TOKEN is missing", () => {
+  for (const name of ["release-manager.yml", "release-care.yml"]) {
+    const wf = fs.readFileSync(path.join(REPO_ROOT, ".github/workflows", name), "utf8");
+    const start = wf.indexOf("Publish Release Metadata to Central Update Server");
+    assert.ok(start >= 0, `${name} must contain Publish Release Metadata step`);
+    const section = wf.slice(start, wf.indexOf("Clean up temporary keystore", start));
+    assert.equal(/Skipping central update server publish/.test(section), false, `${name} must not silently skip publish`);
+    assert.equal(/exit 0/.test(section), false, `${name} must not exit 0 on missing token`);
+    assert.equal(/::error::/.test(section) && /exit 1/.test(section), true, `${name} must fail with ::error:: and exit 1`);
+    assert.equal(section.includes('"ok":true'), true, `${name} must verify ok:true in publish response`);
+  }
+});

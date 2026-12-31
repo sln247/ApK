@@ -5485,6 +5485,108 @@ test("Scheduler Safety: runScheduledSyncAll respects active distributed lease an
   assert.equal(releasedLock.get("expiresAtMs"), 0, "Lease must be released after cycle completes");
 });
 
+test("Scheduler Safety: transactional distributed lease prevents concurrent runs, recovers after errors, and never clobbers a newer owner", async () => {
+  const { sanitizeMonitoringHealthNote } = require("../dist/sync/syncEngine");
+  assert.equal(typeof sanitizeMonitoringHealthNote, "function");
+
+  const nowMs = 1_700_000_000_000;
+  const baseDb = createMemoryFirestore({
+    "cloud_accounts/admin_tx": {
+      userId: "admin_tx",
+      role: "ADMIN",
+      activePanelId: "pnl_tx",
+    },
+  });
+
+  // Serialized mutex to emulate Firestore optimistic/serializable transactions.
+  let txChain = Promise.resolve();
+  let txCount = 0;
+  baseDb.runTransaction = (fn) => {
+    const next = txChain.then(async () => {
+      txCount += 1;
+      const tx = {
+        get: (ref) => ref.get(),
+        set: (ref, data, opts) => {
+          baseDb.store.set(ref.path, opts && opts.merge ? { ...(baseDb.store.get(ref.path) || {}), ...data } : { ...data });
+        },
+      };
+      return await fn(tx);
+    });
+    txChain = next.catch(() => {});
+    return next;
+  };
+
+  let syncCalls = 0;
+  let shouldThrow = false;
+  let releaseGate;
+  const gatePromise = new Promise((r) => { releaseGate = r; });
+
+  const makeEngine = () => {
+    const engine = new CloudSyncEngine(baseDb, null, new IspPanelClient());
+    engine.syncPanelWithRetry = async () => {
+      syncCalls += 1;
+      await gatePromise;
+      if (shouldThrow) throw new Error("Simulated transient crash");
+      return { syncedCount: 52, monitoringComplete: true, completenessReason: "COMPLETE" };
+    };
+    return engine;
+  };
+
+  // 1. Concurrent acquisition: only ONE scheduler wins the lease.
+  const e1 = makeEngine();
+  const e2 = makeEngine();
+  const p1 = e1.runScheduledSyncAll({ ownerId: "render_scheduler", nowMs });
+  const p2 = e2.runScheduledSyncAll({ ownerId: "firebase_scheduler", nowMs });
+  await new Promise((r) => setTimeout(r, 15));
+  releaseGate();
+  const [r1, r2] = await Promise.all([p1, p2]);
+  assert.equal(r1 + r2, 1, "Exactly one concurrent scheduler should execute");
+  assert.equal(syncCalls, 1, "Underlying ISP panel sync must run exactly once");
+  assert.equal(txCount >= 3, true, "Both acquire and release should use runTransaction");
+
+  // 2. Lease release on unexpected cycle error & immediate recovery.
+  shouldThrow = true;
+  const eThrow = new CloudSyncEngine(baseDb, null, new IspPanelClient());
+  eThrow.syncPanelWithRetry = async () => {
+    throw new Error("Simulated mid-cycle failure");
+  };
+  await eThrow.runScheduledSyncAll({ ownerId: "render_scheduler", nowMs: nowMs + 5000 });
+  const lockAfterError = await baseDb.collection("system_locks").doc("cloud_sync_scheduler").get();
+  assert.equal(lockAfterError.get("expiresAtMs"), 0, "Lease must be released even if sync throws");
+
+  // 3. Stale owner must never clobber a newer owner's active lease during finally release.
+  const eStale = new CloudSyncEngine(baseDb, null, new IspPanelClient());
+  eStale.syncPanelWithRetry = async () => {
+    // Simulate lease expiry + takeover by firebase_scheduler mid-cycle.
+    baseDb.store.set("system_locks/cloud_sync_scheduler", {
+      ownerId: "firebase_scheduler",
+      acquiredAtMs: nowMs + 260_000,
+      expiresAtMs: nowMs + 500_000,
+    });
+    return { syncedCount: 52, monitoringComplete: true, completenessReason: "COMPLETE" };
+  };
+  await eStale.runScheduledSyncAll({ ownerId: "render_scheduler", nowMs: nowMs + 10_000 });
+  const preservedNewer = await baseDb.collection("system_locks").doc("cloud_sync_scheduler").get();
+  assert.equal(preservedNewer.get("ownerId"), "firebase_scheduler");
+  assert.equal(preservedNewer.get("expiresAtMs"), nowMs + 500_000, "Stale owner must not clear newer owner lease");
+});
+
+test("sanitizeMonitoringHealthNote exposes only structured HTTP/params/path tokens and strips secrets/PII/HTML", () => {
+  const { sanitizeMonitoringHealthNote } = require("../dist/sync/syncEngine");
+  const raw =
+    'Monitoring AJAX /MACResellerMonitoring/MacResellerMonitorAjax/?macResellerId=27&cookie=abc123 returned HTTP 500. ' +
+    'params=fallback_default/page/page Tried: /MACResellerMonitoring/MacResellerMonitorAjax/?... 500 html 120b ' +
+    '"<b>Password=SuperSecret</b> user=rocket_001 phone=01700000000" PageRefs: /MACResellerMonitoring/AjaxSummary';
+  const safe = sanitizeMonitoringHealthNote(raw);
+  assert.equal(safe, "HTTP 500 params=fallback_default/page/page path=/MACResellerMonitoring/MacResellerMonitorAjax/");
+  assert.equal(safe.includes("SuperSecret"), false);
+  assert.equal(safe.includes("rocket_001"), false);
+  assert.equal(safe.includes("01700000000"), false);
+  assert.equal(safe.includes("abc123"), false);
+  assert.equal(safe.includes("<b>"), false);
+  assert.equal(safe.includes("?"), false);
+});
+
 
 
 
