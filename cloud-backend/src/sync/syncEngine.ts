@@ -1,3 +1,4 @@
+import { syncHealth } from "./syncHealth";
 import { FieldValue, Firestore } from "firebase-admin/firestore";
 import { Messaging } from "firebase-admin/messaging";
 import {
@@ -917,6 +918,10 @@ export class CloudSyncEngine {
       return 0;
     }
     this.scheduledSyncInFlight = true;
+    syncHealth.startCycle(Date.now());
+    let attempted = 0;
+    let succeeded = 0;
+    let lastCycleError = "";
     try {
       const accountsSnap = await this.db
         .collection("cloud_accounts")
@@ -927,8 +932,10 @@ export class CloudSyncEngine {
       for (const acc of accountsSnap.docs) {
         const activePanelId = acc.get("activePanelId") as string;
         if (!activePanelId) continue;
+        attempted += 1;
         try {
           const syncResult = await this.syncPanelWithRetry(acc.id, activePanelId, "CLOUD_SCHEDULER", 2);
+          succeeded += 1;
           // Never create an automatic backup from an empty or partial snapshot.
           // This prevents transient ISP panel responses from filling backup history
           // with zero-subscriber backups while preserving the last valid records.
@@ -945,11 +952,16 @@ export class CloudSyncEngine {
             });
           }
           syncedAccounts += 1;
-        } catch {
+        } catch (err) {
           // Error already logged to sync_logs and account syncStatus.
+          lastCycleError = err instanceof Error ? err.message : "sync failed";
         }
       }
+      syncHealth.finishCycle(Date.now(), attempted, succeeded, lastCycleError);
       return syncedAccounts;
+    } catch (err) {
+      syncHealth.finishCycle(Date.now(), Math.max(attempted, 1), 0, err instanceof Error ? err.message : "cycle failed");
+      throw err;
     } finally {
       this.scheduledSyncInFlight = false;
     }

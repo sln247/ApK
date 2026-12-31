@@ -43,6 +43,13 @@ import java.io.RandomAccessFile
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 
+data class LinkRequest(
+    val userId: String,
+    val email: String,
+    val subscriberKey: String,
+    val claimToken: String
+)
+
 class AdminSyncRepository(
     private val db: FirebaseFirestore?,
     private val auth: FirebaseAuth? = FirebaseSafety.safeAuthOrNull(),
@@ -1634,6 +1641,60 @@ class AdminSyncRepository(
             trafficSamplesCsv = existingSubSnap?.getString("trafficSamplesCsv").orEmpty()
         )
         return ops to syncedSub
+    }
+
+    /** Pending customer requests to link a Google account to a subscriber. */
+    fun observeLinkRequests(): Flow<List<LinkRequest>> {
+        val firestore = currentDb() ?: return flowOf(emptyList())
+        return firestore.collection("link_requests").snapshots()
+            .map { query ->
+                query.documents.map { doc ->
+                    LinkRequest(
+                        userId = doc.id,
+                        email = doc.getString("email").orEmpty(),
+                        subscriberKey = doc.getString("subscriberKey").orEmpty(),
+                        claimToken = doc.getString("claimToken").orEmpty()
+                    )
+                }
+            }
+            .catch { emit(emptyList()) }
+    }
+
+    suspend fun adminApproveLinkRequest(request: LinkRequest): Result<Unit> = runCatching {
+        val user = currentAuth()?.currentUser
+        check(user != null && verifyAdminStatus(user)) { "Admin sign-in required." }
+        val firestore = requireDb()
+        val requestRef = firestore.collection("link_requests").document(request.userId)
+        val subRef = firestore.collection("subscribers").document(request.subscriberKey)
+        val claimRef = firestore.collection("subscriber_claims").document(request.claimToken)
+        firestore.runTransaction { tx ->
+            val pending = tx.get(requestRef)
+            val sub = tx.get(subRef)
+            val claim = tx.get(claimRef)
+            check(pending.getString("claimToken") == request.claimToken) { "Request changed. Review it again." }
+            check(sub.exists() && claim.exists() && claim.getString("subscriberKey") == request.subscriberKey) {
+                "Subscriber record not found. Sync again."
+            }
+            val linked = sub.getString("linkedUserId").orEmpty()
+            check(linked.isBlank() || linked == request.userId) {
+                "Already linked to another account. Reset the link first."
+            }
+            val change = mapOf(
+                "linkedUserId" to request.userId,
+                "syncedByAdminUid" to user.uid,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            tx.update(claimRef, change)
+            tx.update(subRef, change)
+            tx.delete(requestRef)
+            null
+        }.await()
+        Unit
+    }
+
+    suspend fun adminRejectLinkRequest(request: LinkRequest): Result<Unit> = runCatching {
+        requireDb().collection("link_requests").document(request.userId).delete().await()
+        Unit
     }
 
     suspend fun adminUnlinkSubscriberDevice(subscriber: SyncedSubscriber): Result<Unit> = runCatching {

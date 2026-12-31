@@ -1,3 +1,5 @@
+import { createHash } from "crypto";
+import { PanelSessionBudget, PanelSessionLease, PanelSessionPolicyConfig } from "./panelSessionPolicy";
 import { assertSafePanelUrl } from "../crypto/vault";
 
 export interface PanelCredentials {
@@ -1559,7 +1561,29 @@ export function extractMonitoringFromJson(
   return out;
 }
 
+interface CachedPanelSession {
+  baseUrl: string;
+  jar: SimpleCookieJar;
+  diagnostics: Partial<PanelVerificationDiagnostics>;
+  lease: PanelSessionLease;
+}
+
+// Conservative defaults: the panel's real expiry is not measured, so an expired
+// session is also detected from the response and replaced with a fresh login.
+const DEFAULT_SESSION_POLICY: PanelSessionPolicyConfig = {
+  maxAgeMs: 30 * 60_000,
+  idleTimeoutMs: 10 * 60_000,
+  maxRequests: 10, // snapshot reuses per login
+};
+
 export class IspPanelClient {
+  private readonly sessions = new Map<string, CachedPanelSession>();
+  private readonly sessionBudget: PanelSessionBudget;
+
+  constructor(sessionPolicy: PanelSessionPolicyConfig = DEFAULT_SESSION_POLICY) {
+    this.sessionBudget = new PanelSessionBudget(sessionPolicy);
+  }
+
   private async authenticateJar(creds: PanelCredentials): Promise<{
     baseUrl: string;
     jar: SimpleCookieJar;
@@ -2554,7 +2578,45 @@ export class IspPanelClient {
   }
 
   async fetchFullSnapshot(creds: PanelCredentials): Promise<PanelSyncSnapshot> {
-    const { baseUrl, jar, diagnostics } = await this.authenticateJar(creds);
+    const key = createHash("sha256")
+      .update(JSON.stringify([creds.panelUrl, creds.username, creds.password, creds.apiKey || ""]))
+      .digest("hex");
+    const cached = this.sessions.get(key);
+    if (cached && this.sessionBudget.recordRequest(cached.lease, Date.now()).allowed) {
+      try {
+        const snapshot = await this.fetchSnapshotWithSession(cached);
+        const expired = snapshot.clientDiagnostics?.completenessReason === "SESSION_EXPIRED_MID_PAGINATION";
+        if (!expired) {
+          // Any other incomplete result also gets a fresh login next time.
+          if (!snapshot.clientListComplete || !snapshot.monitoringComplete) this.sessions.delete(key);
+          return snapshot;
+        }
+      } catch (err) {
+        if (!(err instanceof PanelDiagnosticError && err.code === "SESSION_COOKIE_FAILED")) {
+          this.sessions.delete(key);
+          throw err;
+        }
+      }
+    }
+
+    // No usable session: log in once.
+    this.sessions.delete(key);
+    const session: CachedPanelSession = {
+      ...(await this.authenticateJar(creds)),
+      lease: this.sessionBudget.createLease(Date.now()),
+    };
+    const snapshot = await this.fetchSnapshotWithSession(session);
+    if (snapshot.clientListComplete && snapshot.monitoringComplete) {
+      this.sessions.set(key, session);
+    }
+    return snapshot;
+  }
+
+  private async fetchSnapshotWithSession({
+    baseUrl,
+    jar,
+    diagnostics,
+  }: CachedPanelSession): Promise<PanelSyncSnapshot> {
     const {
       clientSubscribers,
       clientDiagnostics,

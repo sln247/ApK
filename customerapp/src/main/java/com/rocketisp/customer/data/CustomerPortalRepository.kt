@@ -295,12 +295,21 @@ class CustomerPortalRepository(
             }
 
             if (claimedUid.isBlank()) {
-                claimRef.update(
+                // Linking needs admin approval: record a request and stop here.
+                val requestRef = firestore.collection("link_requests").document(uid)
+                docPath = requestRef.path
+                requestRef.set(
                     mapOf(
-                        "linkedUserId" to uid,
-                        "updatedAt" to FieldValue.serverTimestamp()
+                        "userId" to uid,
+                        "email" to currentAuth()?.currentUser?.email.orEmpty(),
+                        "subscriberKey" to claimSnap.getString("subscriberKey").orEmpty(),
+                        "claimToken" to claimToken,
+                        "createdAt" to FieldValue.serverTimestamp()
                     )
                 ).await()
+                throw IllegalStateException(
+                    "Request sent to your ISP Admin. Sign in again after approval. / আপনার অনুরোধ পাঠানো হয়েছে, অনুমোদনের পর আবার login করুন।"
+                )
             }
 
             val subKey = claimSnap.getString("subscriberKey").orEmpty().ifBlank { key }
@@ -316,13 +325,8 @@ class CustomerPortalRepository(
                 )
             }
 
-            if (synced.linkedUserId.isBlank()) {
-                subRef.update(
-                    mapOf(
-                        "linkedUserId" to uid,
-                        "updatedAt" to FieldValue.serverTimestamp()
-                    )
-                ).await()
+            check(synced.linkedUserId == uid) {
+                "Account link is incomplete. Ask your ISP Admin to tap 'Reset Link', then sign in again."
             }
 
             val ispConfig = runCatching {

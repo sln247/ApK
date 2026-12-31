@@ -1,9 +1,6 @@
 /**
  * Deterministic, in-memory policy for evaluating a panel-session lease.
- *
- * This module deliberately does NOT create, store, serialize, refresh, or reuse
- * cookies. It is an isolated policy primitive until panel-specific expiry and
- * request-budget limits are measured and approved.
+ * It holds no cookies itself; IspPanelClient uses it to bound in-memory reuse.
  */
 export type PanelSessionInvalidationReason =
   | "MAX_AGE"

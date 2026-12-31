@@ -17,6 +17,7 @@ import com.example.cloudconnect.IspPanelConfig
 import com.example.cloudconnect.PanelConnectOutcome
 import com.example.cloudconnect.PanelTestOutcome
 import com.example.cloudconnect.PanelTestUiState
+import com.example.customer.LinkRequest
 import com.example.customer.AdminSyncRepository
 import com.example.customer.ComplaintStatus
 import com.example.customer.ConnectionStatus
@@ -993,6 +994,26 @@ class AdminSyncViewModel(
         }
     }
 
+    fun observeLinkRequests(isAdmin: Boolean) =
+        if (isAdmin) repository.observeLinkRequests() else flowOf(emptyList<LinkRequest>())
+
+    fun approveLinkRequest(request: LinkRequest) = decideLinkRequest("Account linked.") {
+        repository.adminApproveLinkRequest(request)
+    }
+
+    fun rejectLinkRequest(request: LinkRequest) = decideLinkRequest("Request rejected.") {
+        repository.adminRejectLinkRequest(request)
+    }
+
+    private fun decideLinkRequest(done: String, action: suspend () -> Result<Unit>) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            val result = action()
+            _isBusy.value = false
+            _feedback.tryEmit(result.fold({ done }, { it.message ?: "Could not update the request." }))
+        }
+    }
+
     fun unlinkCustomerGoogleAccount(subscriber: SyncedSubscriber) {
         viewModelScope.launch {
             _isBusy.value = true
@@ -1000,7 +1021,7 @@ class AdminSyncViewModel(
             _isBusy.value = false
             result.fold(
                 onSuccess = {
-                    _feedback.tryEmit("Device link reset for ${subscriber.subscriberId}. Customer can log in on any Google account now.")
+                    _feedback.tryEmit("Device link reset for ${subscriber.subscriberId}. The customer can now send a new link request.")
                 },
                 onFailure = { e ->
                     _feedback.tryEmit(e.message ?: "Failed to reset customer link.")

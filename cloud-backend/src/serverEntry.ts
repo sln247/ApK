@@ -12,6 +12,7 @@ import { getFirestore } from "firebase-admin/firestore";
 import { getMessaging } from "firebase-admin/messaging";
 import { createCloudConnectApp } from "./api/server";
 import { CloudSyncEngine } from "./sync/syncEngine";
+import { IspPanelClient } from "./panel/ispPanelClient";
 
 export const DEFAULT_FIREBASE_PROJECT_ID = "gen-lang-client-0311178457";
 export const DEFAULT_FIRESTORE_DATABASE_ID =
@@ -163,8 +164,10 @@ export function startServer(): void {
   const auth = getAuth(firebaseApp);
   const messaging = getMessaging(firebaseApp);
 
-  const app = createCloudConnectApp({ db, auth, messaging });
-  const syncEngine = new CloudSyncEngine(db, messaging);
+  // One panel client shared by API-triggered and scheduled syncs so they reuse one panel login.
+  const panelClient = new IspPanelClient();
+  const app = createCloudConnectApp({ db, auth, messaging, panelClient });
+  const syncEngine = new CloudSyncEngine(db, messaging, panelClient);
 
   const port = Number.parseInt(process.env.PORT || "8080", 10);
   app.listen(port, () => {

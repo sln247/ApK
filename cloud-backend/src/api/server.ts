@@ -1,3 +1,4 @@
+import { syncHealth, expectedSyncIntervalMs } from "../sync/syncHealth";
 import crypto from "crypto";
 import express, { Request, Response, NextFunction } from "express";
 import { Auth } from "firebase-admin/auth";
@@ -112,8 +113,11 @@ export function createCloudConnectApp(deps: {
     "ai-studio-android-rocketis-72e6d9ff-5bf5-48e3-964a-c148e6508971";
 
   app.get("/health", (_req, res) => {
+    const sync = syncHealth.snapshot(Date.now(), expectedSyncIntervalMs());
     res.json({
-      ok: true,
+      ok: true, // process liveness only; see `sync` for background sync health
+      status: sync.status === "OK" ? "ok" : sync.status === "NOT_STARTED" ? "starting" : "degraded",
+      sync,
       service: "rocket-cloud-connect",
       region: "asia-southeast1",
       databaseId: configuredDatabaseId,
