@@ -114,14 +114,22 @@ export function createCloudConnectApp(deps: {
 
   app.get("/health", (_req, res) => {
     const sync = syncHealth.snapshot(Date.now(), expectedSyncIntervalMs());
+    const vaultConfigured = isMasterKeyConfigured();
+    const status = !vaultConfigured
+      ? "degraded"
+      : sync.status === "OK"
+      ? "ok"
+      : sync.status === "NOT_STARTED"
+      ? "starting"
+      : "degraded";
     res.json({
-      ok: true, // process liveness only; see `sync` for background sync health
-      status: sync.status === "OK" ? "ok" : sync.status === "NOT_STARTED" ? "starting" : "degraded",
+      ok: true, // process liveness only; see `status`, `vaultConfigured`, and `sync`
+      status,
       sync,
       service: "rocket-cloud-connect",
       region: "asia-southeast1",
       databaseId: configuredDatabaseId,
-      vaultConfigured: isMasterKeyConfigured(),
+      vaultConfigured,
       timestampMs: Date.now(),
     });
   });

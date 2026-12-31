@@ -24,6 +24,7 @@ const {
   extractMonitoringFromJson,
   extractMonitoringDataTableAjaxRequests,
   extractMonitoringDataTableAjaxUrls,
+  extractMonitoringFilterParams,
   isSafeReadOnlyMonitoringPath,
   extractTableHeaderLabels,
   normalizeSubscriberKey,
@@ -4831,4 +4832,63 @@ test("Phase 1: resolveSubscriberClaimToken never falls back to shared default pa
     else process.env.DEFAULT_PPPOE_PORTAL_PASSWORD = prevDefault;
   }
 });
+
+test("extractMonitoringFilterParams extracts IDs from select, input, JS, and query strings without inventing defaults", () => {
+  const html = `
+    <input value="42" name="macResellerId" type="hidden" />
+    <select id="server" name="server">
+      <option value="3">Default</option>
+      <option value="9" selected="selected">Branch B</option>
+    </select>
+    <script>const cfg = { service: "77" };</script>
+  `;
+  assert.deepEqual(extractMonitoringFilterParams(html), {
+    macResellerId: "42",
+    server: "9",
+    service: "77",
+  });
+
+  const queryHtml = `<a href="/MACResellerMonitoring/MacResellerMonitorAjax/?macResellerId=15&server=4">Mon</a>`;
+  assert.deepEqual(extractMonitoringFilterParams(queryHtml), {
+    macResellerId: "15",
+    server: "4",
+  });
+
+  assert.deepEqual(extractMonitoringFilterParams("<html><body>Empty</body></html>"), {});
+});
+
+test("/health reports degraded when CLOUD_CONNECT_MASTER_KEY is missing even if syncHealth is OK", async () => {
+  const { createCloudConnectApp } = require("../dist/api/server");
+  const { syncHealth } = require("../dist/sync/syncHealth");
+  const prevKey = process.env.CLOUD_CONNECT_MASTER_KEY;
+  delete process.env.CLOUD_CONNECT_MASTER_KEY;
+  syncHealth.resetForTests();
+  const now = Date.now();
+  syncHealth.startCycle(now - 500);
+  syncHealth.finishCycle(now, 1, 1);
+
+  const app = createCloudConnectApp({
+    db: { collection: () => ({ doc: () => ({ get: async () => ({ exists: false }) }) }) },
+    auth: { verifyIdToken: async () => ({ uid: "x" }), revokeRefreshTokens: async () => {} },
+    messaging: null,
+    panelClient: {},
+  });
+  const server = app.listen(0);
+  try {
+    const port = server.address().port;
+    const res = await fetch(`http://127.0.0.1:${port}/health`);
+    assert.equal(res.status, 200);
+    const body = await res.json();
+    assert.equal(body.vaultConfigured, false);
+    assert.equal(body.sync.status, "OK");
+    assert.equal(body.status, "degraded");
+  } finally {
+    server.close();
+    syncHealth.resetForTests();
+    if (prevKey === undefined) delete process.env.CLOUD_CONNECT_MASTER_KEY;
+    else process.env.CLOUD_CONNECT_MASTER_KEY = prevKey;
+  }
+});
+
+
 

@@ -31,7 +31,7 @@ class SyncHealthTracker {
     this.lastCycleStartedAtMs = nowMs;
   }
 
-  /** A cycle with no accounts to sync counts as healthy; attempted>0 needs at least one success. */
+  /** A cycle with no accounts to sync counts as healthy; attempted>0 requires all attempted accounts to succeed. */
   finishCycle(nowMs: number, attempted: number, succeeded: number, error = ""): void {
     this.lastCycleFinishedAtMs = nowMs;
     this.cyclesRun += 1;

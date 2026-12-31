@@ -422,7 +422,7 @@ class CustomerPortalLogicTest {
         val provisionedSub = store.getLocalSubscribersSnapshot().first { it.subscriberKey == "sl-161" }
         val unprovisionedSub = provisionedSub.copy(claimToken = "")
         assertFalse(PppoeDashboardViewModel.usesDefaultPortalPassword(provisionedSub, ""))
-        assertTrue(PppoeDashboardViewModel.usesDefaultPortalPassword(unprovisionedSub, ""))
+        assertFalse(PppoeDashboardViewModel.usesDefaultPortalPassword(unprovisionedSub, ""))
     }
 
     @Test
@@ -480,9 +480,9 @@ class CustomerPortalLogicTest {
         val byDueOnly = PppoeDashboardViewModel.filterSubscribers(list, "sl", ConnectionStatus.DUE)
         assertEquals(listOf(defaultSub), byDueOnly)
 
-        // Default '1133' password indicator matches defaultSub & blank-token suspendedSub, not customPassSub
+        // Default password indicator matches defaultSub only; blank-token unprovisioned & customPassSub return false
         assertTrue(PppoeDashboardViewModel.usesDefaultPortalPassword(defaultSub, "1133"))
-        assertTrue(PppoeDashboardViewModel.usesDefaultPortalPassword(suspendedSub, "1133"))
+        assertFalse(PppoeDashboardViewModel.usesDefaultPortalPassword(suspendedSub, "1133"))
         assertFalse(PppoeDashboardViewModel.usesDefaultPortalPassword(customPassSub, "1133"))
     }
 
@@ -2664,5 +2664,33 @@ class CustomerPortalLogicTest {
         assertEquals("15 Mbps", afterOlderMirror.rxRate)
         assertEquals(newerTs, afterOlderMirror.monitoringUpdatedAtMs)
     }
+
+    @Test
+    fun usesDefaultPortalPassword_returnsFalseForBlankPasswordOrUnprovisionedToken() {
+        val base = SyncedSubscriber(
+            subscriberKey = "sub_unprov",
+            subscriberId = "sub_unprov",
+            customerName = "Unprovisioned User",
+            packageName = "20 Mbps",
+            monthlyFeeBdt = 700L,
+            dueAmountBdt = 0L,
+            connectionStatus = ConnectionStatus.ACTIVE.name,
+            claimToken = ""
+        )
+        assertFalse(PppoeDashboardViewModel.usesDefaultPortalPassword(base, defaultPassword = ""))
+        assertFalse(PppoeDashboardViewModel.usesDefaultPortalPassword(base, defaultPassword = "ConfiguredPass"))
+
+        val withDefaultToken = base.copy(
+            claimToken = MainPanelDomBridge.computeClaimToken("sub_unprov", "ConfiguredPass")
+        )
+        assertFalse(PppoeDashboardViewModel.usesDefaultPortalPassword(withDefaultToken, defaultPassword = ""))
+        assertTrue(PppoeDashboardViewModel.usesDefaultPortalPassword(withDefaultToken, defaultPassword = "ConfiguredPass"))
+
+        val withCustomToken = base.copy(
+            claimToken = MainPanelDomBridge.computeClaimToken("sub_unprov", "CustomPass99")
+        )
+        assertFalse(PppoeDashboardViewModel.usesDefaultPortalPassword(withCustomToken, defaultPassword = "ConfiguredPass"))
+    }
 }
+
 

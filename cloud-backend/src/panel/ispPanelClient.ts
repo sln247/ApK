@@ -2379,18 +2379,30 @@ export class IspPanelClient {
         // numeric defaults are the user's previously supplied live curl parameters.
         const isOnlineSource = (u: string): boolean => /online|macresellermonitorajax/i.test(safePath(u));
         monAjaxReqs.sort((a, b) => Number(isOnlineSource(b.url)) - Number(isOnlineSource(a.url)));
+        let monFallbackParamSource = "";
         if (
           !monAjaxReqs.some((r) => isOnlineSource(r.url)) &&
           new URL(baseUrl).hostname.toLowerCase() === "rocketinternet.ispdigital.cloud"
         ) {
-          const readPanelId = (key: string, fallback: string): string => {
-            const match = monitoringPage.body.match(new RegExp(key + "\\s*[:=]\\s*[\"']?(\\d+)\\b", "i"));
-            return match?.[1] || fallback;
+          const extracted = extractMonitoringFilterParams(monitoringPage.body);
+          const pickParam = (
+            key: "macResellerId" | "server" | "service",
+            envName: string,
+            legacyFallback: string
+          ): { value: string; source: "page" | "env" | "fallback_default" } => {
+            if (extracted[key]) return { value: extracted[key]!, source: "page" };
+            const envVal = String(process.env[envName] || "").trim();
+            if (/^\d+$/.test(envVal)) return { value: envVal, source: "env" };
+            return { value: legacyFallback, source: "fallback_default" };
           };
+          const resellerParam = pickParam("macResellerId", "ROCKET_MONITORING_MAC_RESELLER_ID", "27");
+          const serverParam = pickParam("server", "ROCKET_MONITORING_SERVER_ID", "3");
+          const serviceParam = pickParam("service", "ROCKET_MONITORING_SERVICE_ID", "30");
+          monFallbackParamSource = `params=${resellerParam.source}/${serverParam.source}/${serviceParam.source}`;
           const fallbackUrl = new URL("/MACResellerMonitoring/MacResellerMonitorAjax/", baseUrl);
-          fallbackUrl.searchParams.set("macResellerId", readPanelId("macResellerId", "27"));
-          fallbackUrl.searchParams.set("server", readPanelId("server", "3"));
-          fallbackUrl.searchParams.set("service", readPanelId("service", "30"));
+          fallbackUrl.searchParams.set("macResellerId", resellerParam.value);
+          fallbackUrl.searchParams.set("server", serverParam.value);
+          fallbackUrl.searchParams.set("service", serviceParam.value);
           fallbackUrl.searchParams.set("zone", "");
           fallbackUrl.searchParams.set("subZone", "");
           fallbackUrl.searchParams.set("box", "");
@@ -2523,7 +2535,8 @@ export class IspPanelClient {
               ).map((m) => m[1])
             )
           ).slice(0, 20);
-          monitoringError = `${monitoringError} Tried: ${ajaxTrace.join("; ")} PageRefs: ${pageRefs.join(",")}`.slice(
+          const sourceNote = monFallbackParamSource ? ` ${monFallbackParamSource}` : "";
+          monitoringError = `${monitoringError}${sourceNote} Tried: ${ajaxTrace.join("; ")} PageRefs: ${pageRefs.join(",")}`.slice(
             0,
             900
           );
@@ -2886,6 +2899,62 @@ export function extractMonitoringDataTableAjaxUrls(
   baseUrl: string
 ): string[] {
   return extractMonitoringDataTableAjaxRequests(rawHtml, baseUrl).map((spec) => spec.url);
+}
+
+export interface MonitoringFilterParams {
+  macResellerId?: string;
+  server?: string;
+  service?: string;
+}
+
+/**
+ * Extracts numeric monitoring filter IDs embedded in panel HTML/JS without inventing values.
+ * Checks JS assignments, query strings, hidden/text <input> elements, and selected <option>s.
+ */
+export function extractMonitoringFilterParams(rawHtml: string): MonitoringFilterParams {
+  const result: MonitoringFilterParams = {};
+  const keys: Array<keyof MonitoringFilterParams> = ["macResellerId", "server", "service"];
+  for (const key of keys) {
+    // 1. <select name|id="key">...<option selected value="123">...</select>
+    const selectRe = new RegExp(
+      `<select\\b[^>]*\\b(?:name|id)\\s*=\\s*["']${key}["'][^>]*>([\\s\\S]*?)<\\/select>`,
+      "i"
+    );
+    const selectMatch = rawHtml.match(selectRe);
+    if (selectMatch) {
+      const selectBody = selectMatch[1] || "";
+      const optSelectedFirst = selectBody.match(
+        /<option\b[^>]*\bselected(?:\s*=\s*["']?selected["']?)?[^>]*\bvalue\s*=\s*["']?(\d+)["']?/i
+      );
+      const optValueFirst = selectBody.match(
+        /<option\b[^>]*\bvalue\s*=\s*["']?(\d+)["']?[^>]*\bselected(?:\s*=\s*["']?selected["']?)?/i
+      );
+      const selectedVal = optSelectedFirst?.[1] || optValueFirst?.[1];
+      if (selectedVal) {
+        result[key] = selectedVal;
+        continue;
+      }
+    }
+    // 2. <input name|id="key" value="123"> (either attribute order)
+    const inputNameFirst = rawHtml.match(
+      new RegExp(`<input\\b[^>]*\\b(?:name|id)\\s*=\\s*["']${key}["'][^>]*\\bvalue\\s*=\\s*["']?(\\d+)["']?`, "i")
+    );
+    const inputValFirst = rawHtml.match(
+      new RegExp(`<input\\b[^>]*\\bvalue\\s*=\\s*["']?(\\d+)["']?[^>]*\\b(?:name|id)\\s*=\\s*["']${key}["']`, "i")
+    );
+    if (inputNameFirst?.[1] || inputValFirst?.[1]) {
+      result[key] = inputNameFirst?.[1] || inputValFirst?.[1];
+      continue;
+    }
+    // 3. Query string or JS property/assignment (macResellerId=27, macResellerId: "27")
+    const jsOrQueryMatch = rawHtml.match(
+      new RegExp(`(?:[?&]|\\b)${key}\\s*[:=]\\s*["']?(\\d+)\\b`, "i")
+    );
+    if (jsOrQueryMatch?.[1]) {
+      result[key] = jsOrQueryMatch[1];
+    }
+  }
+  return result;
 }
 
 export function extractMonitoringPaginationUrls(

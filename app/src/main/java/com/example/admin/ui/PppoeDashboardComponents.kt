@@ -425,19 +425,24 @@ internal fun PppoeUserAccountCard(
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier.weight(1f)
                         ) {
+                            val isPasswordUnset = !usesDefaultPassword && subscriber.claimToken.isBlank()
                             Icon(
                                 imageVector = Icons.Rounded.Key,
                                 contentDescription = null,
-                                tint = if (usesDefaultPassword) RoyalBlue else StatusSuccess,
+                                tint = when {
+                                    usesDefaultPassword -> RoyalBlue
+                                    isPasswordUnset -> MaterialTheme.colorScheme.onSurfaceVariant
+                                    else -> StatusSuccess
+                                },
                                 modifier = Modifier.size(16.dp)
                             )
                             Spacer(modifier = Modifier.width(8.dp))
                             Column {
                                 Text(
-                                    text = if (usesDefaultPassword) {
-                                        stringResource(R.string.dashboard_card_default_pass_label)
-                                    } else {
-                                        stringResource(R.string.dashboard_card_custom_pass_label)
+                                    text = when {
+                                        usesDefaultPassword -> stringResource(R.string.dashboard_card_default_pass_label)
+                                        isPasswordUnset -> "Portal Password"
+                                        else -> stringResource(R.string.dashboard_card_custom_pass_label)
                                     },
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -454,9 +459,13 @@ internal fun PppoeUserAccountCard(
                                 }
                                 if (!usesDefaultPassword) {
                                     Text(
-                                        text = stringResource(R.string.dashboard_card_custom_pass_value),
+                                        text = if (isPasswordUnset) {
+                                            "Not set — admin setup required"
+                                        } else {
+                                            stringResource(R.string.dashboard_card_custom_pass_value)
+                                        },
                                         style = MaterialTheme.typography.bodySmall,
-                                        color = StatusSuccess,
+                                        color = if (isPasswordUnset) MaterialTheme.colorScheme.onSurfaceVariant else StatusSuccess,
                                         fontWeight = FontWeight.Medium
                                     )
                                 }
@@ -1130,10 +1139,10 @@ internal fun shareSubscriberInfo(
     onShowMessage: (String) -> Unit
 ) {
     val statusLabel = ConnectionStatus.fromRaw(subscriber.connectionStatus).label
-    val passLine = if (usesDefaultPass) {
-        "Portal Password: $defaultPassword"
-    } else {
-        "Portal Password: Custom password set"
+    val passLine = when {
+        usesDefaultPass && defaultPassword.isNotBlank() -> "Portal Password: $defaultPassword"
+        subscriber.claimToken.isBlank() -> "Portal Password: Not set (admin setup required)"
+        else -> "Portal Password: Custom password set"
     }
     val summary = buildString {
         appendLine("Rocket ISP Billing & Portal Summary")

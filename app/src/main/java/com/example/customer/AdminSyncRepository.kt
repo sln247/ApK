@@ -1713,6 +1713,8 @@ class AdminSyncRepository(
     }
 
     suspend fun adminRejectLinkRequest(request: LinkRequest): Result<Unit> = runCatching {
+        val user = currentAuth()?.currentUser
+        check(user != null && verifyAdminStatus(user)) { "Admin sign-in required." }
         requireDb().collection("link_requests").document(request.userId).delete().await()
         Unit
     }
