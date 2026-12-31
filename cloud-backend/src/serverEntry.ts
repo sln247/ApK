@@ -11,7 +11,7 @@ import { getAuth } from "firebase-admin/auth";
 import { getFirestore } from "firebase-admin/firestore";
 import { getMessaging } from "firebase-admin/messaging";
 import { createCloudConnectApp } from "./api/server";
-import { CloudSyncEngine } from "./sync/syncEngine";
+import { CloudSyncEngine, isBackgroundSchedulerEnabled } from "./sync/syncEngine";
 import { IspPanelClient } from "./panel/ispPanelClient";
 import { isMasterKeyConfigured } from "./crypto/vault";
 
@@ -186,11 +186,19 @@ export function startServer(): void {
   });
 
   // Background worker loop when hosted on Render / Cloud Run / VPS
+  if (!isBackgroundSchedulerEnabled(process.env)) {
+    console.log(
+      "Background sync scheduler disabled via ENABLE_BACKGROUND_SYNC_SCHEDULER=false."
+    );
+    return;
+  }
   const intervalMs = Number.parseInt(process.env.CLOUD_SYNC_INTERVAL_MS || "180000", 10);
   const runScheduledCycle = () => {
-    syncEngine.runScheduledSyncAll().catch((err) => {
-      console.error("Scheduled cloud sync cycle error:", err);
-    });
+    syncEngine
+      .runScheduledSyncAll({ ownerId: "render_background_scheduler" })
+      .catch((err) => {
+        console.error("Scheduled cloud sync cycle error:", err);
+      });
   };
   const startupTimer = setTimeout(runScheduledCycle, 5_000);
   startupTimer.unref();

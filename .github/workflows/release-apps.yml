@@ -1,12 +1,13 @@
 name: Release Rocket ISP Ecosystem (Coordinated)
 
 on:
-  push:
-    branches:
-      - main
-      - master
   workflow_dispatch:
     inputs:
+      confirm_release:
+        description: "Explicit approval required to build, publish GitHub Releases, and push update metadata"
+        type: boolean
+        required: true
+        default: false
       release_notes:
         description: "Optional shared release notes"
         required: false
@@ -27,6 +28,7 @@ permissions:
 jobs:
   release_manager:
     name: Build & Release Rocket ISP Manager (:app)
+    if: github.event_name == 'workflow_dispatch' && inputs.confirm_release == true
     permissions:
       contents: write
     uses: ./.github/workflows/release-manager.yml
@@ -37,6 +39,7 @@ jobs:
 
   release_care:
     name: Build & Release Rocket Care (:customerapp)
+    if: github.event_name == 'workflow_dispatch' && inputs.confirm_release == true
     permissions:
       contents: write
     uses: ./.github/workflows/release-care.yml
@@ -50,7 +53,7 @@ jobs:
     needs:
       - release_manager
       - release_care
-    if: success() && github.ref_type != 'tag'
+    if: success() && github.event_name == 'workflow_dispatch' && inputs.confirm_release == true
     concurrency:
       group: release-latest-build
       cancel-in-progress: false

@@ -147,3 +147,4 @@ jobs:
           npm --prefix cloud-backend test
           node cloud-backend/scripts/check-render-config.js
           node --test cloud-backend/test/e2eIntegration.test.js
+          node --test cloud-backend/test/workflowPolicy.test.js

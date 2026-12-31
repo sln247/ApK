@@ -26,10 +26,10 @@ on:
   workflow_dispatch:
     inputs:
       deploy:
-        description: "Deploy after tests pass (requires FIREBASE_SERVICE_ACCOUNT secret)"
+        description: "Deploy after tests pass (requires FIREBASE_SERVICE_ACCOUNT secret and explicit opt-in)"
         type: boolean
         required: false
-        default: true
+        default: false
       deploy_target:
         description: "Firebase deploy target (firestore:rules for Spark Plan + Render)"
         type: choice
@@ -114,6 +114,9 @@ jobs:
       - name: Run local HTTP end-to-end integration tests
         run: node --test cloud-backend/test/e2eIntegration.test.js
 
+      - name: Verify release-control & scheduler policy tests
+        run: node --test cloud-backend/test/workflowPolicy.test.js
+
       - name: Run Firestore security rules emulator tests
         run: |
           set -euo pipefail
@@ -134,8 +137,8 @@ jobs:
       - name: Deploy Firestore Rules & Verify Live Backend (asia-southeast1)
         if: |
           success() &&
-          github.event_name != 'pull_request' &&
-          (github.event_name == 'push' || github.event.inputs.deploy == 'true')
+          github.event_name == 'workflow_dispatch' &&
+          github.event.inputs.deploy == 'true'
         env:
           FIREBASE_SA: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
           FIREBASE_PROJECT_ID_SECRET: ${{ secrets.FIREBASE_PROJECT_ID }}

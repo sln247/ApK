@@ -2432,6 +2432,11 @@ export class IspPanelClient {
         }));
         const visitedMonAjaxKeys = new Set<string>();
         const ajaxTrace: string[] = [];
+        let primarySourceUrl = "";
+        let primarySourceSucceeded = false;
+        let lastSecondaryFailure = "";
+        let primaryFailed = false;
+        let primaryFailureMessage = "";
         while (monQueue.length > 0) {
           if (visitedMonitoringUrls.size >= MAX_MONITORING_PAGES) {
             monitoringComplete = false;
@@ -2439,6 +2444,11 @@ export class IspPanelClient {
             break;
           }
           const reqItem = monQueue.shift()!;
+          const isPrimaryCandidate = isOnlineSource(reqItem.url);
+          if (primarySourceSucceeded && reqItem.url !== primarySourceUrl) {
+            ajaxTrace.push(`${safePath(reqItem.url)} skipped (primary online source succeeded)`);
+            continue;
+          }
           const visitKey = `${reqItem.url}#start=${reqItem.start}`;
           if (visitedMonAjaxKeys.has(visitKey)) continue;
           visitedMonAjaxKeys.add(visitKey);
@@ -2500,6 +2510,13 @@ export class IspPanelClient {
                     return { rowLen: 0, totalRec: 0 };
                   }
                 })();
+                const extractedCount = Object.keys(
+                  extractMonitoringFromJson(ajaxRes.body, 0, monitoringHeaderHints)
+                ).length;
+                if (isPrimaryCandidate && (extractedCount > 0 || parsedPageObj.rowLen > 0)) {
+                  primarySourceSucceeded = true;
+                  primarySourceUrl = reqItem.url;
+                }
                 const nextCumul = reqItem.cumulativeRows + parsedPageObj.rowLen;
                 if (parsedPageObj.rowLen > 0 && parsedPageObj.totalRec > nextCumul) {
                   monQueue.push({
@@ -2515,16 +2532,33 @@ export class IspPanelClient {
                 monitoringHtmlPages.push(ajaxRes.body);
               }
             } else {
-              monitoringComplete = false;
-              monitoringError = `Monitoring AJAX ${safePath(reqItem.url)} returned HTTP ${ajaxRes.status}.`;
+              const errMsg = `Monitoring AJAX ${safePath(reqItem.url)} returned HTTP ${ajaxRes.status}.`;
+              if (isPrimaryCandidate && (!primarySourceSucceeded || reqItem.url === primarySourceUrl)) {
+                primaryFailed = true;
+                primaryFailureMessage = errMsg;
+              } else {
+                lastSecondaryFailure = errMsg;
+              }
             }
           } catch (err) {
             if (err instanceof PanelDiagnosticError && err.code === "SESSION_COOKIE_FAILED") {
               throw err;
             }
-            monitoringComplete = false;
-            monitoringError = err instanceof Error ? err.message : "Failed to fetch monitoring AJAX page.";
+            const errMsg = err instanceof Error ? err.message : "Failed to fetch monitoring AJAX page.";
+            if (isPrimaryCandidate && (!primarySourceSucceeded || reqItem.url === primarySourceUrl)) {
+              primaryFailed = true;
+              primaryFailureMessage = errMsg;
+            } else {
+              lastSecondaryFailure = errMsg;
+            }
           }
+        }
+        if (primaryFailed || (!primarySourceSucceeded && lastSecondaryFailure)) {
+          monitoringComplete = false;
+          monitoringError = primaryFailureMessage || lastSecondaryFailure;
+        } else if (!primarySourceSucceeded && monitoringJsonPages.length === 0 && monitoringHtmlPages.length === 0) {
+          monitoringComplete = false;
+          monitoringError = monitoringError || "No monitoring data returned by candidate AJAX endpoints.";
         }
         if (!monitoringComplete && ajaxTrace.length > 0) {
           // Paths, status codes, sizes and a short server error excerpt; no cookies, tokens or subscriber data.

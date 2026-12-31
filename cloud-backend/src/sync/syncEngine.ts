@@ -17,6 +17,21 @@ import {
   PanelSubscriberRow,
 } from "../panel/ispPanelClient";
 
+export const SCHEDULER_LOCK_COLLECTION = "system_locks";
+export const SCHEDULER_LOCK_DOC_ID = "cloud_sync_scheduler";
+export const SCHEDULER_LOCK_TTL_MS = 4 * 60 * 1000;
+
+export function isBackgroundSchedulerEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  const raw = String(env.ENABLE_BACKGROUND_SYNC_SCHEDULER ?? "").trim().toLowerCase();
+  if (raw === "false" || raw === "0" || raw === "no") return false;
+  return true;
+}
+
+export function isFirebaseSchedulerEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  const raw = String(env.ENABLE_FIREBASE_SCHEDULED_SYNC ?? "").trim().toLowerCase();
+  return raw === "true" || raw === "1" || raw === "yes";
+}
+
 export interface ConflictMergeInput {
   existingMonitoringUpdatedAtMs?: number;
   incomingMonitoringUpdatedAtMs?: number;
@@ -1008,11 +1023,57 @@ export class CloudSyncEngine {
     };
   }
 
-  async runScheduledSyncAll(): Promise<number> {
+  async runScheduledSyncAll(opts?: { ownerId?: string; nowMs?: number }): Promise<number> {
     if (this.scheduledSyncInFlight) {
       return 0;
     }
     this.scheduledSyncInFlight = true;
+    const ownerId = opts?.ownerId || `scheduler_${crypto.randomBytes(4).toString("hex")}`;
+    const lockNowMs = opts?.nowMs ?? Date.now();
+    const lockRef = this.db.collection(SCHEDULER_LOCK_COLLECTION).doc(SCHEDULER_LOCK_DOC_ID);
+    let lockAcquired = false;
+
+    try {
+      const dbWithTx = this.db as Firestore & {
+        runTransaction?: <T>(fn: (tx: { get: (r: typeof lockRef) => Promise<{ exists: boolean; get: (f: string) => unknown }>; set: (r: typeof lockRef, d: Record<string, unknown>) => void }) => Promise<T>) => Promise<T>;
+      };
+      if (typeof dbWithTx.runTransaction === "function") {
+        lockAcquired = await dbWithTx.runTransaction(async (tx) => {
+          const snap = await tx.get(lockRef);
+          const expiresAtMs = snap.exists ? Number(snap.get("expiresAtMs") || 0) : 0;
+          if (snap.exists && expiresAtMs > lockNowMs) {
+            return false;
+          }
+          tx.set(lockRef, {
+            ownerId,
+            acquiredAtMs: lockNowMs,
+            expiresAtMs: lockNowMs + SCHEDULER_LOCK_TTL_MS,
+          });
+          return true;
+        });
+      } else {
+        const snap = await lockRef.get();
+        const expiresAtMs = snap.exists ? Number(snap.get("expiresAtMs") || 0) : 0;
+        if (snap.exists && expiresAtMs > lockNowMs) {
+          lockAcquired = false;
+        } else {
+          await lockRef.set({
+            ownerId,
+            acquiredAtMs: lockNowMs,
+            expiresAtMs: lockNowMs + SCHEDULER_LOCK_TTL_MS,
+          });
+          lockAcquired = true;
+        }
+      }
+      if (!lockAcquired) {
+        console.log("[cloud-scheduler] Skipped cycle: another scheduler instance holds an active lease.");
+        return 0;
+      }
+    } catch (lockErr) {
+      this.scheduledSyncInFlight = false;
+      throw lockErr;
+    }
+
     syncHealth.startCycle(Date.now());
     let attempted = 0;
     let succeeded = 0;
@@ -1063,6 +1124,21 @@ export class CloudSyncEngine {
       syncHealth.finishCycle(Date.now(), Math.max(attempted, 1), 0, err instanceof Error ? err.message : "cycle failed");
       throw err;
     } finally {
+      if (lockAcquired) {
+        try {
+          const snap = await lockRef.get();
+          if (snap.exists && String(snap.get("ownerId") || "") === ownerId) {
+            await lockRef.set({
+              ownerId,
+              acquiredAtMs: lockNowMs,
+              expiresAtMs: 0,
+              releasedAtMs: Date.now(),
+            });
+          }
+        } catch {
+          // Lease naturally expires after SCHEDULER_LOCK_TTL_MS if release fails.
+        }
+      }
       this.scheduledSyncInFlight = false;
     }
   }

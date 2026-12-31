@@ -5312,6 +5312,179 @@ test("P1: all 5 sensitive admin actions write PII-free audit logs and survive au
   }
 });
 
+test("P0: secondary monitoring AJAX HTTP 500 does not poison monitoringComplete after primary MacResellerMonitorAjax succeeds", async () => {
+  const realFetch = globalThis.fetch;
+  const requestedPaths = [];
+  globalThis.fetch = async (urlInput, init) => {
+    const u = new URL(typeof urlInput === "string" ? urlInput : urlInput.toString());
+    const method = String((init && init.method) || "GET").toUpperCase();
+    requestedPaths.push(u.pathname);
+    if (u.pathname === "/Account/Login" && method === "GET") {
+      return new Response(
+        `<form action="/Account/Login" method="post"><input type="hidden" name="__RequestVerificationToken" value="tok1"/><input type="text" name="UserName"/><input type="password" name="Password"/></form>`,
+        {
+          status: 200,
+          headers: {
+            "content-type": "text/html",
+            "set-cookie": "__RequestVerificationToken=tok1; Path=/",
+          },
+        }
+      );
+    }
+    if (u.pathname === "/Account/Login" && method === "POST") {
+      return new Response("", {
+        status: 302,
+        headers: {
+          location: "/Home/Index",
+          "set-cookie": ".AspNet.ApplicationCookie=sess_ok; Path=/",
+        },
+      });
+    }
+    if (u.pathname === "/Home/Index") {
+      return new Response("<html><body>Dashboard</body></html>", { status: 200, headers: { "content-type": "text/html" } });
+    }
+    if (u.pathname === "/MACResellerClient/Index") {
+      return new Response(
+        `<table><thead><tr><th>User Name</th><th>Full Name</th><th>Status</th></tr></thead><tbody><tr><td>pppoe_01</td><td>User One</td><td>Active</td></tr><tr><td>pppoe_02</td><td>User Two</td><td>Active</td></tr></tbody></table>`,
+        { status: 200, headers: { "content-type": "text/html" } }
+      );
+    }
+    if (u.pathname === "/MACResellerMonitoring/Index") {
+      return new Response(
+        `<html><body>
+          <script>
+            $('#SecondaryStats').DataTable({ ajax: { url: "/MACResellerMonitoring/AjaxSummaryStats" } });
+            $('#MainMonitor').DataTable({ ajax: { url: "/MACResellerMonitoring/MacResellerMonitorAjax" } });
+          </script>
+          <table><thead><tr><th>User Name</th><th>Status</th></tr></thead><tbody></tbody></table>
+        </body></html>`,
+        { status: 200, headers: { "content-type": "text/html" } }
+      );
+    }
+    if (u.pathname.startsWith("/MACResellerMonitoring/MacResellerMonitorAjax")) {
+      return new Response(
+        JSON.stringify({
+          draw: 1,
+          recordsTotal: 2,
+          recordsFiltered: 2,
+          data: [
+            { UserName: "pppoe_01", Status: "Online" },
+            { UserName: "pppoe_02", Status: "Offline" },
+          ],
+        }),
+        { status: 200, headers: { "content-type": "application/json" } }
+      );
+    }
+    if (u.pathname.startsWith("/MACResellerMonitoring/AjaxSummaryStats")) {
+      return new Response("Internal Server Error", { status: 500, headers: { "content-type": "text/plain" } });
+    }
+    return new Response("Not Found", { status: 404 });
+  };
+  try {
+    const client = new IspPanelClient();
+    const snap = await client.fetchFullSnapshot({
+      panelUrl: "https://rocketinternet.ispdigital.cloud",
+      username: "reseller_iso",
+      password: "secret_password_123",
+    });
+    assert.equal(snap.monitoringComplete, true, "Primary online monitoring succeeded; secondary report tab must not poison status");
+    assert.equal(Object.keys(snap.monitoringByKey).length, 2);
+    assert.equal(
+      requestedPaths.some((p) => p.includes("AjaxSummaryStats")),
+      false,
+      "Secondary endpoint should be skipped after primary MacResellerMonitorAjax succeeds"
+    );
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
+test("P0: primary MacResellerMonitorAjax HTTP 500 keeps monitoringComplete=false with safe diagnostic trace", async () => {
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async (urlInput, init) => {
+    const u = new URL(typeof urlInput === "string" ? urlInput : urlInput.toString());
+    const method = String((init && init.method) || "GET").toUpperCase();
+    if (u.pathname === "/Account/Login" && method === "GET") {
+      return new Response(
+        `<form action="/Account/Login" method="post"><input type="hidden" name="__RequestVerificationToken" value="tok1"/><input type="text" name="UserName"/><input type="password" name="Password"/></form>`,
+        { status: 200, headers: { "content-type": "text/html", "set-cookie": "__RequestVerificationToken=tok1; Path=/" } }
+      );
+    }
+    if (u.pathname === "/Account/Login" && method === "POST") {
+      return new Response("", {
+        status: 302,
+        headers: { location: "/Home/Index", "set-cookie": ".AspNet.ApplicationCookie=sess_ok; Path=/" },
+      });
+    }
+    if (u.pathname === "/Home/Index") {
+      return new Response("<html><body>Dashboard</body></html>", { status: 200, headers: { "content-type": "text/html" } });
+    }
+    if (u.pathname === "/MACResellerClient/Index") {
+      return new Response(
+        `<table><thead><tr><th>User Name</th><th>Full Name</th><th>Status</th></tr></thead><tbody><tr><td>pppoe_01</td><td>User One</td><td>Active</td></tr></tbody></table>`,
+        { status: 200, headers: { "content-type": "text/html" } }
+      );
+    }
+    if (u.pathname === "/MACResellerMonitoring/Index") {
+      return new Response(
+        `<html><body>
+          <script>$('#MainMonitor').DataTable({ ajax: { url: "/MACResellerMonitoring/MacResellerMonitorAjax" } });</script>
+          <table><thead><tr><th>User Name</th><th>Status</th></tr></thead><tbody></tbody></table>
+        </body></html>`,
+        { status: 200, headers: { "content-type": "text/html" } }
+      );
+    }
+    if (u.pathname.startsWith("/MACResellerMonitoring/MacResellerMonitorAjax")) {
+      return new Response("Upstream Monitor 500", { status: 500, headers: { "content-type": "text/plain" } });
+    }
+    return new Response("Not Found", { status: 404 });
+  };
+  try {
+    const client = new IspPanelClient();
+    const snap = await client.fetchFullSnapshot({
+      panelUrl: "https://rocketinternet.ispdigital.cloud",
+      username: "reseller_fail",
+      password: "secret_password_123",
+    });
+    assert.equal(snap.monitoringComplete, false);
+    assert.ok(String(snap.monitoringError || "").includes("HTTP 500"));
+    assert.ok(String(snap.monitoringError || "").includes("MacResellerMonitorAjax"));
+    assert.equal(String(snap.monitoringError || "").includes("secret_password_123"), false);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
+test("Scheduler Safety: runScheduledSyncAll respects active distributed lease and releases lease on completion", async () => {
+  const nowMs = 1_700_000_000_000;
+  const dbWithActiveLease = createMemoryFirestore({
+    "system_locks/cloud_sync_scheduler": {
+      ownerId: "firebase_scheduled_cloud_sync",
+      acquiredAtMs: nowMs - 10_000,
+      expiresAtMs: nowMs + 120_000,
+    },
+  });
+  const blockedEngine = new CloudSyncEngine(dbWithActiveLease, null, new IspPanelClient());
+  const skipped = await blockedEngine.runScheduledSyncAll({ ownerId: "render_background_scheduler", nowMs });
+  assert.equal(skipped, 0, "Must skip when another scheduler instance holds an unexpired lease");
+  const unchangedLock = await dbWithActiveLease.collection("system_locks").doc("cloud_sync_scheduler").get();
+  assert.equal(unchangedLock.get("ownerId"), "firebase_scheduled_cloud_sync");
+
+  const dbExpired = createMemoryFirestore({
+    "system_locks/cloud_sync_scheduler": {
+      ownerId: "stale_owner",
+      acquiredAtMs: nowMs - 500_000,
+      expiresAtMs: nowMs - 1_000,
+    },
+  });
+  const activeEngine = new CloudSyncEngine(dbExpired, null, new IspPanelClient());
+  const ran = await activeEngine.runScheduledSyncAll({ ownerId: "render_background_scheduler", nowMs });
+  assert.equal(ran, 0);
+  const releasedLock = await dbExpired.collection("system_locks").doc("cloud_sync_scheduler").get();
+  assert.equal(releasedLock.get("ownerId"), "render_background_scheduler");
+  assert.equal(releasedLock.get("expiresAtMs"), 0, "Lease must be released after cycle completes");
+});
+
 
 
 

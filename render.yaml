@@ -24,6 +24,11 @@ services:
         value: sidratulmuntahahumaysha@gmail.com
       - key: CLOUD_SYNC_INTERVAL_MS
         value: "180000"
+      # Scheduler overlap guards — keep Firebase scheduledCloudSync disabled when Render runs the scheduler
+      - key: ENABLE_BACKGROUND_SYNC_SCHEDULER
+        value: "true"
+      - key: ENABLE_FIREBASE_SCHEDULED_SYNC
+        value: "false"
       # Secrets — configure exclusively in Render Dashboard (never commit values)
       - key: CLOUD_CONNECT_MASTER_KEY
         sync: false
