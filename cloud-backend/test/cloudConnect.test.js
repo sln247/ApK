@@ -3506,6 +3506,7 @@ test("legacy DataTables aaData, iTotalRecords, array-of-arrays, expanded safe ta
 test("IspPanelClient sends X-Requested-With and same-origin Referer on client & monitoring AJAX fallbacks", async () => {
   const originalFetch = global.fetch;
   const recordedAjaxHeaders = [];
+  let exposeMonitoringIds = true;
   const base = "https://rocketinternet.ispdigital.cloud";
   const resp = (body, status = 200, headers = {}) =>
     new Response(body, { status, headers: { "content-type": "text/html", ...headers } });
@@ -3577,6 +3578,7 @@ test("IspPanelClient sends X-Requested-With and same-origin Referer on client & 
             <tbody></tbody>
           </table>
           <script>
+            ${exposeMonitoringIds ? 'var macResellerId = 27; var server = 3; var service = 30;' : ''}
             $('#onlineClientMonitoringList').dataTable({
               // This action-like helper must be rejected; client should use the safe known GET fallback.
             sAjaxSource: '/MACResellerMonitoring/AjaxEnableInSoftwareDisableInMikrotikList'
@@ -3631,6 +3633,22 @@ test("IspPanelClient sends X-Requested-With and same-origin Referer on client & 
       assert.equal(req.xRequestedWith, "XMLHttpRequest");
       assert.equal(req.referer.startsWith(base), true);
     }
+
+    // When the authenticated page no longer exposes the three scope identifiers,
+    // the legacy monitoring endpoint must not be called with guessed values.
+    exposeMonitoringIds = false;
+    const guarded = await client.fetchFullSnapshot({
+      panelUrl: base,
+      username: "synthetic_user",
+      password: "synthetic_password",
+    });
+    assert.equal(guarded.monitoringComplete, false);
+    assert.match(guarded.monitoringError || "", /refusing guessed panel\/server\/service identifiers/);
+    assert.equal(
+      recordedAjaxHeaders.filter((req) => req.url.includes("MacResellerMonitorAjax")).length,
+      1,
+      "the unscoped legacy monitoring endpoint must not be requested a second time"
+    );
   } finally {
     global.fetch = originalFetch;
   }
@@ -4832,3 +4850,66 @@ test("Phase 1: resolveSubscriberClaimToken never falls back to shared default pa
   }
 });
 
+
+
+test("IspPanelClient refuses legacy monitoring AJAX when authenticated page omits all scope identifiers", async () => {
+  const originalFetch = globalThis.fetch;
+  const requestedPaths = [];
+  const makeResponse = ({ status = 200, body = "", headers = {} }) => {
+    const map = new Map(Object.entries(headers).map(([k, v]) => [k.toLowerCase(), v]));
+    const setCookies = headers["Set-Cookie"] ? [headers["Set-Cookie"]] : [];
+    return {
+      status,
+      headers: { get: (k) => map.get(k.toLowerCase()) ?? null, getSetCookie: () => setCookies },
+      text: async () => body,
+    };
+  };
+  globalThis.fetch = async (url, init = {}) => {
+    const u = new URL(url);
+    requestedPaths.push(u.pathname);
+    if (u.pathname === "/Account/Login") {
+      return makeResponse({
+        headers: { "Set-Cookie": "__RequestVerificationToken=csrf; Path=/" },
+        body: `<form action="/Account/LoginChecker" method="post"><input type="hidden" name="__RequestVerificationToken" value="csrf"/><input type="text" name="Username"/><input type="password" name="Password"/></form>`,
+      });
+    }
+    if (u.pathname === "/Account/LoginChecker") {
+      return makeResponse({
+        status: 302,
+        headers: { Location: "/", "Set-Cookie": ".AspNet.ApplicationCookie=session; Path=/" },
+      });
+    }
+    if (u.pathname === "/") return makeResponse({ body: "<html>Dashboard</html>" });
+    if (u.pathname === "/MACResellerClient/Index") {
+      return makeResponse({
+        body: "<table><tr><th>SL</th><th>PPPoE ID</th><th>Customer Name</th><th>Phone</th><th>Package</th><th>Monthly Bill</th><th>Due</th><th>Status</th></tr><tr><td>1</td><td>scope_user</td><td>Scope User</td><td>01700000000</td><td>20M</td><td>500</td><td>0</td><td>Active</td></tr></table>",
+      });
+    }
+    if (u.pathname === "/MACResellerMonitoring/Index") {
+      return makeResponse({ body: "<html><body><h1>Monitoring</h1></body></html>" });
+    }
+    if (u.pathname === "/MACResellerMonitoring/MacResellerMonitorAjax/") {
+      return makeResponse({ body: JSON.stringify({ data: [] }) });
+    }
+    return makeResponse({ status: 404, body: "Not Found" });
+  };
+
+  try {
+    const { IspPanelClient } = require("../dist/panel/ispPanelClient");
+    const client = new IspPanelClient();
+    const snapshot = await client.fetchFullSnapshot({
+      panelUrl: "https://rocketinternet.ispdigital.cloud",
+      username: "synthetic_user",
+      password: "synthetic_password",
+    });
+    assert.equal(snapshot.monitoringComplete, false);
+    assert.match(snapshot.monitoringError || "", /refusing guessed panel\/server\/service identifiers/i);
+    assert.equal(
+      requestedPaths.includes("/MACResellerMonitoring/MacResellerMonitorAjax/"),
+      false,
+      "legacy AJAX endpoint must not be requested with guessed scope identifiers"
+    );
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
