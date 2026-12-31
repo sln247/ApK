@@ -40,6 +40,8 @@ export function sanitizeMonitoringHealthNote(rawNote: string | undefined | null)
   const note = String(rawNote || "");
   if (!note) return "";
   const tokens: string[] = [];
+  const resellerMatch = note.match(/macResellerId=(missing|invalid)/i);
+  if (resellerMatch) tokens.push(`macResellerId=${resellerMatch[1].toLowerCase()}`);
   const httpMatch = note.match(/HTTP\s+(\d{3})/i);
   if (httpMatch) tokens.push(`HTTP ${httpMatch[1]}`);
   const paramsMatch = note.match(/params=([a-z_]+\/[a-z_]+\/[a-z_]+)/i);

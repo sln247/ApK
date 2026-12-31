@@ -3573,6 +3573,9 @@ test("IspPanelClient sends X-Requested-With and same-origin Referer on client & 
     if (u.includes("/MACResellerMonitoring/Index")) {
       return resp(`
         <html><body>
+          <select id="macResellerId"><option value="27" selected>Reseller</option></select>
+          <select id="server"><option value="3" selected>Server</option></select>
+          <select id="service"><option value="30" selected>Service</option></select>
           <table id="onlineClientMonitoringList">
             <thead><tr><th>PPPoE Username</th><th>Online Status</th><th>Live IP</th></tr></thead>
             <tbody></tbody>
@@ -5352,6 +5355,7 @@ test("P0: secondary monitoring AJAX HTTP 500 does not poison monitoringComplete 
     if (u.pathname === "/MACResellerMonitoring/Index") {
       return new Response(
         `<html><body>
+          <input type="hidden" name="macResellerId" value="41" />
           <script>
             $('#SecondaryStats').DataTable({ ajax: { url: "/MACResellerMonitoring/AjaxSummaryStats" } });
             $('#MainMonitor').DataTable({ ajax: { url: "/MACResellerMonitoring/MacResellerMonitorAjax" } });
@@ -5362,6 +5366,7 @@ test("P0: secondary monitoring AJAX HTTP 500 does not poison monitoringComplete 
       );
     }
     if (u.pathname.startsWith("/MACResellerMonitoring/MacResellerMonitorAjax")) {
+      assert.equal(u.searchParams.get("macResellerId"), "41");
       return new Response(
         JSON.stringify({
           draw: 1,
@@ -5428,6 +5433,7 @@ test("P0: primary MacResellerMonitorAjax HTTP 500 keeps monitoringComplete=false
     if (u.pathname === "/MACResellerMonitoring/Index") {
       return new Response(
         `<html><body>
+          <input type="hidden" name="macResellerId" value="41" />
           <script>$('#MainMonitor').DataTable({ ajax: { url: "/MACResellerMonitoring/MacResellerMonitorAjax" } });</script>
           <table><thead><tr><th>User Name</th><th>Status</th></tr></thead><tbody></tbody></table>
         </body></html>`,
@@ -5435,6 +5441,7 @@ test("P0: primary MacResellerMonitorAjax HTTP 500 keeps monitoringComplete=false
       );
     }
     if (u.pathname.startsWith("/MACResellerMonitoring/MacResellerMonitorAjax")) {
+      assert.equal(u.searchParams.get("macResellerId"), "41");
       return new Response("Upstream Monitor 500", { status: 500, headers: { "content-type": "text/plain" } });
     }
     return new Response("Not Found", { status: 404 });
@@ -5587,7 +5594,297 @@ test("sanitizeMonitoringHealthNote exposes only structured HTTP/params/path toke
   assert.equal(safe.includes("?"), false);
 });
 
+test("P0-A: dynamic subscriber counts (>52, <52, additions, and removals) sync cleanly with zero hardcoded 52 target", async () => {
+  const realFetch = globalThis.fetch;
+  const makeRowsHtml = (ids) =>
+    `<table><thead><tr><th>User Name</th><th>Full Name</th><th>Status</th></tr></thead><tbody>${ids
+      .map((id) => `<tr><td>${id}</td><td>Subscriber ${id}</td><td>Active</td></tr>`)
+      .join("")}</tbody></table>`;
 
+  let activeIds = Array.from({ length: 65 }, (_, i) => `dyn_${String(i + 1).padStart(3, "0")}`);
+  globalThis.fetch = async (urlInput, init) => {
+    const u = new URL(typeof urlInput === "string" ? urlInput : urlInput.toString());
+    const method = String((init && init.method) || "GET").toUpperCase();
+    if (u.pathname === "/Account/Login" && method === "GET") {
+      return new Response(
+        `<form action="/Account/Login" method="post"><input type="hidden" name="__RequestVerificationToken" value="tok_dyn"/><input type="text" name="UserName"/><input type="password" name="Password"/></form>`,
+        { status: 200, headers: { "content-type": "text/html", "set-cookie": "__RequestVerificationToken=tok_dyn; Path=/" } }
+      );
+    }
+    if (u.pathname === "/Account/Login" && method === "POST") {
+      return new Response("", {
+        status: 302,
+        headers: { location: "/Home/Index", "set-cookie": ".AspNet.ApplicationCookie=sess_dyn; Path=/" },
+      });
+    }
+    if (u.pathname === "/Home/Index") {
+      return new Response("<html><body>Dashboard</body></html>", { status: 200, headers: { "content-type": "text/html" } });
+    }
+    if (u.pathname === "/MACResellerClient/Index") {
+      return new Response(makeRowsHtml(activeIds), { status: 200, headers: { "content-type": "text/html" } });
+    }
+    if (u.pathname === "/MACResellerMonitoring/Index") {
+      return new Response(
+        `<html><body><input type="hidden" name="macResellerId" value="88" />
+        <script>$('#m').DataTable({ ajax: { url: "/MACResellerMonitoring/MacResellerMonitorAjax" } });</script>
+        <table><thead><tr><th>User Name</th><th>Status</th></tr></thead><tbody></tbody></table></body></html>`,
+        { status: 200, headers: { "content-type": "text/html" } }
+      );
+    }
+    if (u.pathname.startsWith("/MACResellerMonitoring/MacResellerMonitorAjax")) {
+      assert.equal(u.searchParams.get("macResellerId"), "88");
+      return new Response(
+        JSON.stringify({
+          draw: 1,
+          recordsTotal: activeIds.length,
+          recordsFiltered: activeIds.length,
+          data: activeIds.map((id) => ({ UserName: id, Status: "Online" })),
+        }),
+        { status: 200, headers: { "content-type": "application/json" } }
+      );
+    }
+    return new Response("Not Found", { status: 404 });
+  };
 
+  const prevMasterKey = process.env.CLOUD_CONNECT_MASTER_KEY;
+  process.env.CLOUD_CONNECT_MASTER_KEY = require("node:crypto").randomBytes(32).toString("base64");
+  try {
+    const db = createMemoryFirestore({
+      "cloud_accounts/admin_dyn": { userId: "admin_dyn", role: "ADMIN" },
+    });
+    const engine = new CloudSyncEngine(db, null, new IspPanelClient());
 
+    // 1. Connect with 65 subscribers (> 52 historical baseline)
+    const connected = await engine.connectOrReplacePanel({
+      userId: "admin_dyn",
+      email: "admin-dyn@example.test",
+      displayName: "Admin Dyn",
+      panelName: "Dynamic Panel",
+      panelUrl: "https://rocketinternet.ispdigital.cloud",
+      username: "dyn_reseller",
+      password: "dyn_secret_password",
+    });
+    const panelRef = db.collection("cloud_accounts").doc("admin_dyn").collection("panels").doc(connected.panelId);
+    const panel65 = await panelRef.get();
+    assert.equal(panel65.get("subscriberCount"), 65, "Must accept > 52 valid subscribers dynamically");
+    assert.equal(panel65.get("monitoringComplete"), true);
+    assert.equal(panel65.get("lastSyncStatus"), "SYNCED");
 
+    // 2. Addition to 66 subscribers
+    activeIds = [...activeIds, "dyn_added_066"];
+    const run66 = await engine.syncPanelWithRetry("admin_dyn", connected.panelId, "DYNAMIC_ADD", 1);
+    assert.equal(run66.syncedCount, 66, "Must reflect newly added subscriber");
+    const panel66 = await panelRef.get();
+    assert.equal(panel66.get("subscriberCount"), 66);
+    const batch66 = panel66.get("lastSyncBatchId");
+    const addedDoc = await db.collection("subscribers").doc("dyn_added_066").get();
+    assert.equal(addedDoc.exists, true);
+    assert.equal(addedDoc.get("syncBatchId"), batch66);
+
+    // 3. Shrink/removal to 38 subscribers (< 52 historical baseline)
+    activeIds = activeIds.slice(0, 38);
+    const run38 = await engine.syncPanelWithRetry("admin_dyn", connected.panelId, "DYNAMIC_SHRINK", 1);
+    assert.equal(run38.syncedCount, 38, "Must accept < 52 valid complete snapshot dynamically");
+    const panel38 = await panelRef.get();
+    assert.equal(panel38.get("subscriberCount"), 38);
+    assert.equal(panel38.get("lastSyncStatus"), "SYNCED");
+    const batch38 = panel38.get("lastSyncBatchId");
+    assert.notEqual(batch38, batch66);
+    const removedDoc = await db.collection("subscribers").doc("dyn_added_066").get();
+    assert.equal(removedDoc.get("syncBatchId"), batch66, "Removed subscriber must not receive newer snapshot batchId");
+  } finally {
+    if (prevMasterKey === undefined) {
+      delete process.env.CLOUD_CONNECT_MASTER_KEY;
+    } else {
+      process.env.CLOUD_CONNECT_MASTER_KEY = prevMasterKey;
+    }
+    globalThis.fetch = realFetch;
+  }
+});
+
+test("P0-B: macResellerId extracts from Client Index HTML, forwards in POST body, and never uses hardcoded defaults", async () => {
+  const { validatePositiveIntParam, extractMonitoringFilterParamsFromSources } = require("../dist/panel/ispPanelClient");
+  assert.equal(validatePositiveIntParam("88"), "88");
+  assert.equal(validatePositiveIntParam("0"), null);
+  assert.equal(validatePositiveIntParam("-5"), null);
+  assert.equal(validatePositiveIntParam("abc"), null);
+  assert.equal(validatePositiveIntParam(""), null);
+  assert.equal(validatePositiveIntParam("2147483648"), null);
+
+  const merged = extractMonitoringFilterParamsFromSources([
+    `<html><body>No IDs here</body></html>`,
+    `<html><body><div data-mac-reseller-id="88"></div><input type="hidden" name="server" value="7" /><input type="hidden" name="service" value="19" /></body></html>`,
+  ]);
+  assert.deepEqual(merged, { macResellerId: "88", server: "7", service: "19" });
+
+  const realFetch = globalThis.fetch;
+  let capturedPostBody = "";
+  let capturedUrl = "";
+  globalThis.fetch = async (urlInput, init) => {
+    const u = new URL(typeof urlInput === "string" ? urlInput : urlInput.toString());
+    const method = String((init && init.method) || "GET").toUpperCase();
+    if (u.pathname === "/Account/Login" && method === "GET") {
+      return new Response(
+        `<form action="/Account/Login" method="post"><input type="hidden" name="__RequestVerificationToken" value="tok_m"/><input type="text" name="UserName"/><input type="password" name="Password"/></form>`,
+        { status: 200, headers: { "content-type": "text/html", "set-cookie": "__RequestVerificationToken=tok_m; Path=/" } }
+      );
+    }
+    if (u.pathname === "/Account/Login" && method === "POST") {
+      return new Response("", {
+        status: 302,
+        headers: { location: "/Home/Index", "set-cookie": ".AspNet.ApplicationCookie=sess_m; Path=/" },
+      });
+    }
+    if (u.pathname === "/Home/Index") {
+      return new Response("<html><body>Dashboard</body></html>", { status: 200, headers: { "content-type": "text/html" } });
+    }
+    if (u.pathname === "/MACResellerClient/Index") {
+      return new Response(
+        `<html><body><input type="hidden" name="macResellerId" value="88" /><input type="hidden" name="server" value="7" /><input type="hidden" name="service" value="19" />
+        <table><thead><tr><th>User Name</th><th>Full Name</th><th>Status</th></tr></thead><tbody><tr><td>pppoe_m1</td><td>User M1</td><td>Active</td></tr></tbody></table></body></html>`,
+        { status: 200, headers: { "content-type": "text/html" } }
+      );
+    }
+    if (u.pathname === "/MACResellerMonitoring/Index") {
+      return new Response(
+        `<html><body><script>$('#m').DataTable({ ajax: { url: "/MACResellerMonitoring/MacResellerMonitorAjax/", type: "POST" } });</script>
+        <table><thead><tr><th>User Name</th><th>Status</th></tr></thead><tbody></tbody></table></body></html>`,
+        { status: 200, headers: { "content-type": "text/html" } }
+      );
+    }
+    if (u.pathname.startsWith("/MACResellerMonitoring/MacResellerMonitorAjax")) {
+      capturedUrl = u.toString();
+      if (method === "POST") {
+        capturedPostBody = String((init && init.body) || "");
+      }
+      return new Response(
+        JSON.stringify({ draw: 1, recordsTotal: 1, recordsFiltered: 1, data: [{ UserName: "pppoe_m1", Status: "Online" }] }),
+        { status: 200, headers: { "content-type": "application/json" } }
+      );
+    }
+    return new Response("Not Found", { status: 404 });
+  };
+
+  try {
+    const client = new IspPanelClient();
+    const snap = await client.fetchFullSnapshot({
+      panelUrl: "https://rocketinternet.ispdigital.cloud",
+      username: "reseller_post",
+      password: "secret_password_xyz",
+    });
+    assert.equal(snap.monitoringComplete, true);
+    const parsedUrl = new URL(capturedUrl);
+    assert.equal(parsedUrl.searchParams.get("macResellerId"), "88");
+    assert.equal(parsedUrl.searchParams.get("server"), "7");
+    assert.equal(parsedUrl.searchParams.get("service"), "19");
+    const postParams = new URLSearchParams(capturedPostBody);
+    assert.equal(postParams.get("macResellerId"), "88", "POST body must forward macResellerId for ASP.NET System.Int32 binding");
+    assert.equal(postParams.get("server"), "7", "POST body must forward server param");
+    assert.equal(postParams.get("service"), "19", "POST body must forward service param");
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
+test("P0-B: missing or invalid macResellerId fails closed without sending MacResellerMonitorAjax request", async () => {
+  const { sanitizeMonitoringHealthNote } = require("../dist/sync/syncEngine");
+  const realFetch = globalThis.fetch;
+
+  const runScenario = async (label, monitorHtml, envOverride) => {
+    const prevEnv = process.env.ROCKET_MONITORING_MAC_RESELLER_ID;
+    if (envOverride === undefined) {
+      delete process.env.ROCKET_MONITORING_MAC_RESELLER_ID;
+    } else {
+      process.env.ROCKET_MONITORING_MAC_RESELLER_ID = envOverride;
+    }
+    let monitorAjaxCalled = false;
+    globalThis.fetch = async (urlInput, init) => {
+      const u = new URL(typeof urlInput === "string" ? urlInput : urlInput.toString());
+      const method = String((init && init.method) || "GET").toUpperCase();
+      if (u.pathname === "/Account/Login" && method === "GET") {
+        return new Response(
+          `<form action="/Account/Login" method="post"><input type="hidden" name="__RequestVerificationToken" value="tok_f"/><input type="text" name="UserName"/><input type="password" name="Password"/></form>`,
+          { status: 200, headers: { "content-type": "text/html", "set-cookie": "__RequestVerificationToken=tok_f; Path=/" } }
+        );
+      }
+      if (u.pathname === "/Account/Login" && method === "POST") {
+        return new Response("", {
+          status: 302,
+          headers: { location: "/Home/Index", "set-cookie": ".AspNet.ApplicationCookie=sess_f; Path=/" },
+        });
+      }
+      if (u.pathname === "/Home/Index") {
+        return new Response("<html><body>Dashboard</body></html>", { status: 200, headers: { "content-type": "text/html" } });
+      }
+      if (u.pathname === "/MACResellerClient/Index") {
+        return new Response(
+          `<table><thead><tr><th>User Name</th><th>Full Name</th><th>Status</th></tr></thead><tbody><tr><td>pppoe_f1</td><td>User F1</td><td>Active</td></tr></tbody></table>`,
+          { status: 200, headers: { "content-type": "text/html" } }
+        );
+      }
+      if (u.pathname === "/MACResellerMonitoring/Index") {
+        return new Response(monitorHtml, { status: 200, headers: { "content-type": "text/html" } });
+      }
+      if (u.pathname.startsWith("/MACResellerMonitoring/MacResellerMonitorAjax")) {
+        monitorAjaxCalled = true;
+        return new Response("Should never be called", { status: 500 });
+      }
+      if (u.pathname.startsWith("/MACResellerMonitoring/AjaxSummaryStats")) {
+        return new Response("Secondary failure", { status: 500 });
+      }
+      return new Response("Not Found", { status: 404 });
+    };
+    try {
+      const client = new IspPanelClient();
+      const snap = await client.fetchFullSnapshot({
+        panelUrl: "https://rocketinternet.ispdigital.cloud",
+        username: "reseller_fail_closed",
+        password: "secret_password_fc",
+      });
+      assert.equal(monitorAjaxCalled, false, `${label}: must NOT call MacResellerMonitorAjax without valid macResellerId`);
+      assert.equal(snap.monitoringComplete, false, `${label}: monitoringComplete must be false`);
+      return String(snap.monitoringError || "");
+    } finally {
+      if (prevEnv === undefined) {
+        delete process.env.ROCKET_MONITORING_MAC_RESELLER_ID;
+      } else {
+        process.env.ROCKET_MONITORING_MAC_RESELLER_ID = prevEnv;
+      }
+      globalThis.fetch = realFetch;
+    }
+  };
+
+  // 1. Completely missing macResellerId (even with failing secondary AJAX endpoint)
+  const missingErr = await runScenario(
+    "missing",
+    `<html><body><script>
+      $('#sec').DataTable({ ajax: { url: "/MACResellerMonitoring/AjaxSummaryStats" } });
+      $('#m').DataTable({ ajax: { url: "/MACResellerMonitoring/MacResellerMonitorAjax/" } });
+    </script><table><thead><tr><th>User Name</th><th>Status</th></tr></thead><tbody></tbody></table></body></html>`,
+    undefined
+  );
+  assert.ok(missingErr.includes("macResellerId=missing"), `Expected macResellerId=missing, got: ${missingErr}`);
+  const sanitizedMissing = sanitizeMonitoringHealthNote(missingErr);
+  assert.ok(sanitizedMissing.includes("macResellerId=missing"), `Sanitized note must expose macResellerId=missing, got: ${sanitizedMissing}`);
+  assert.equal(sanitizedMissing.includes("secret_password_fc"), false);
+
+  // 2. Invalid macResellerId in AJAX URL ("abc", "0", "-5") and invalid env var
+  for (const badVal of ["0", "-5", "abc"]) {
+    const invUrlErr = await runScenario(
+      `invalid-url-${badVal}`,
+      `<html><body><script>$('#m').DataTable({ ajax: { url: "/MACResellerMonitoring/MacResellerMonitorAjax/?macResellerId=${badVal}" } });</script>
+      <table><thead><tr><th>User Name</th><th>Status</th></tr></thead><tbody></tbody></table></body></html>`,
+      undefined
+    );
+    assert.ok(invUrlErr.includes("macResellerId=invalid"), `Expected macResellerId=invalid for ${badVal}, got: ${invUrlErr}`);
+    assert.ok(sanitizeMonitoringHealthNote(invUrlErr).includes("macResellerId=invalid"));
+  }
+
+  const invEnvErr = await runScenario(
+    "invalid-env",
+    `<html><body><script>$('#m').DataTable({ ajax: { url: "/MACResellerMonitoring/MacResellerMonitorAjax/" } });</script>
+    <table><thead><tr><th>User Name</th><th>Status</th></tr></thead><tbody></tbody></table></body></html>`,
+    "0"
+  );
+  assert.ok(invEnvErr.includes("macResellerId=invalid"), `Expected macResellerId=invalid for env=0, got: ${invEnvErr}`);
+});

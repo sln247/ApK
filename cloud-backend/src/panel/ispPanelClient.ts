@@ -1933,10 +1933,19 @@ export class IspPanelClient {
           ...buildCommonHeaders(),
           "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
         };
+        const postParams = buildParams(true);
+        // Preserve endpoint query parameters (e.g. macResellerId, server, service, status)
+        // in POST bodies so ASP.NET MVC action binding never receives null for System.Int32 args.
+        const urlObj = new URL(opts.url);
+        urlObj.searchParams.forEach((value, key) => {
+          if (!postParams.has(key)) {
+            postParams.set(key, value);
+          }
+        });
         const res = await fetchWithCookies(opts.url, jar, opts.stepName, {
           method: "POST",
           headers,
-          body: buildParams(true).toString(),
+          body: postParams.toString(),
         });
         return { res, usedMethod: "POST" as const };
       };
@@ -2374,45 +2383,100 @@ export class IspPanelClient {
         const monAjaxReqs = extractMonitoringDataTableAjaxRequests(monitoringPage.body, baseMonitoringUrl);
         // The captured Rocket ISP page may expose an action-like helper URL that is
         // intentionally rejected by the read-only allowlist. If no safe DataTables
-        // URL remains, fall back only to the previously observed read-only monitor
-        // endpoint on this exact panel host. Prefer IDs embedded in the page; the
-        // numeric defaults are the user's previously supplied live curl parameters.
+        // url remains, fall back only to the previously observed read-only monitor
+        // endpoint on this exact panel host using validated session-extracted or env IDs.
         const isOnlineSource = (u: string): boolean => /online|macresellermonitorajax/i.test(safePath(u));
+        const isMonitorAjaxEndpoint = (u: string): boolean => /\/macresellermonitoring\/macresellermonitorajax\/?$/i.test(safePath(u).split("?")[0]);
         monAjaxReqs.sort((a, b) => Number(isOnlineSource(b.url)) - Number(isOnlineSource(a.url)));
-        let monFallbackParamSource = "";
+        // Collect filter params across authenticated session HTML pages (never hardcoded IDs).
+        const extracted = extractMonitoringFilterParamsFromSources([
+          monitoringPage.body,
+          clientsPage.body || "",
+        ]);
+        const resolveValidatedParam = (
+          key: "macResellerId" | "server" | "service",
+          envName: string
+        ): { value: string | null; source: "page" | "env" | "missing" | "invalid" } => {
+          if (extracted[key] !== undefined) {
+            const valid = validatePositiveIntParam(extracted[key]);
+            return valid ? { value: valid, source: "page" } : { value: null, source: "invalid" };
+          }
+          const envRaw = String(process.env[envName] || "").trim();
+          if (envRaw) {
+            const validEnv = validatePositiveIntParam(envRaw);
+            return validEnv ? { value: validEnv, source: "env" } : { value: null, source: "invalid" };
+          }
+          return { value: null, source: "missing" };
+        };
+        const resellerParam = resolveValidatedParam("macResellerId", "ROCKET_MONITORING_MAC_RESELLER_ID");
+        const serverParam = resolveValidatedParam("server", "ROCKET_MONITORING_SERVER_ID");
+        const serviceParam = resolveValidatedParam("service", "ROCKET_MONITORING_SERVICE_ID");
+        let monFallbackParamSource = `params=${resellerParam.source}/${serverParam.source}/${serviceParam.source}`;
+        let blockedMissingResellerReason = "";
+
+        // Ensure every MacResellerMonitorAjax URL (extracted or fallback) carries a valid macResellerId.
+        const sanitizedMonAjaxReqs: DataTableAjaxRequestSpec[] = [];
+        for (const req of monAjaxReqs) {
+          if (isMonitorAjaxEndpoint(req.url)) {
+            const u = new URL(req.url);
+            const rawUrlReseller = u.searchParams.get("macResellerId");
+            const urlResellerValid = rawUrlReseller !== null ? validatePositiveIntParam(rawUrlReseller) : null;
+            if (urlResellerValid) {
+              u.searchParams.set("macResellerId", urlResellerValid);
+              monFallbackParamSource = `params=url/${serverParam.source}/${serviceParam.source}`;
+            } else if (rawUrlReseller !== null && rawUrlReseller.trim() !== "") {
+              blockedMissingResellerReason =
+                `Monitoring endpoint /MACResellerMonitoring/MacResellerMonitorAjax/ blocked: macResellerId=invalid ${monFallbackParamSource}`;
+              continue;
+            } else if (resellerParam.value) {
+              u.searchParams.set("macResellerId", resellerParam.value);
+            } else {
+              blockedMissingResellerReason =
+                `Monitoring endpoint /MACResellerMonitoring/MacResellerMonitorAjax/ blocked: macResellerId=${resellerParam.source} ${monFallbackParamSource}`;
+              continue;
+            }
+            if (!u.searchParams.get("server") && serverParam.value) {
+              u.searchParams.set("server", serverParam.value);
+            }
+            if (!u.searchParams.get("service") && serviceParam.value) {
+              u.searchParams.set("service", serviceParam.value);
+            }
+            sanitizedMonAjaxReqs.push({ url: u.toString(), method: req.method });
+          } else {
+            sanitizedMonAjaxReqs.push(req);
+          }
+        }
+        monAjaxReqs.length = 0;
+        monAjaxReqs.push(...sanitizedMonAjaxReqs);
+
         if (
           !monAjaxReqs.some((r) => isOnlineSource(r.url)) &&
+          !blockedMissingResellerReason &&
           new URL(baseUrl).hostname.toLowerCase() === "rocketinternet.ispdigital.cloud"
         ) {
-          const extracted = extractMonitoringFilterParams(monitoringPage.body);
-          const pickParam = (
-            key: "macResellerId" | "server" | "service",
-            envName: string,
-            legacyFallback: string
-          ): { value: string; source: "page" | "env" | "fallback_default" } => {
-            if (extracted[key]) return { value: extracted[key]!, source: "page" };
-            const envVal = String(process.env[envName] || "").trim();
-            if (/^\d+$/.test(envVal)) return { value: envVal, source: "env" };
-            return { value: legacyFallback, source: "fallback_default" };
-          };
-          const resellerParam = pickParam("macResellerId", "ROCKET_MONITORING_MAC_RESELLER_ID", "27");
-          const serverParam = pickParam("server", "ROCKET_MONITORING_SERVER_ID", "3");
-          const serviceParam = pickParam("service", "ROCKET_MONITORING_SERVICE_ID", "30");
-          monFallbackParamSource = `params=${resellerParam.source}/${serverParam.source}/${serviceParam.source}`;
-          const fallbackUrl = new URL("/MACResellerMonitoring/MacResellerMonitorAjax/", baseUrl);
-          fallbackUrl.searchParams.set("macResellerId", resellerParam.value);
-          fallbackUrl.searchParams.set("server", serverParam.value);
-          fallbackUrl.searchParams.set("service", serviceParam.value);
-          fallbackUrl.searchParams.set("zone", "");
-          fallbackUrl.searchParams.set("subZone", "");
-          fallbackUrl.searchParams.set("box", "");
-          fallbackUrl.searchParams.set("connectionType", "");
-          fallbackUrl.searchParams.set("status", "0");
-          fallbackUrl.searchParams.set("orderBy", "");
-          fallbackUrl.searchParams.set("_", String(Date.now()));
-          if (isSafeReadOnlyMonitoringPath(fallbackUrl.pathname)) {
-            monAjaxReqs.unshift({ url: fallbackUrl.toString(), method: "GET" });
+          if (resellerParam.value) {
+            const fallbackUrl = new URL("/MACResellerMonitoring/MacResellerMonitorAjax/", baseUrl);
+            fallbackUrl.searchParams.set("macResellerId", resellerParam.value);
+            if (serverParam.value) fallbackUrl.searchParams.set("server", serverParam.value);
+            if (serviceParam.value) fallbackUrl.searchParams.set("service", serviceParam.value);
+            fallbackUrl.searchParams.set("zone", "");
+            fallbackUrl.searchParams.set("subZone", "");
+            fallbackUrl.searchParams.set("box", "");
+            fallbackUrl.searchParams.set("connectionType", "");
+            fallbackUrl.searchParams.set("status", "0");
+            fallbackUrl.searchParams.set("orderBy", "");
+            fallbackUrl.searchParams.set("_", String(Date.now()));
+            if (isSafeReadOnlyMonitoringPath(fallbackUrl.pathname)) {
+              monAjaxReqs.unshift({ url: fallbackUrl.toString(), method: "GET" });
+            }
+          } else {
+            blockedMissingResellerReason =
+              `Monitoring endpoint /MACResellerMonitoring/MacResellerMonitorAjax/ blocked: macResellerId=${resellerParam.source} ${monFallbackParamSource}`;
           }
+        }
+        if (blockedMissingResellerReason && !monAjaxReqs.some((r) => isOnlineSource(r.url))) {
+          monitoringComplete = false;
+          monitoringError = blockedMissingResellerReason;
         }
         const monCsrfToken = extractRequestVerificationToken(monitoringPage.body);
         const monQueue: Array<{
@@ -2555,10 +2619,10 @@ export class IspPanelClient {
         }
         if (primaryFailed || (!primarySourceSucceeded && lastSecondaryFailure)) {
           monitoringComplete = false;
-          monitoringError = primaryFailureMessage || lastSecondaryFailure;
+          monitoringError = blockedMissingResellerReason || primaryFailureMessage || lastSecondaryFailure;
         } else if (!primarySourceSucceeded && monitoringJsonPages.length === 0 && monitoringHtmlPages.length === 0) {
           monitoringComplete = false;
-          monitoringError = monitoringError || "No monitoring data returned by candidate AJAX endpoints.";
+          monitoringError = blockedMissingResellerReason || monitoringError || "No monitoring data returned by candidate AJAX endpoints.";
         }
         if (!monitoringComplete && ajaxTrace.length > 0) {
           // Paths, status codes, sizes and a short server error excerpt; no cookies, tokens or subscriber data.
@@ -2942,8 +3006,20 @@ export interface MonitoringFilterParams {
 }
 
 /**
+ * Validates that a numeric ASP.NET System.Int32 monitoring parameter is a strictly positive integer.
+ * Rejects null, empty, zero, negatives, floats, and non-numeric strings.
+ */
+export function validatePositiveIntParam(raw: unknown): string | null {
+  const s = String(raw ?? "").trim();
+  if (!/^[1-9]\d{0,9}$/.test(s)) return null;
+  const n = Number(s);
+  if (!Number.isSafeInteger(n) || n <= 0 || n > 2_147_483_647) return null;
+  return String(n);
+}
+
+/**
  * Extracts numeric monitoring filter IDs embedded in panel HTML/JS without inventing values.
- * Checks JS assignments, query strings, hidden/text <input> elements, and selected <option>s.
+ * Checks <select>, <input>, data-attributes, JS assignments, and query strings.
  */
 export function extractMonitoringFilterParams(rawHtml: string): MonitoringFilterParams {
   const result: MonitoringFilterParams = {};
@@ -2958,12 +3034,12 @@ export function extractMonitoringFilterParams(rawHtml: string): MonitoringFilter
     if (selectMatch) {
       const selectBody = selectMatch[1] || "";
       const optSelectedFirst = selectBody.match(
-        /<option\b[^>]*\bselected(?:\s*=\s*["']?selected["']?)?[^>]*\bvalue\s*=\s*["']?(\d+)["']?/i
+        /<option\b[^>]*\bselected(?:\s*=\s*["']?selected["']?)?[^>]*\bvalue\s*=\s*["']?([^"'\s>]+)["']?/i
       );
       const optValueFirst = selectBody.match(
-        /<option\b[^>]*\bvalue\s*=\s*["']?(\d+)["']?[^>]*\bselected(?:\s*=\s*["']?selected["']?)?/i
+        /<option\b[^>]*\bvalue\s*=\s*["']?([^"'\s>]+)["']?[^>]*\bselected(?:\s*=\s*["']?selected["']?)?/i
       );
-      const selectedVal = optSelectedFirst?.[1] || optValueFirst?.[1];
+      const selectedVal = validatePositiveIntParam(optSelectedFirst?.[1] || optValueFirst?.[1]);
       if (selectedVal) {
         result[key] = selectedVal;
         continue;
@@ -2971,24 +3047,62 @@ export function extractMonitoringFilterParams(rawHtml: string): MonitoringFilter
     }
     // 2. <input name|id="key" value="123"> (either attribute order)
     const inputNameFirst = rawHtml.match(
-      new RegExp(`<input\\b[^>]*\\b(?:name|id)\\s*=\\s*["']${key}["'][^>]*\\bvalue\\s*=\\s*["']?(\\d+)["']?`, "i")
+      new RegExp(`<input\\b[^>]*\\b(?:name|id)\\s*=\\s*["']${key}["'][^>]*\\bvalue\\s*=\\s*["']?([^"'\s>]+)["']?`, "i")
     );
     const inputValFirst = rawHtml.match(
-      new RegExp(`<input\\b[^>]*\\bvalue\\s*=\\s*["']?(\\d+)["']?[^>]*\\b(?:name|id)\\s*=\\s*["']${key}["']`, "i")
+      new RegExp(`<input\\b[^>]*\\bvalue\\s*=\\s*["']?([^"'\s>]+)["']?[^>]*\\b(?:name|id)\\s*=\\s*["']${key}["']`, "i")
     );
-    if (inputNameFirst?.[1] || inputValFirst?.[1]) {
-      result[key] = inputNameFirst?.[1] || inputValFirst?.[1];
-      continue;
+    const inputRaw = inputNameFirst?.[1] || inputValFirst?.[1];
+    if (inputRaw !== undefined) {
+      const validInput = validatePositiveIntParam(inputRaw);
+      if (validInput) {
+        result[key] = validInput;
+        continue;
+      }
     }
-    // 3. Query string or JS property/assignment (macResellerId=27, macResellerId: "27")
+    // 3. data-* attributes (e.g. data-mac-reseller-id="123", data-macresellerid="123")
+    const kebab = key.replace(/([A-Z])/g, "-$1").toLowerCase();
+    const dataAttrMatch = rawHtml.match(
+      new RegExp(`data-(?:${kebab}|${key.toLowerCase()})\\s*=\\s*["']?([^"'\s>]+)["']?`, "i")
+    );
+    if (dataAttrMatch?.[1]) {
+      const validAttr = validatePositiveIntParam(dataAttrMatch[1]);
+      if (validAttr) {
+        result[key] = validAttr;
+        continue;
+      }
+    }
+    // 4. Query string or JS property/assignment (macResellerId=27, macResellerId: "27")
     const jsOrQueryMatch = rawHtml.match(
       new RegExp(`(?:[?&]|\\b)${key}\\s*[:=]\\s*["']?(\\d+)\\b`, "i")
     );
     if (jsOrQueryMatch?.[1]) {
-      result[key] = jsOrQueryMatch[1];
+      const validJs = validatePositiveIntParam(jsOrQueryMatch[1]);
+      if (validJs) {
+        result[key] = validJs;
+      }
     }
   }
   return result;
+}
+
+/**
+ * Merges monitoring filter params across multiple authenticated session HTML responses
+ * in priority order (first valid value wins). Never invents fallback IDs.
+ */
+export function extractMonitoringFilterParamsFromSources(
+  htmlPages: string[]
+): MonitoringFilterParams {
+  const merged: MonitoringFilterParams = {};
+  for (const html of htmlPages) {
+    if (!html) continue;
+    const found = extractMonitoringFilterParams(html);
+    if (!merged.macResellerId && found.macResellerId) merged.macResellerId = found.macResellerId;
+    if (!merged.server && found.server) merged.server = found.server;
+    if (!merged.service && found.service) merged.service = found.service;
+    if (merged.macResellerId && merged.server && merged.service) break;
+  }
+  return merged;
 }
 
 export function extractMonitoringPaginationUrls(
