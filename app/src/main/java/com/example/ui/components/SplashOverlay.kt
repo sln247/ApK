@@ -101,9 +101,9 @@ fun SplashOverlay(
                         )
                 ) {
                     Image(
-                        painter = painterResource(id = R.drawable.img_rocket_logo),
+                        painter = painterResource(id = R.drawable.ic_launcher_foreground),
                         contentDescription = stringResource(R.string.cd_brand_logo),
-                        contentScale = ContentScale.Crop,
+                        contentScale = ContentScale.Fit,
                         modifier = Modifier.fillMaxSize()
                     )
                 }
