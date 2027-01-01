@@ -1,4 +1,3 @@
-import crypto from "node:crypto";
 import fs from "node:fs";
 import {
   AppOptions,
@@ -12,10 +11,8 @@ import { getAuth } from "firebase-admin/auth";
 import { getFirestore } from "firebase-admin/firestore";
 import { getMessaging } from "firebase-admin/messaging";
 import { createCloudConnectApp } from "./api/server";
-import { CloudSyncEngine, isBackgroundSchedulerEnabled } from "./sync/syncEngine";
-import { expectedSyncIntervalMs, syncHealth } from "./sync/syncHealth";
+import { CloudSyncEngine } from "./sync/syncEngine";
 import { IspPanelClient } from "./panel/ispPanelClient";
-import { isMasterKeyConfigured } from "./crypto/vault";
 
 export const DEFAULT_FIREBASE_PROJECT_ID = "gen-lang-client-0311178457";
 export const DEFAULT_FIRESTORE_DATABASE_ID =
@@ -173,114 +170,26 @@ export function startServer(): void {
   const syncEngine = new CloudSyncEngine(db, messaging, panelClient);
 
   const port = Number.parseInt(process.env.PORT || "8080", 10);
-  if (!isMasterKeyConfigured()) {
-    console.warn(
-      "READINESS WARNING: CLOUD_CONNECT_MASTER_KEY is not configured; /health will report degraded and vault operations will fail closed."
-    );
-  }
-  if (process.env.RENDER && resolved.credentialSource === "ADC_DEFAULT") {
-    console.warn(
-      "READINESS WARNING: Running on Render without FIREBASE_SERVICE_ACCOUNT; ADC_DEFAULT is typically unavailable on Render."
-    );
-  }
-  app.listen(port, "0.0.0.0", () => {
-    console.log(`Rocket Cloud Connect server listening on 0.0.0.0:${port}`);
+  app.listen(port, () => {
+    console.log(`Rocket Cloud Connect server listening on port ${port}`);
   });
 
-  // Background worker loop when hosted on Render / Cloud Run / VPS
-  const controller = startBackgroundSchedulerLoop(syncEngine, process.env);
-  const shutdown = () => {
-    void controller.stop();
-  };
-  process.once("SIGTERM", shutdown);
-  process.once("SIGINT", shutdown);
-}
-
-export interface BackgroundSchedulerController {
-  enabled: boolean;
-  ownerId: string;
-  stop: () => Promise<void>;
-}
-
-export function startBackgroundSchedulerLoop(
-  syncEngine: Pick<CloudSyncEngine, "runScheduledSyncAll" | "releaseSchedulerLease">,
-  env: NodeJS.ProcessEnv = process.env,
-  opts?: {
-    initialDelayMs?: number;
-    intervalMs?: number;
-    lockRetryDelayMs?: number;
-    maxLockRetries?: number;
-    ownerId?: string;
-  }
-): BackgroundSchedulerController {
-  if (!isBackgroundSchedulerEnabled(env)) {
-    syncHealth.setSchedulerEnabled(false);
-    console.log(
-      "Background sync scheduler disabled via ENABLE_BACKGROUND_SYNC_SCHEDULER=false."
-    );
-    return {
-      enabled: false,
-      ownerId: "",
-      stop: async () => {},
+  // Render Free instances may sleep when idle. Use the OIDC-protected external
+  // scheduler when explicitly selected; never run both scheduler modes together.
+  if (process.env.CLOUD_SYNC_SCHEDULER_MODE === "external") {
+    console.log("Cloud sync in-process scheduler disabled; external OIDC scheduler mode is active.");
+  } else {
+    const intervalMs = Number.parseInt(process.env.CLOUD_SYNC_INTERVAL_MS || "180000", 10);
+    const runScheduledCycle = () => {
+      syncEngine.runScheduledSyncAll().catch((err) => {
+        console.error("Scheduled cloud sync cycle error:", err);
+      });
     };
+    const startupTimer = setTimeout(runScheduledCycle, 5_000);
+    startupTimer.unref();
+    const intervalTimer = setInterval(runScheduledCycle, intervalMs);
+    intervalTimer.unref();
   }
-
-  const ownerId =
-    opts?.ownerId || `render_bg_${crypto.randomBytes(4).toString("hex")}`;
-  const intervalMs = opts?.intervalMs ?? expectedSyncIntervalMs();
-  const initialDelayMs = opts?.initialDelayMs ?? 5_000;
-  const lockRetryDelayMs = opts?.lockRetryDelayMs ?? 20_000;
-  const maxLockRetries = opts?.maxLockRetries ?? 3;
-
-  syncHealth.setSchedulerEnabled(true);
-  syncHealth.setLeaseOwnerId(ownerId);
-
-  let stopped = false;
-  let lockRetries = 0;
-  let startupTimer: ReturnType<typeof setTimeout> | null = null;
-  let retryTimer: ReturnType<typeof setTimeout> | null = null;
-  let intervalTimer: ReturnType<typeof setInterval> | null = null;
-
-  const runScheduledCycle = async () => {
-    if (stopped) return;
-    try {
-      await syncEngine.runScheduledSyncAll({ ownerId });
-      const snap = syncHealth.snapshot(Date.now(), intervalMs);
-      if (snap.lastSkipReason === "LOCK_HELD" && lockRetries < maxLockRetries && !stopped) {
-        lockRetries += 1;
-        if (retryTimer) clearTimeout(retryTimer);
-        retryTimer = setTimeout(() => {
-          void runScheduledCycle();
-        }, lockRetryDelayMs);
-        retryTimer.unref?.();
-      } else {
-        lockRetries = 0;
-      }
-    } catch (err) {
-      console.error("Scheduled cloud sync cycle error:", err);
-    }
-  };
-
-  startupTimer = setTimeout(() => {
-    void runScheduledCycle();
-  }, initialDelayMs);
-  startupTimer.unref?.();
-  intervalTimer = setInterval(() => {
-    void runScheduledCycle();
-  }, intervalMs);
-  intervalTimer.unref?.();
-
-  return {
-    enabled: true,
-    ownerId,
-    stop: async () => {
-      stopped = true;
-      if (startupTimer) clearTimeout(startupTimer);
-      if (retryTimer) clearTimeout(retryTimer);
-      if (intervalTimer) clearInterval(intervalTimer);
-      await syncEngine.releaseSchedulerLease(ownerId);
-    },
-  };
 }
 
 if (require.main === module) {
