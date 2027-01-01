@@ -258,7 +258,7 @@ fun AdminSyncDialog(
                                 Spacer(modifier = Modifier.width(10.dp))
                                 Column {
                                     Text(
-                                        text = "Rocket Admin Cloud",
+                                        text = "SLN Admin Cloud",
                                         style = MaterialTheme.typography.titleMedium,
                                         color = PureWhite,
                                         fontWeight = FontWeight.Bold,
