@@ -1,5 +1,5 @@
 <resources>
-    <string name="app_name">Rocket ISP Manager</string>
+    <string name="app_name">SLN ISP Manager</string>
     <string name="default_web_client_id" translatable="false">577070306230-dni98d2t0v28jvtrbfta8jn2r394tj6s.apps.googleusercontent.com</string>
     <string name="splash_tagline">Cloud ISP Operations &amp; Billing Portal</string>
     <string name="splash_connecting">Establishing secure HTTPS session…</string>
