@@ -624,6 +624,7 @@ private fun RocketIspApp(
                         )
                     }
 
+                    if (activePortal == PortalTab.CLOUD_PANEL || isRouterPagePreloading) {
                     Box(modifier = Modifier.weight(1f)) {
                         if (isWebViewReadyToMount) {
                             RocketWebViewContainer(
@@ -685,6 +686,7 @@ private fun RocketIspApp(
                                 )
                             }
                         }
+                    }
                     }
                 }
 
