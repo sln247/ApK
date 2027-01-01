@@ -1143,17 +1143,6 @@ internal fun DashboardNoSearchMatchState(
                     )
                 }
             }
-            /* icon container replaces the previous standalone icon */
-            /* keep state text and action below */
-            /* no subscriber data is changed */
-            /* presentation-only refinement */
-            /*
-            Icon(
-                imageVector = Icons.Rounded.SearchOff,
-                contentDescription = null,
-                tint = StatusWarning,
-                modifier = Modifier.size(38.dp)
-            ) */
             Text(
                 text = stringResource(R.string.dashboard_no_match_title),
                 style = MaterialTheme.typography.titleMedium,
