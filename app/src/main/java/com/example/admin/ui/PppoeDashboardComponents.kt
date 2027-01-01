@@ -1040,7 +1040,10 @@ internal fun DashboardEmptyState(
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(10.dp),
-            modifier = Modifier.padding(24.dp)
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 22.dp, vertical = 28.dp)
+                .testTag("dashboard_empty_state")
         ) {
             Surface(
                 color = RoyalBlue.copy(alpha = 0.14f),
@@ -1069,8 +1072,8 @@ internal fun DashboardEmptyState(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center
             )
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            Column(
+                verticalArrangement = Arrangement.spacedBy(9.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Button(
@@ -1078,12 +1081,12 @@ internal fun DashboardEmptyState(
                     colors = ButtonDefaults.buttonColors(containerColor = RoyalBlue, contentColor = PureWhite),
                     shape = RoundedCornerShape(14.dp),
                     modifier = Modifier
-                        .weight(1f)
-                        .height(48.dp)
+                        .fillMaxWidth()
+                        .height(50.dp)
                         .testTag("dashboard_empty_open_panel_button")
                 ) {
                     Icon(imageVector = Icons.Rounded.Language, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
+                    Spacer(modifier = Modifier.width(8.dp))
                     Text(stringResource(R.string.nav_cloud_panel), maxLines = 1)
                 }
                 OutlinedButton(
@@ -1091,12 +1094,12 @@ internal fun DashboardEmptyState(
                     colors = ButtonDefaults.outlinedButtonColors(contentColor = RoyalBlue),
                     shape = RoundedCornerShape(14.dp),
                     modifier = Modifier
-                        .weight(1f)
-                        .height(48.dp)
+                        .fillMaxWidth()
+                        .height(50.dp)
                         .testTag("dashboard_empty_admin_sync_button")
                 ) {
                     Icon(imageVector = Icons.Rounded.CloudSync, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
+                    Spacer(modifier = Modifier.width(8.dp))
                     Text(stringResource(R.string.dashboard_admin_sync_short), maxLines = 1)
                 }
             }
@@ -1121,14 +1124,36 @@ internal fun DashboardNoSearchMatchState(
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(10.dp),
-            modifier = Modifier.padding(24.dp)
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 22.dp, vertical = 28.dp)
+                .testTag("dashboard_no_match_state")
         ) {
+            Surface(
+                color = StatusWarning.copy(alpha = 0.14f),
+                shape = CircleShape,
+                modifier = Modifier.size(56.dp)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Icons.Rounded.SearchOff,
+                        contentDescription = null,
+                        tint = StatusWarning,
+                        modifier = Modifier.size(28.dp)
+                    )
+                }
+            }
+            /* icon container replaces the previous standalone icon */
+            /* keep state text and action below */
+            /* no subscriber data is changed */
+            /* presentation-only refinement */
+            /*
             Icon(
                 imageVector = Icons.Rounded.SearchOff,
                 contentDescription = null,
                 tint = StatusWarning,
                 modifier = Modifier.size(38.dp)
-            )
+            ) */
             Text(
                 text = stringResource(R.string.dashboard_no_match_title),
                 style = MaterialTheme.typography.titleMedium,
@@ -1150,7 +1175,10 @@ internal fun DashboardNoSearchMatchState(
                 onClick = onClearFilters,
                 colors = ButtonDefaults.outlinedButtonColors(contentColor = RoyalBlue),
                 shape = RoundedCornerShape(14.dp),
-                modifier = Modifier.height(48.dp)
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+                    .testTag("dashboard_no_match_clear_filters")
             ) {
                 Text(stringResource(R.string.dashboard_clear_filters))
             }
