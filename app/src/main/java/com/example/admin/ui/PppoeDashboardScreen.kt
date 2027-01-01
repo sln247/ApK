@@ -1088,20 +1088,20 @@ private fun DashboardHeaderWithSearch(
                 IconButton(
                     onClick = onOpenNotices,
                     modifier = Modifier
-                        .size(48.dp)
+                        .size(40.dp)
                         .testTag("dashboard_notices_button")
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Campaign,
                         contentDescription = stringResource(R.string.dashboard_notices_cd),
                         tint = PureWhite,
-                        modifier = Modifier.size(21.dp)
+                        modifier = Modifier.size(19.dp)
                     )
                 }
                 IconButton(
                     onClick = onCheckAppUpdate,
                     modifier = Modifier
-                        .size(48.dp)
+                        .size(40.dp)
                         .testTag("dashboard_check_update_button")
                 ) {
                     Box(contentAlignment = Alignment.Center) {
@@ -1109,7 +1109,7 @@ private fun DashboardHeaderWithSearch(
                             imageVector = Icons.Rounded.SystemUpdate,
                             contentDescription = stringResource(R.string.action_check_updates),
                             tint = if (hasAppUpdateAvailable) StatusSuccess else PureWhite,
-                            modifier = Modifier.size(21.dp)
+                            modifier = Modifier.size(19.dp)
                         )
                         if (hasAppUpdateAvailable) {
                             Box(
@@ -1125,20 +1125,20 @@ private fun DashboardHeaderWithSearch(
                 IconButton(
                     onClick = onAddUser,
                     modifier = Modifier
-                        .size(48.dp)
+                        .size(40.dp)
                         .testTag("dashboard_add_user_button")
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.PersonAdd,
                         contentDescription = stringResource(R.string.dashboard_add_user_cd),
                         tint = PureWhite,
-                        modifier = Modifier.size(21.dp)
+                        modifier = Modifier.size(19.dp)
                     )
                 }
                 IconButton(
                     onClick = onOpenAdminSync,
                     modifier = Modifier
-                        .size(48.dp)
+                        .size(40.dp)
                         .testTag("dashboard_admin_sync_button")
                 ) {
                     Box(contentAlignment = Alignment.Center) {
@@ -1146,7 +1146,7 @@ private fun DashboardHeaderWithSearch(
                             imageVector = Icons.Rounded.CloudSync,
                             contentDescription = stringResource(R.string.action_admin_sync),
                             tint = if (pendingTxnCount > 0) StatusWarning else CyanAccent,
-                            modifier = Modifier.size(21.dp)
+                            modifier = Modifier.size(19.dp)
                         )
                         if (pendingTxnCount > 0) {
                             Surface(
