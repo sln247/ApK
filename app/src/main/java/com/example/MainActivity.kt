@@ -473,6 +473,7 @@ private fun RocketIspApp(
             activePortal == PortalTab.PPPOE_DASHBOARD || activePortal == PortalTab.CLOUD_PANEL || activePortal == PortalTab.MORE -> {
                 activePortal = PortalTab.HOME
             }
+            activePortal == PortalTab.HOME -> viewModel.requestExitConfirmation()
             uiState.isOnline && uiState.errorState == null && webViewHolder.canGoBack() -> {
                 webViewHolder.goBack()
             }
