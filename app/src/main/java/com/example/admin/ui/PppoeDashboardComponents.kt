@@ -166,16 +166,16 @@ internal fun PppoeUserAccountCard(
 
     Surface(
         color = MaterialTheme.colorScheme.surface,
-        shape = RoundedCornerShape(20.dp),
-        shadowElevation = 2.dp,
+        shape = RoundedCornerShape(22.dp),
+        shadowElevation = 3.dp,
         modifier = Modifier
             .fillMaxWidth()
-            .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(20.dp))
+            .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(22.dp))
             .testTag("dashboard_user_card_${subscriber.subscriberKey}")
     ) {
         Column(
             verticalArrangement = Arrangement.spacedBy(10.dp),
-            modifier = Modifier.padding(14.dp)
+            modifier = Modifier.padding(16.dp)
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -250,9 +250,10 @@ internal fun PppoeUserAccountCard(
 
                 Spacer(modifier = Modifier.width(8.dp))
 
-                Row(
+                FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                    verticalArrangement = Arrangement.spacedBy(5.dp),
+                    modifier = Modifier.widthIn(max = 220.dp)
                 ) {
 
                     // 1. Account Status badge
