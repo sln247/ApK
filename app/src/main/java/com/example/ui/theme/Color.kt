@@ -2,15 +2,15 @@ package com.example.ui.theme
 
 import androidx.compose.ui.graphics.Color
 
-// Official Rocket Care / Rocket ISP Brand Palette
-val RoyalBlue = Color(0xFF155EEF)
-val DeepNavy = Color(0xFF071B55)
+// SL Network product palette
+val RoyalBlue = Color(0xFF1D63F0)
+val DeepNavy = Color(0xFF060D24)
 val ElectricBlue = Color(0xFF0057FF)
 val CyanAccent = Color(0xFF22D3EE)
 val PureWhite = Color(0xFFFFFFFF)
 val LightBackground = Color(0xFFF4F7FF)
+val SlnOrange = Color(0xFFFF9F1C)
 
-// Supporting Light Surface & Ink Tokens
 val SoftBlueTint = Color(0xFFEAF1FF)
 val SoftCyanTint = Color(0xFFE0F9FE)
 val CardBorderBlue = Color(0xFFDCE6FA)
@@ -18,14 +18,12 @@ val InkPrimary = Color(0xFF0B193C)
 val InkSecondary = Color(0xFF526280)
 val InkMuted = Color(0xFF7B8AA8)
 
-// Cohesive Dark Mode Surface Tokens
-val DarkBackground = Color(0xFF071B55)
-val DarkSurface = Color(0xFF0E2363)
-val DarkSurfaceElevated = Color(0xFF16327E)
-val DarkBorderBlue = Color(0xFF2547A1)
+val DarkBackground = Color(0xFF060D24)
+val DarkSurface = Color(0xFF0D1736)
+val DarkSurfaceElevated = Color(0xFF152349)
+val DarkBorderBlue = Color(0xFF263A6B)
 val DarkTextSecondary = Color(0xFFA7B8DC)
 
-// Compatibility Constants Mapped Harmoniously to New Brand Palette
 val RocketNavy = Color(0xFF0A2161)
 val RocketNavyDeep = DeepNavy
 val RocketNavySurface = DarkSurface
@@ -41,7 +39,6 @@ val SlateTextPrimary = InkPrimary
 val SlateTextSecondary = InkSecondary
 val LightTextSecondary = DarkTextSecondary
 
-// Semantic Status Colors
 val StatusSuccess = Color(0xFF10B981)
 val StatusSuccessSoft = Color(0xFFD1FAE5)
 val StatusWarning = Color(0xFFF59E0B)
