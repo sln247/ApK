@@ -27,6 +27,10 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Dashboard
 import androidx.compose.material.icons.rounded.Explore
 import androidx.compose.material.icons.rounded.Language
+import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material.icons.rounded.CloudQueue
+import androidx.compose.material.icons.rounded.PeopleAlt
+import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
@@ -92,6 +96,8 @@ import com.example.ui.components.ErrorScreen
 import com.example.ui.components.ExitConfirmationDialog
 import com.example.ui.components.JsBridgeDialog
 import com.example.ui.components.MainStatusDashboard
+import com.example.ui.components.ManagerHomeScreen
+import com.example.ui.components.ManagerMoreScreen
 import com.example.ui.components.OfflineScreen
 import com.example.ui.components.PopupWebViewDialog
 import com.example.ui.components.ProvideSafeTextToolbar
@@ -270,9 +276,11 @@ class MainActivity : ComponentActivity() {
 }
 
 enum class PortalTab {
+    HOME,
     CLOUD_PANEL,
     PPPOE_DASHBOARD,
-    BROWSER
+    BROWSER,
+    MORE
 }
 
 @Composable
@@ -371,7 +379,7 @@ private fun RocketIspApp(
             GitHubReleaseUpdater.pickBestRelease(latestManagerRelease, manuallyFetchedRelease)
         )
     )
-    var activePortal by rememberSaveable { mutableStateOf(PortalTab.CLOUD_PANEL) }
+    var activePortal by rememberSaveable { mutableStateOf(PortalTab.HOME) }
     var isRouterPagePreloading by remember { mutableStateOf(false) }
     var showAdminSyncDialog by remember { mutableStateOf(false) }
     var showVersionCheckScreen by remember { mutableStateOf(false) }
@@ -459,12 +467,13 @@ private fun RocketIspApp(
                 if (browserWebViewHolder.canGoBack()) {
                     browserWebViewHolder.goBack()
                 } else {
-                    activePortal = PortalTab.CLOUD_PANEL
+                    activePortal = PortalTab.HOME
                 }
             }
-            activePortal == PortalTab.PPPOE_DASHBOARD -> {
-                activePortal = PortalTab.CLOUD_PANEL
+            activePortal == PortalTab.PPPOE_DASHBOARD || activePortal == PortalTab.CLOUD_PANEL || activePortal == PortalTab.MORE -> {
+                activePortal = PortalTab.HOME
             }
+            activePortal == PortalTab.HOME -> viewModel.requestExitConfirmation()
             uiState.isOnline && uiState.errorState == null && webViewHolder.canGoBack() -> {
                 webViewHolder.goBack()
             }
@@ -490,83 +499,52 @@ private fun RocketIspApp(
                     contentColor = colorScheme.onSurface,
                     windowInsets = NavigationBarDefaults.windowInsets
                 ) {
+                    val navColors = NavigationBarItemDefaults.colors(
+                        selectedIconColor = colorScheme.primary,
+                        selectedTextColor = colorScheme.primary,
+                        indicatorColor = colorScheme.primaryContainer,
+                        unselectedIconColor = colorScheme.onSurfaceVariant,
+                        unselectedTextColor = colorScheme.onSurfaceVariant
+                    )
+                    NavigationBarItem(
+                        selected = activePortal == PortalTab.HOME,
+                        onClick = { activePortal = PortalTab.HOME },
+                        icon = { Icon(Icons.Rounded.Home, contentDescription = "Home") },
+                        label = { Text("Home", maxLines = 1, softWrap = false) },
+                        colors = navColors,
+                        modifier = Modifier.testTag("nav_home")
+                    )
                     NavigationBarItem(
                         selected = activePortal == PortalTab.CLOUD_PANEL,
                         onClick = { activePortal = PortalTab.CLOUD_PANEL },
-                        icon = {
-                            Icon(
-                                imageVector = Icons.Rounded.Language,
-                                contentDescription = stringResource(R.string.nav_cloud_panel)
-                            )
-                        },
-                        label = {
-                            Text(
-                                text = stringResource(R.string.nav_cloud_panel),
-                                maxLines = 1,
-                                softWrap = false,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        },
-                        colors = NavigationBarItemDefaults.colors(
-                            selectedIconColor = colorScheme.primary,
-                            selectedTextColor = colorScheme.primary,
-                            indicatorColor = colorScheme.primaryContainer,
-                            unselectedIconColor = colorScheme.onSurfaceVariant,
-                            unselectedTextColor = colorScheme.onSurfaceVariant
-                        ),
+                        icon = { Icon(Icons.Rounded.CloudQueue, contentDescription = "Cloud Connect") },
+                        label = { Text("Cloud", maxLines = 1, softWrap = false) },
+                        colors = navColors,
                         modifier = Modifier.testTag("nav_cloud_panel")
                     )
                     NavigationBarItem(
                         selected = activePortal == PortalTab.PPPOE_DASHBOARD,
                         onClick = { activePortal = PortalTab.PPPOE_DASHBOARD },
-                        icon = {
-                            Icon(
-                                imageVector = Icons.Rounded.Dashboard,
-                                contentDescription = stringResource(R.string.nav_pppoe_dashboard)
-                            )
-                        },
-                        label = {
-                            Text(
-                                text = stringResource(R.string.nav_pppoe_dashboard),
-                                maxLines = 1,
-                                softWrap = false,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        },
-                        colors = NavigationBarItemDefaults.colors(
-                            selectedIconColor = colorScheme.primary,
-                            selectedTextColor = colorScheme.primary,
-                            indicatorColor = colorScheme.primaryContainer,
-                            unselectedIconColor = colorScheme.onSurfaceVariant,
-                            unselectedTextColor = colorScheme.onSurfaceVariant
-                        ),
+                        icon = { Icon(Icons.Rounded.PeopleAlt, contentDescription = "PPPoE") },
+                        label = { Text("PPPoE", maxLines = 1, softWrap = false) },
+                        colors = navColors,
                         modifier = Modifier.testTag("nav_pppoe_dashboard")
                     )
                     NavigationBarItem(
                         selected = activePortal == PortalTab.BROWSER,
                         onClick = { activePortal = PortalTab.BROWSER },
-                        icon = {
-                            Icon(
-                                imageVector = Icons.Rounded.Explore,
-                                contentDescription = stringResource(R.string.nav_browser)
-                            )
-                        },
-                        label = {
-                            Text(
-                                text = stringResource(R.string.nav_browser),
-                                maxLines = 1,
-                                softWrap = false,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        },
-                        colors = NavigationBarItemDefaults.colors(
-                            selectedIconColor = colorScheme.primary,
-                            selectedTextColor = colorScheme.primary,
-                            indicatorColor = colorScheme.primaryContainer,
-                            unselectedIconColor = colorScheme.onSurfaceVariant,
-                            unselectedTextColor = colorScheme.onSurfaceVariant
-                        ),
+                        icon = { Icon(Icons.Rounded.Language, contentDescription = "Browser") },
+                        label = { Text("Browser", maxLines = 1, softWrap = false) },
+                        colors = navColors,
                         modifier = Modifier.testTag("nav_browser")
+                    )
+                    NavigationBarItem(
+                        selected = activePortal == PortalTab.MORE,
+                        onClick = { activePortal = PortalTab.MORE },
+                        icon = { Icon(Icons.Rounded.MoreHoriz, contentDescription = "More") },
+                        label = { Text("More", maxLines = 1, softWrap = false) },
+                        colors = navColors,
+                        modifier = Modifier.testTag("nav_more")
                     )
                 }
             }
@@ -578,6 +556,19 @@ private fun RocketIspApp(
                     .imePadding()
             ) {
                 Column(modifier = Modifier.fillMaxSize()) {
+                    if (activePortal == PortalTab.HOME) {
+                        ManagerHomeScreen(
+                            state = uiState,
+                            appVersionName = BuildConfig.VERSION_NAME,
+                            onOpenCloud = { activePortal = PortalTab.CLOUD_PANEL },
+                            onOpenPppoe = { activePortal = PortalTab.PPPOE_DASHBOARD },
+                            onOpenBrowser = { activePortal = PortalTab.BROWSER },
+                            onOpenMore = { activePortal = PortalTab.MORE },
+                            onRefresh = viewModel::triggerRefresh,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+
                     if (activePortal == PortalTab.CLOUD_PANEL) {
                         TopStatusBar(
                             isOnline = uiState.isOnline,
@@ -634,6 +625,7 @@ private fun RocketIspApp(
                         )
                     }
 
+                    if (activePortal == PortalTab.CLOUD_PANEL || isRouterPagePreloading) {
                     Box(modifier = Modifier.weight(1f)) {
                         if (isWebViewReadyToMount) {
                             RocketWebViewContainer(
@@ -696,6 +688,26 @@ private fun RocketIspApp(
                             }
                         }
                     }
+                    }
+                }
+
+                if (activePortal == PortalTab.MORE) {
+                    ManagerMoreScreen(
+                        onSync = {
+                            adminSyncInitialTab = AdminSyncTab.SYNC
+                            showAdminSyncDialog = true
+                        },
+                        onInbox = {
+                            adminSyncInitialTab = AdminSyncTab.INBOX
+                            showAdminSyncDialog = true
+                        },
+                        onNotices = {
+                            adminSyncInitialTab = AdminSyncTab.NOTICES
+                            showAdminSyncDialog = true
+                        },
+                        onUpdates = { showVersionCheckScreen = true },
+                        modifier = Modifier.fillMaxSize()
+                    )
                 }
 
                 if (activePortal == PortalTab.PPPOE_DASHBOARD) {

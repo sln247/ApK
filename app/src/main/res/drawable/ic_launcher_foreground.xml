@@ -1,8 +1,29 @@
 <?xml version="1.0" encoding="utf-8"?>
-<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
-    <item
-        android:width="66dp"
-        android:height="66dp"
-        android:drawable="@drawable/img_rocket_logo"
-        android:gravity="center" />
-</layer-list>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Independent SLN ISP Manager product mark: connected router + signal. -->
+    <path
+        android:fillColor="#27C7F5"
+        android:pathData="M31,34 C35,20 46,13 54,13 C63,13 74,20 77,34 L71,37 C68,27 61,22 54,22 C47,22 40,27 37,37 Z" />
+    <path
+        android:fillColor="#246BFD"
+        android:pathData="M39,42 C42,34 48,30 54,30 C60,30 66,34 69,42 L63,45 C61,40 58,37 54,37 C50,37 47,40 45,45 Z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M50,47 L58,47 L58,55 L50,55 Z" />
+    <path
+        android:fillColor="#246BFD"
+        android:pathData="M18,57 C18,52 22,48 27,48 L81,48 C86,48 90,52 90,57 L90,76 C90,81 86,85 81,85 L27,85 C22,85 18,81 18,76 Z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M29,60 C29,57 31,55 34,55 C37,55 39,57 39,60 C39,63 37,65 34,65 C31,65 29,63 29,60 Z" />
+    <path
+        android:fillColor="#27C7F5"
+        android:pathData="M47,58 L75,58 L75,63 L47,63 Z M47,69 L75,69 L75,74 L47,74 Z" />
+    <path
+        android:fillColor="#FFA51F"
+        android:pathData="M14,82 C24,94 42,99 57,94 C45,105 24,103 12,91 Z" />
+</vector>
