@@ -1,5 +1,5 @@
 <resources>
-    <string name="app_name">Rocket ISP Manager</string>
+    <string name="app_name">SLN ISP Manager</string>
     <string name="default_web_client_id" translatable="false">577070306230-dni98d2t0v28jvtrbfta8jn2r394tj6s.apps.googleusercontent.com</string>
     <string name="splash_tagline">Cloud ISP Operations &amp; Billing Portal</string>
     <string name="splash_connecting">Establishing secure HTTPS session…</string>
@@ -15,16 +15,16 @@
     <string name="desktop_view_enabled">Desktop View enabled</string>
     <string name="desktop_view_disabled">Mobile View enabled</string>
     <string name="offline_title">No Internet Connection</string>
-    <string name="offline_description">Rocket ISP Manager requires an active internet connection to sync customer accounts, PPPoE sessions, and billing records.</string>
+    <string name="offline_description">SLN ISP Manager requires an active internet connection to sync customer accounts, PPPoE sessions, and billing records.</string>
     <string name="offline_waiting">Waiting for network recovery…</string>
     <string name="offline_retry_button">Retry Connection</string>
     <string name="error_title_unreachable">Unable to Reach Cloud Panel</string>
     <string name="error_title_ssl">Secure Connection Warning</string>
-    <string name="error_description_unreachable">The Rocket ISP cloud panel could not be loaded right now. Check your connection or try reloading the portal.</string>
+    <string name="error_description_unreachable">The SLN ISP cloud panel could not be loaded right now. Check your connection or try reloading the portal.</string>
     <string name="error_description_ssl">The SSL security certificate for this connection could not be verified. Access was blocked to protect your credentials and ISP data.</string>
     <string name="error_reload_button">Reload Panel</string>
     <string name="error_home_button">Return Home</string>
-    <string name="exit_dialog_title">Exit Rocket ISP Manager?</string>
+    <string name="exit_dialog_title">Exit SLN ISP Manager?</string>
     <string name="exit_dialog_message">Your login session will remain saved for the next time you open the app.</string>
     <string name="exit_dialog_confirm">Exit App</string>
     <string name="exit_dialog_cancel">Stay</string>
@@ -40,7 +40,7 @@
     <string name="download_failed">Download failed. Please try again.</string>
     <string name="external_app_unavailable">No compatible app found to open this link.</string>
     <string name="blocked_unsafe_url">Blocked an insecure or unsupported link for your protection.</string>
-    <string name="cd_brand_logo">Rocket ISP Manager logo</string>
+    <string name="cd_brand_logo">SLN ISP Manager logo</string>
     <string name="cd_offline_illustration">Disconnected network router illustration</string>
     <string name="cd_error_icon">Connection error indicator</string>
     <string name="nav_cloud_panel">Cloud Panel</string>
@@ -78,14 +78,14 @@
     <string name="complaint_center_title">Complaints &amp; Support</string>
     <string name="complaint_new_button">Submit Complaint</string>
     <string name="complaint_empty_title">No Complaints Submitted</string>
-    <string name="complaint_empty_subtitle">Report slow speed, LOS red light, PPPoE disconnection, package change, or billing/TxnID issues to Rocket ISP support.</string>
+    <string name="complaint_empty_subtitle">Report slow speed, LOS red light, PPPoE disconnection, package change, or billing/TxnID issues to SL Network support.</string>
     <string name="customer_package_change_title">Package Change</string>
     <string name="customer_package_change_subtitle">Upgrade or switch plan</string>
     <string name="customer_line_check_tile_title">Line Diagnostics</string>
     <string name="customer_line_check_tile_subtitle">Check ISP ping &amp; network</string>
     <string name="customer_diagnostics_title">Live Line &amp; ISP Server Check</string>
     <string name="customer_diagnostics_refresh_cd">Re-run live line diagnostics</string>
-    <string name="customer_diagnostics_checking">Inspecting Wi-Fi/WAN link and Rocket ISP panel latency…</string>
+    <string name="customer_diagnostics_checking">Inspecting Wi-Fi/WAN link and ISP panel latency…</string>
     <string name="nav_pppoe_dashboard">PPPoE Users</string>
     <string name="dashboard_title">PPPoE User Dashboard</string>
     <string name="dashboard_subtitle">%1$d synced account(s)</string>
@@ -186,7 +186,7 @@
     <string name="updater_verifying">Verifying package integrity (SHA-256)…</string>
     <string name="updater_up_to_date">You are running the latest version (%1$s).</string>
     <string name="monitoring_sync_channel_name">Live Monitoring &amp; Ping Sync</string>
-    <string name="monitoring_sync_notification_title">Rocket ISP Live Sync Active</string>
+    <string name="monitoring_sync_notification_title">SLN ISP Live Sync Active</string>
     <string name="monitoring_sync_notification_text">Syncing Online Monitoring, Live Traffic &amp; Ping telemetry to cloud…</string>
     <string name="monitoring_sync_action_stop">Pause Sync</string>
     <string name="nav_browser">Browser</string>
@@ -206,9 +206,9 @@
     <string name="browser_error_title">Unable to Load Page</string>
     <string name="dashboard_notices_cd">Manage Rocket Care Notices</string>
     <string name="dashboard_session_expired_title">Cloud Panel Session Expired</string>
-    <string name="dashboard_session_expired_subtitle">Log in to Rocket Cloud Panel again to resume live PPPoE &amp; Monitoring sync. Showing last cached snapshot.</string>
+    <string name="dashboard_session_expired_subtitle">Log in to SLN Cloud Panel again to resume live PPPoE &amp; Monitoring sync. Showing last cached snapshot.</string>
     <string name="dashboard_session_expired_cta">Open Cloud Panel</string>
-    <string name="cloud_connect_title">Rocket Cloud Connect</string>
+    <string name="cloud_connect_title">SLN Cloud Connect</string>
     <string name="cloud_connect_bootstrapping">Initializing multi-device cloud account…</string>
     <string name="cloud_connect_backend_missing_notice">Cloud Connect Backend URL is not configured yet. Deploy cloud-backend Functions and set CLOUD_CONNECT_BASE_URL in AI Studio Secrets or .env to enable encrypted Panel Vault and autonomous server sync.</string>
     <string name="cloud_connect_delete_data_button">Delete Cloud Account Data</string>
