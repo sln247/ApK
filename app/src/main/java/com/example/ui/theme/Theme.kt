@@ -9,16 +9,16 @@ import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.unit.dp
 
-private val RocketDarkColorScheme = darkColorScheme(
+private val SlnDarkColorScheme = darkColorScheme(
     primary = RoyalBlue,
     onPrimary = PureWhite,
-    primaryContainer = DarkSurfaceElevated,
-    onPrimaryContainer = SoftBlueTint,
-    secondary = ElectricBlue,
-    onSecondary = PureWhite,
-    secondaryContainer = DarkSurface,
+    primaryContainer = Color(0xFF173B83),
+    onPrimaryContainer = PureWhite,
+    secondary = CyanAccent,
+    onSecondary = DeepNavy,
+    secondaryContainer = DarkSurfaceElevated,
     onSecondaryContainer = CyanAccent,
-    tertiary = CyanAccent,
+    tertiary = BrandOrange,
     onTertiary = DeepNavy,
     background = DarkBackground,
     onBackground = PureWhite,
@@ -34,7 +34,7 @@ private val RocketDarkColorScheme = darkColorScheme(
     outlineVariant = DarkSurfaceElevated
 )
 
-private val RocketLightColorScheme = lightColorScheme(
+private val SlnLightColorScheme = lightColorScheme(
     primary = RoyalBlue,
     onPrimary = PureWhite,
     primaryContainer = SoftBlueTint,
@@ -43,7 +43,7 @@ private val RocketLightColorScheme = lightColorScheme(
     onSecondary = PureWhite,
     secondaryContainer = SoftCyanTint,
     onSecondaryContainer = DeepNavy,
-    tertiary = CyanAccent,
+    tertiary = BrandOrange,
     onTertiary = DeepNavy,
     background = LightBackground,
     onBackground = InkPrimary,
@@ -60,9 +60,11 @@ private val RocketLightColorScheme = lightColorScheme(
 )
 
 val RocketShapes = Shapes(
+    extraSmall = RoundedCornerShape(8.dp),
     small = RoundedCornerShape(12.dp),
     medium = RoundedCornerShape(18.dp),
-    large = RoundedCornerShape(26.dp)
+    large = RoundedCornerShape(24.dp),
+    extraLarge = RoundedCornerShape(30.dp)
 )
 
 @Composable
@@ -70,8 +72,7 @@ fun RocketIspTheme(
     darkTheme: Boolean = isSystemInDarkTheme(),
     content: @Composable () -> Unit
 ) {
-    val colorScheme = if (darkTheme) RocketDarkColorScheme else RocketLightColorScheme
-
+    val colorScheme = if (darkTheme) SlnDarkColorScheme else SlnLightColorScheme
     MaterialTheme(
         colorScheme = colorScheme,
         typography = RocketTypography,
