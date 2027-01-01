@@ -2,36 +2,37 @@ package com.example.ui.theme
 
 import androidx.compose.ui.graphics.Color
 
-// Official Rocket Care / Rocket ISP Brand Palette
-val RoyalBlue = Color(0xFF155EEF)
-val DeepNavy = Color(0xFF071B55)
-val ElectricBlue = Color(0xFF0057FF)
-val CyanAccent = Color(0xFF22D3EE)
+// SLN ISP Manager product palette: independent from the parent company's logo.
+val RoyalBlue = Color(0xFF246BFD)
+val DeepNavy = Color(0xFF080D25)
+val ElectricBlue = Color(0xFF176BFF)
+val CyanAccent = Color(0xFF27C7F5)
 val PureWhite = Color(0xFFFFFFFF)
-val LightBackground = Color(0xFFF4F7FF)
+val LightBackground = Color(0xFFF4F6FB)
 
-// Supporting Light Surface & Ink Tokens
-val SoftBlueTint = Color(0xFFEAF1FF)
-val SoftCyanTint = Color(0xFFE0F9FE)
-val CardBorderBlue = Color(0xFFDCE6FA)
-val InkPrimary = Color(0xFF0B193C)
-val InkSecondary = Color(0xFF526280)
-val InkMuted = Color(0xFF7B8AA8)
+val SoftBlueTint = Color(0xFFE8F0FF)
+val SoftCyanTint = Color(0xFFE4F8FE)
+val CardBorderBlue = Color(0xFFD8E2F2)
+val InkPrimary = Color(0xFF10182C)
+val InkSecondary = Color(0xFF526078)
+val InkMuted = Color(0xFF7A879D)
 
-// Cohesive Dark Mode Surface Tokens
-val DarkBackground = Color(0xFF071B55)
-val DarkSurface = Color(0xFF0E2363)
-val DarkSurfaceElevated = Color(0xFF16327E)
-val DarkBorderBlue = Color(0xFF2547A1)
-val DarkTextSecondary = Color(0xFFA7B8DC)
+// Dark surfaces are intentionally restrained; blue is reserved for interaction.
+val DarkBackground = Color(0xFF080D25)
+val DarkSurface = Color(0xFF101A35)
+val DarkSurfaceElevated = Color(0xFF172544)
+val DarkBorderBlue = Color(0xFF263B63)
+val DarkTextSecondary = Color(0xFFB4C1D8)
+val BrandOrange = Color(0xFFFFA51F)
+val BrandOrangeSoft = Color(0xFFFFE8C2)
 
-// Compatibility Constants Mapped Harmoniously to New Brand Palette
-val RocketNavy = Color(0xFF0A2161)
+// Compatibility aliases used by existing screens.
+val RocketNavy = Color(0xFF101A35)
 val RocketNavyDeep = DeepNavy
 val RocketNavySurface = DarkSurface
 val RocketNavyElevated = DarkSurfaceElevated
 val RocketBlue = RoyalBlue
-val RocketBluePressed = Color(0xFF0F47C7)
+val RocketBluePressed = Color(0xFF174EC4)
 val RocketBlueSoft = SoftBlueTint
 val RocketCyan = CyanAccent
 
@@ -41,11 +42,10 @@ val SlateTextPrimary = InkPrimary
 val SlateTextSecondary = InkSecondary
 val LightTextSecondary = DarkTextSecondary
 
-// Semantic Status Colors
-val StatusSuccess = Color(0xFF10B981)
+val StatusSuccess = Color(0xFF16B981)
 val StatusSuccessSoft = Color(0xFFD1FAE5)
-val StatusWarning = Color(0xFFF59E0B)
-val StatusWarningSoft = Color(0xFFFEF3C7)
-val StatusError = Color(0xFFEF4444)
-val StatusErrorSoft = Color(0xFFFEE2E2)
-val StatusErrorContainer = Color(0xFF7F1D1D)
+val StatusWarning = Color(0xFFF4A62A)
+val StatusWarningSoft = Color(0xFFFFF3D8)
+val StatusError = Color(0xFFEF5361)
+val StatusErrorSoft = Color(0xFFFDE8EA)
+val StatusErrorContainer = Color(0xFF762B38)
