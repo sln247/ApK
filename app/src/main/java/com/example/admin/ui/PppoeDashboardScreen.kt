@@ -1870,18 +1870,20 @@ private fun CustomerDetailsDialog(
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
         Surface(
-            shape = RoundedCornerShape(0.dp),
+            shape = RoundedCornerShape(28.dp),
             color = MaterialTheme.colorScheme.surface,
-            tonalElevation = 6.dp,
-            modifier = Modifier.fillMaxSize()
+            tonalElevation = 8.dp,
+            modifier = Modifier
+                .fillMaxWidth(0.94f)
+                .widthIn(max = 560.dp)
+                .heightIn(max = 720.dp)
         ) {
             Column(
-                verticalArrangement = Arrangement.spacedBy(12.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(max = 640.dp)
                     .verticalScroll(rememberScrollState())
-                    .padding(18.dp)
+                    .padding(horizontal = 20.dp, vertical = 18.dp)
                     .testTag("customer_details_dialog")
             ) {
                 Row(
@@ -1907,7 +1909,7 @@ private fun CustomerDetailsDialog(
                     }
                 }
 
-                Text("Customer Information", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                CustomerDetailSectionTitle("Customer Information")
                 CustomerDetailRow("Full Name", subscriber.customerName, showWhenBlank = true)
                 CustomerDetailRow("Mobile", subscriber.phoneNumber, showWhenBlank = true)
                 CustomerDetailRow("Address", subscriber.address, showWhenBlank = true)
@@ -1915,7 +1917,7 @@ private fun CustomerDetailsDialog(
                 CustomerDetailRow("Sub Zone / Box", subscriber.subZoneBox)
 
                 HorizontalDivider()
-                Text("Connection Information", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                CustomerDetailSectionTitle("Connection Information")
                 CustomerDetailRow("PPPoE Username", subscriber.subscriberId)
                 CustomerDetailRow("Connection Status", statusText)
                 CustomerDetailRow("Connection Date", subscriber.connectionDate.takeIf { it.isNotBlank() }?.let(::formatConnectionDate).orEmpty())
@@ -1927,13 +1929,13 @@ private fun CustomerDetailsDialog(
                 CustomerDetailRow("Uptime", subscriber.uptime)
 
                 HorizontalDivider()
-                Text("Billing Information", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                CustomerDetailSectionTitle("Billing Information")
                 CustomerDetailRow("Monthly Fee", "৳${subscriber.monthlyFeeBdt}")
                 CustomerDetailRow("Due Amount", "৳${subscriber.dueAmountBdt}")
                 CustomerDetailRow("Billing Cycle", subscriber.billingCycle)
 
                 HorizontalDivider()
-                Text("Live Monitoring", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                CustomerDetailSectionTitle("Live Monitoring")
                 CustomerDetailRow("Download Rate", subscriber.rxRate)
                 CustomerDetailRow("Upload Rate", subscriber.txRate)
                 CustomerDetailRow("Download Total", subscriber.rxTotal)
@@ -1953,6 +1955,19 @@ private fun CustomerDetailsDialog(
 }
 
 @Composable
+private fun CustomerDetailSectionTitle(title: String) {
+    Text(
+        text = title,
+        style = MaterialTheme.typography.titleSmall,
+        color = MaterialTheme.colorScheme.primary,
+        fontWeight = FontWeight.Bold,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 4.dp, bottom = 2.dp)
+    )
+}
+
+@Composable
 private fun CustomerDetailRow(
     label: String,
     value: String,
@@ -1967,9 +1982,10 @@ private fun CustomerDetailRow(
         ) {
             Text(
                 text = "$label:",
-                style = MaterialTheme.typography.bodySmall,
+                style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.widthIn(min = 112.dp)
+                fontWeight = FontWeight.Medium,
+                modifier = Modifier.widthIn(min = 104.dp, max = 124.dp)
             )
             Text(
                 text = if (isMissing) "Not available in panel" else value,
