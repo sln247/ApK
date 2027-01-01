@@ -156,3 +156,21 @@ Not yet implemented:
 - Fresh Gradle build/test verification.
 
 The existing three-destination navigation remains in place during this identity foundation stage so that no current workflow is hidden before the full route map is complete.
+
+
+## 9. Stage 2 implementation record — Home and primary navigation
+
+Implemented on the redesign branch:
+- Added a dedicated ManagerHomeScreen with premium Material 3 cards and operational quick access.
+- Added five primary destinations: Home, Cloud, PPPoE, Browser and More.
+- Added a ManagerMoreScreen linking to the existing Sync, Inbox, Notices and App Updates flows.
+- Home metrics are sourced only from existing MainUiState fields: pending payment requests, unread support chats, active screen-share sessions, device connectivity and cloud sync status.
+- Cloud status distinguishes synced, syncing, authentication-required, offline, error and not-yet-synced states. It does not infer ISP panel authentication from generic backend reachability.
+- Existing PPPoE dashboard, ISP browser, main panel WebView, admin sync dialog, update dialog and their ViewModel/repository wiring are retained.
+- Back navigation returns to Home from primary destinations and uses the existing exit confirmation from Home.
+
+Verification status:
+- Source files and branch commits were read back from GitHub after updates.
+- No GitHub Actions run or commit status check was available for the latest branch head at the time of this record (zero workflow runs/status entries returned).
+- No local Gradle build, emulator test, or physical-device installation was executed. Do not describe this stage as build-verified or release-ready.
+- Next gate: obtain a real CI Gradle compile/test result, then address any compiler/test failures before proceeding to detailed Cloud Connect and PPPoE screen redesign.
