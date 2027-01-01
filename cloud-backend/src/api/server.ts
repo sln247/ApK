@@ -4,17 +4,11 @@ import express, { Request, Response, NextFunction } from "express";
 import { Auth } from "firebase-admin/auth";
 import { FieldValue, Firestore } from "firebase-admin/firestore";
 import { Messaging } from "firebase-admin/messaging";
-import {
-  CloudConnectLifecycleState,
-  CloudDataHealth,
-  CloudSyncEngine,
-  formatCloudConnectStateLabel,
-  isPanelAuthError,
-  isPanelSessionExpiredError,
-} from "../sync/syncEngine";
+import { CloudSyncEngine, isPanelAuthError } from "../sync/syncEngine";
 import { assertSafePanelUrl, isMasterKeyConfigured } from "../crypto/vault";
 import { IspPanelClient, PanelDiagnosticError } from "../panel/ispPanelClient";
 import { isSupportedAppId, UpdateManager } from "../updates/updateManager";
+import { verifyGitHubActionsOidcToken } from "../sync/githubOidc";
 
 export interface AuthenticatedUser {
   uid: string;
@@ -77,6 +71,23 @@ export function createCloudConnectApp(deps: {
     return crypto.timingSafeEqual(a, b);
   };
 
+  const isAuthorizedScheduledSync = async (req: Request): Promise<boolean> => {
+    const token = String(req.headers.authorization || "").startsWith("Bearer ")
+      ? String(req.headers.authorization || "").slice(7).trim()
+      : "";
+    try {
+      await verifyGitHubActionsOidcToken(token, {
+        audience: (process.env.CLOUD_SYNC_OIDC_AUDIENCE || "").trim(),
+        repository: (process.env.CLOUD_SYNC_OIDC_REPOSITORY || "").trim(),
+        ref: (process.env.CLOUD_SYNC_OIDC_REF || "").trim(),
+        workflowRef: (process.env.CLOUD_SYNC_OIDC_WORKFLOW_REF || "").trim()
+      });
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
   const requireAuth = async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
     try {
       const authHeader = req.headers.authorization || "";
@@ -115,67 +126,41 @@ export function createCloudConnectApp(deps: {
     return adminDoc.exists;
   };
 
-  const recordAuditEvent = async (params: {
-    userId: string;
-    panelId?: string;
-    eventType: string;
-    status: "SUCCESS" | "ERROR";
-    message: string;
-  }): Promise<void> => {
-    try {
-      const nowMs = Date.now();
-      const suffix = crypto.randomBytes(3).toString("hex");
-      const logId = `audit_${params.eventType.toLowerCase()}_${nowMs}_${suffix}`;
-      await deps.db
-        .collection("cloud_accounts")
-        .doc(params.userId)
-        .collection("sync_logs")
-        .doc(logId)
-        .set({
-          logId,
-          userId: params.userId,
-          panelId: String(params.panelId || ""),
-          eventType: params.eventType,
-          status: params.status,
-          syncedCount: 0,
-          onlineCount: 0,
-          offlineCount: 0,
-          message: params.message.slice(0, 300),
-          source: "API_ADMIN",
-          timestampMs: nowMs,
-          createdAt: FieldValue.serverTimestamp(),
-        });
-    } catch {
-      // Best-effort audit write must not break completed state transitions.
-    }
-  };
-
   const configuredDatabaseId =
     process.env.FIRESTORE_DATABASE_ID ||
     "ai-studio-android-rocketis-72e6d9ff-5bf5-48e3-964a-c148e6508971";
 
   app.get("/health", (_req, res) => {
     const sync = syncHealth.snapshot(Date.now(), expectedSyncIntervalMs());
-    const vaultConfigured = isMasterKeyConfigured();
-    const status = !vaultConfigured
-      ? "degraded"
-      : sync.status === "OK"
-      ? "ok"
-      : sync.status === "NOT_STARTED"
-      ? "starting"
-      : sync.status === "DISABLED"
-      ? "disabled"
-      : "degraded";
     res.json({
-      ok: true, // process liveness only; see `status`, `vaultConfigured`, and `sync`
-      status,
+      ok: true, // process liveness only; see `sync` for background sync health
+      status: sync.status === "OK" ? "ok" : sync.status === "NOT_STARTED" ? "starting" : "degraded",
       sync,
       service: "rocket-cloud-connect",
       region: "asia-southeast1",
       databaseId: configuredDatabaseId,
-      vaultConfigured,
-      commitSha: (process.env.RENDER_GIT_COMMIT || "").trim(),
+      vaultConfigured: isMasterKeyConfigured(),
       timestampMs: Date.now(),
+    });
+  });
+
+  // OIDC-only scheduler entry point. It is inert unless external scheduling is explicitly enabled.
+  app.post("/internal/v1/cloud/scheduled-sync", async (req: Request, res: Response) => {
+    if (process.env.CLOUD_SYNC_SCHEDULER_MODE !== "external") {
+      res.status(409).json({ ok: false, error: "External scheduler mode is not enabled." });
+      return;
+    }
+    if (!(await isAuthorizedScheduledSync(req))) {
+      res.status(401).json({ ok: false, error: "Authorized GitHub Actions scheduler identity required." });
+      return;
+    }
+    const requestId = crypto.randomBytes(12).toString("hex");
+    res.set("Cache-Control", "no-store");
+    res.status(202).json({ ok: true, accepted: true, requestId });
+    void syncEngine.runScheduledSyncAll().then((syncedAccounts) => {
+      console.log(`[cloud-sync-trigger] source=GITHUB_ACTIONS requestId=${requestId} syncedAccounts=${syncedAccounts}`);
+    }).catch((err) => {
+      console.error(`[cloud-sync-trigger] source=GITHUB_ACTIONS requestId=${requestId} failed=${err instanceof Error ? err.name : "unknown"}`);
     });
   });
 
@@ -211,89 +196,17 @@ export function createCloudConnectApp(deps: {
         String(data.status || "") === "AUTH_REQUIRED";
       const monitoringFreshness =
         panelLastSyncAtMs <= 0 ? "UNAVAILABLE" : panelIsStale ? "STALE" : "FRESH";
-      const panelId = String(data.panelId || doc.id);
-      const panelStatus = String(data.status || "DISCONNECTED");
-      const credentialStatus = String(data.credentialStatus || "UNSET");
-      const panelLastSyncStatus = String(data.lastSyncStatus || "");
-      const panelLastSyncError = String(data.lastSyncError || "");
-      const storedLifecycle = String(data.cloudConnectState || "").toUpperCase();
-      const rawSessionState = String(data.sessionState || "").toUpperCase();
-      const hasEncryptedSession = Boolean(data.hasEncryptedSession);
-      const sessionState =
-        rawSessionState ||
-        (panelStatus === "DISCONNECTED"
-          ? "NONE"
-          : storedLifecycle === "SESSION_EXPIRED" || isPanelSessionExpiredError(panelLastSyncError)
-          ? "EXPIRED"
-          : panelStatus === "AUTH_REQUIRED" || credentialStatus === "AUTH_FAILED"
-          ? "INVALID"
-          : hasEncryptedSession || panelLastSyncAtMs > 0
-          ? "ACTIVE"
-          : "NONE");
-      const panelCloudConnectState: CloudConnectLifecycleState = (() => {
-        if (syncEngine.isSyncInFlight(user.uid, panelId)) {
-          return "SYNCING";
-        }
-        if (
-          storedLifecycle === "SESSION_EXPIRED" ||
-          sessionState === "EXPIRED" ||
-          isPanelSessionExpiredError(panelLastSyncError)
-        ) {
-          return "SESSION_EXPIRED";
-        }
-        if (
-          panelStatus === "AUTH_REQUIRED" ||
-          credentialStatus === "AUTH_FAILED" ||
-          storedLifecycle === "AUTH_REQUIRED"
-        ) {
-          return "AUTH_REQUIRED";
-        }
-        if (panelStatus === "DISCONNECTED" || !String(data.panelUrl || "")) {
-          return "NOT_CONNECTED";
-        }
-        if (panelLastSyncAtMs <= 0 && panelLastSyncStatus === "SYNCING") {
-          return "SYNCING";
-        }
-        if (panelLastSyncAtMs <= 0 && storedLifecycle === "AUTHENTICATED") {
-          return "AUTHENTICATED";
-        }
-        if (monitoringComplete && !panelIsStale && panelLastSyncAtMs > 0) {
-          return "CONNECTED";
-        }
-        return "DEGRADED";
-      })();
-      const panelDataHealth: CloudDataHealth =
-        panelCloudConnectState === "CONNECTED" &&
-        monitoringComplete &&
-        !panelIsStale &&
-        panelLastSyncAtMs > 0
-          ? "HEALTHY"
-          : panelCloudConnectState === "NOT_CONNECTED" ||
-            panelCloudConnectState === "AUTH_REQUIRED" ||
-            panelCloudConnectState === "SESSION_EXPIRED" ||
-            panelCloudConnectState === "AUTHENTICATED" ||
-            panelLastSyncAtMs <= 0
-          ? "UNAUTHENTICATED"
-          : "DEGRADED";
-
       return {
-        panelId,
+        panelId: String(data.panelId || doc.id),
         userId: String(data.userId || user.uid),
         panelName: String(data.panelName || ""),
         panelUrl: String(data.panelUrl || ""),
         panelUsername: String(data.panelUsername || ""),
-        status: panelStatus,
-        credentialStatus,
-        cloudConnectState: panelCloudConnectState,
-        cloudConnectStateLabel: formatCloudConnectStateLabel(panelCloudConnectState),
-        dataHealth: panelDataHealth,
-        sessionState,
-        hasEncryptedSession,
-        lastSessionValidatedAtMs: Number(data.lastSessionValidatedAtMs || 0),
+        status: String(data.status || "DISCONNECTED"),
+        credentialStatus: String(data.credentialStatus || "UNSET"),
         lastSuccessfulConnectionMs: Number(data.lastSuccessfulConnectionMs || 0),
         lastSyncAtMs: panelLastSyncAtMs,
-        lastSyncStatus: panelLastSyncStatus,
-        lastSyncError: panelLastSyncError,
+        lastSyncError: String(data.lastSyncError || ""),
         subscriberCount,
         onlineCount,
         offlineCount,
@@ -321,38 +234,6 @@ export function createCloudConnectApp(deps: {
           panelBatchCount: Number(data.panelBatchCount || 0),
           globalBatchCount: Number(data.globalBatchCount || 0),
           monitoringPagesFetched: Number(data.monitoringPagesFetched || 0),
-          monitoringDiagnostics: {
-            recordsTotal: Number(data.monitoringRecordsTotal || 0),
-            rowsParsed: Number(data.monitoringRowsParsed || 0),
-            uniqueMonitored: Number(data.monitoringUniqueMonitored || totalMonitored),
-            rejectedRows: Number(data.monitoringRejectedRows || 0),
-            duplicateRows: Number(
-              data.monitoringDuplicateRows ??
-                Math.max(
-                  0,
-                  Number(data.monitoringRowsParsed || 0) -
-                    Number(data.monitoringUniqueMonitored || totalMonitored)
-                )
-            ),
-            monitoringComplete,
-            matchedSubscribersCount: Number(data.monitoringMatchedCount || 0),
-            matchedByAliasCount: Number(data.monitoringMatchedByAliasCount || 0),
-            unmatchedMonitoringCount: Number(data.monitoringUnmatchedCount || 0),
-            unmonitoredSubscribersCount: Number(data.unmonitoredSubscribersCount ?? unmonitoredCount),
-            unmonitoredByConnectionStatus: {
-              ACTIVE: Number(data.unmonitoredActiveCount || 0),
-              DUE: Number(data.unmonitoredDueCount || 0),
-              SUSPENDED: Number(data.unmonitoredSuspendedCount || 0),
-              EXPIRED: Number(data.unmonitoredExpiredCount || 0),
-              UNKNOWN: Number(data.unmonitoredUnknownCount || 0),
-            },
-            pingPopulatedCount: Number(data.pingPopulatedCount || 0),
-            rxRatePopulatedCount: Number(data.rxRatePopulatedCount || 0),
-            txRatePopulatedCount: Number(data.txRatePopulatedCount || 0),
-            rxTotalPopulatedCount: Number(data.rxTotalPopulatedCount || 0),
-            txTotalPopulatedCount: Number(data.txTotalPopulatedCount || 0),
-          },
-          endpointDiscovery: data.endpointDiscovery || null,
         },
         archivedAtMs: Number(data.archivedAtMs || 0),
       };
@@ -366,10 +247,6 @@ export function createCloudConnectApp(deps: {
     const effectiveActivePanelId = activePanel?.panelId || recordedActiveId;
     const rawSyncStatus = snap.exists ? String(snap.get("syncStatus") || "DISCONNECTED") : "DISCONNECTED";
     const rawConnectionStatus = snap.exists ? String(snap.get("connectionStatus") || "") : "";
-    const rawCloudConnectState = snap.exists
-      ? String(snap.get("cloudConnectState") || "").toUpperCase()
-      : "";
-    const rawSessionState = snap.exists ? String(snap.get("sessionState") || "").toUpperCase() : "";
     const syncErrorMessage = String(
       activePanel?.lastSyncError || (snap.exists ? snap.get("syncErrorMessage") || "" : "")
     );
@@ -383,9 +260,7 @@ export function createCloudConnectApp(deps: {
         activePanel?.status === "AUTH_REQUIRED" ||
         activePanel?.credentialStatus === "AUTH_FAILED" ||
         rawConnectionStatus === "AUTH_REQUIRED" ||
-        rawSyncStatus === "PANEL_AUTH_REQUIRED" ||
-        rawCloudConnectState === "SESSION_EXPIRED" ||
-        rawCloudConnectState === "AUTH_REQUIRED"
+        rawSyncStatus === "PANEL_AUTH_REQUIRED"
       ) {
         return "AUTH_REQUIRED";
       }
@@ -420,61 +295,6 @@ export function createCloudConnectApp(deps: {
       (activePanel ? activePanel.isStale : true);
     const monitoringFreshness =
       lastSyncAtMs <= 0 ? "UNAVAILABLE" : isStale ? "STALE" : "FRESH";
-    const monitoringComplete = activePanel?.monitoringComplete ?? false;
-
-    const cloudConnectState: CloudConnectLifecycleState = (() => {
-      if (effectiveActivePanelId && syncEngine.isSyncInFlight(user.uid, effectiveActivePanelId)) {
-        return "SYNCING";
-      }
-      if (
-        activePanel?.cloudConnectState === "SESSION_EXPIRED" ||
-        rawCloudConnectState === "SESSION_EXPIRED" ||
-        rawSessionState === "EXPIRED" ||
-        isPanelSessionExpiredError(syncErrorMessage)
-      ) {
-        return "SESSION_EXPIRED";
-      }
-      if (connectionStatus === "AUTH_REQUIRED" || rawCloudConnectState === "AUTH_REQUIRED") {
-        return "AUTH_REQUIRED";
-      }
-      if (connectionStatus === "DISCONNECTED" || !effectiveActivePanelId) {
-        return "NOT_CONNECTED";
-      }
-      if (activePanel?.cloudConnectState === "SYNCING" || lastSyncStatus === "SYNCING") {
-        return "SYNCING";
-      }
-      if (
-        activePanel?.cloudConnectState === "AUTHENTICATED" ||
-        (rawCloudConnectState === "AUTHENTICATED" && lastSyncAtMs <= 0)
-      ) {
-        return "AUTHENTICATED";
-      }
-      if (monitoringComplete && !isStale && lastSyncAtMs > 0) {
-        return "CONNECTED";
-      }
-      return "DEGRADED";
-    })();
-
-    const dataHealth: CloudDataHealth =
-      cloudConnectState === "CONNECTED" && monitoringComplete && !isStale && lastSyncAtMs > 0
-        ? "HEALTHY"
-        : cloudConnectState === "NOT_CONNECTED" ||
-          cloudConnectState === "AUTH_REQUIRED" ||
-          cloudConnectState === "SESSION_EXPIRED" ||
-          cloudConnectState === "AUTHENTICATED" ||
-          lastSyncAtMs <= 0
-        ? "UNAUTHENTICATED"
-        : "DEGRADED";
-    const sessionState =
-      activePanel?.sessionState ||
-      rawSessionState ||
-      (cloudConnectState === "SESSION_EXPIRED"
-        ? "EXPIRED"
-        : cloudConnectState === "AUTH_REQUIRED"
-        ? "INVALID"
-        : cloudConnectState === "NOT_CONNECTED"
-        ? "NONE"
-        : "ACTIVE");
 
     res.json({
       ok: true,
@@ -491,24 +311,15 @@ export function createCloudConnectApp(deps: {
         ? "CONNECTED"
         : rawSyncStatus,
       lastSyncStatus,
-      cloudConnectState,
-      cloudConnectStateLabel: formatCloudConnectStateLabel(cloudConnectState),
-      dataHealth,
-      sessionState,
-      sessionExpired: cloudConnectState === "SESSION_EXPIRED",
-      hasEncryptedSession: activePanel?.hasEncryptedSession ?? false,
-      lastSessionValidatedAtMs: activePanel?.lastSessionValidatedAtMs ?? 0,
       syncErrorMessage,
       lastSyncAtMs,
       lastBackupAtMs: snap.exists ? Number(snap.get("lastBackupAtMs") || 0) : 0,
       unknownCount: activePanel?.unknownCount ?? 0,
       totalMonitored: activePanel?.totalMonitored ?? 0,
       unmonitoredCount: activePanel?.unmonitoredCount ?? 0,
-      monitoringComplete,
+      monitoringComplete: activePanel?.monitoringComplete ?? false,
       isStale,
       monitoringFreshness,
-      monitoringDiagnostics: activePanel?.snapshotDiagnostics?.monitoringDiagnostics || null,
-      endpointDiscovery: activePanel?.snapshotDiagnostics?.endpointDiscovery || null,
       activePanel,
       panels,
       vaultConfigured: isMasterKeyConfigured(),
@@ -560,15 +371,6 @@ export function createCloudConnectApp(deps: {
           totalMonitored: Number(data.totalMonitored || 0),
           unmonitoredCount: Number(data.unmonitoredCount || 0),
           monitoringComplete: data.monitoringComplete === true,
-          monitoringRecordsTotal: Number(data.monitoringRecordsTotal || 0),
-          monitoringDuplicateRows: Number(data.monitoringDuplicateRows || 0),
-          monitoringMatchedCount: Number(data.monitoringMatchedCount || 0),
-          monitoringMatchedByAliasCount: Number(data.monitoringMatchedByAliasCount || 0),
-          unmonitoredActiveCount: Number(data.unmonitoredActiveCount || 0),
-          unmonitoredDueCount: Number(data.unmonitoredDueCount || 0),
-          unmonitoredSuspendedCount: Number(data.unmonitoredSuspendedCount || 0),
-          unmonitoredExpiredCount: Number(data.unmonitoredExpiredCount || 0),
-          unmonitoredUnknownCount: Number(data.unmonitoredUnknownCount || 0),
           message: String(data.message || "").slice(0, 400),
           source: String(data.source || ""),
           timestampMs: Number(data.timestampMs || 0),
@@ -596,9 +398,6 @@ export function createCloudConnectApp(deps: {
         activePanelId: "",
         syncStatus: "DISCONNECTED",
         connectionStatus: "DISCONNECTED",
-        cloudConnectState: "NOT_CONNECTED",
-        dataHealth: "UNAUTHENTICATED",
-        sessionState: "NONE",
         lastSyncStatus: "IDLE",
         syncErrorMessage: "",
         lastSyncAtMs: 0,
@@ -647,22 +446,11 @@ export function createCloudConnectApp(deps: {
       res.json({ ok: true, ...result });
     } catch (err) {
       const diagErr = err instanceof PanelDiagnosticError ? err : null;
-      const sessionExpired = isPanelSessionExpiredError(err);
-      const authRequired = isPanelAuthError(err);
-      const cloudConnectState: CloudConnectLifecycleState = sessionExpired
-        ? "SESSION_EXPIRED"
-        : authRequired
-        ? "AUTH_REQUIRED"
-        : "NOT_CONNECTED";
       res.status(400).json({
         ok: false,
-        authRequired,
-        sessionExpired,
-        cloudConnectState,
-        cloudConnectStateLabel: formatCloudConnectStateLabel(cloudConnectState),
-        dataHealth: "UNAUTHENTICATED" as CloudDataHealth,
-        code: diagErr?.code || (authRequired ? "INVALID_CREDENTIALS" : "BACKEND_API_ERROR"),
-        statusLabel: diagErr?.statusLabel || (authRequired ? "Invalid Credentials" : "Backend/API Error"),
+        authRequired: isPanelAuthError(err),
+        code: diagErr?.code || (isPanelAuthError(err) ? "INVALID_CREDENTIALS" : "BACKEND_API_ERROR"),
+        statusLabel: diagErr?.statusLabel || (isPanelAuthError(err) ? "Invalid Credentials" : "Backend/API Error"),
         failedStep: diagErr?.failedStep || "PANEL_CONNECT",
         error: err instanceof Error ? err.message : "Panel authentication failed.",
       });
@@ -790,62 +578,19 @@ export function createCloudConnectApp(deps: {
         });
       }
     }
-    const targetLastSyncAtMs = Number(targetSnap.get("lastSyncAtMs") || 0);
-    const targetMonitoringComplete = targetSnap.get("monitoringComplete") !== false && targetLastSyncAtMs > 0;
-    const targetSessionState = String(targetSnap.get("sessionState") || "NONE").toUpperCase();
-    const targetLifecycle: CloudConnectLifecycleState =
-      targetSessionState === "EXPIRED"
-        ? "SESSION_EXPIRED"
-        : targetSessionState === "INVALID"
-        ? "AUTH_REQUIRED"
-        : targetMonitoringComplete
-        ? "CONNECTED"
-        : targetLastSyncAtMs > 0
-        ? "DEGRADED"
-        : "AUTHENTICATED";
-    const targetHealth: CloudDataHealth =
-      targetLifecycle === "CONNECTED"
-        ? "HEALTHY"
-        : targetLifecycle === "DEGRADED"
-        ? "DEGRADED"
-        : "UNAUTHENTICATED";
-    const targetConnectionStatus =
-      targetLifecycle === "SESSION_EXPIRED" || targetLifecycle === "AUTH_REQUIRED"
-        ? "AUTH_REQUIRED"
-        : "CONNECTED";
-
     await targetRef.update({
-      status: targetConnectionStatus === "AUTH_REQUIRED" ? "AUTH_REQUIRED" : "ACTIVE",
-      cloudConnectState: targetLifecycle,
-      dataHealth: targetHealth,
+      status: "ACTIVE",
       archivedAtMs: 0,
       updatedAt: FieldValue.serverTimestamp(),
     });
     await accountRef.update({
       activePanelId: panelId,
-      syncStatus: targetConnectionStatus === "AUTH_REQUIRED" ? "PANEL_AUTH_REQUIRED" : "CONNECTED",
-      connectionStatus: targetConnectionStatus,
-      cloudConnectState: targetLifecycle,
-      dataHealth: targetHealth,
-      sessionState: targetSessionState,
+      syncStatus: "CONNECTED",
+      connectionStatus: "CONNECTED",
       syncErrorMessage: String(targetSnap.get("lastSyncError") || ""),
       updatedAt: FieldValue.serverTimestamp(),
     });
-    await recordAuditEvent({
-      userId: user.uid,
-      panelId,
-      eventType: "PANEL_SWITCH",
-      status: "SUCCESS",
-      message: `Switched active ISP panel to ${panelId}.`,
-    });
-    res.json({
-      ok: true,
-      activePanelId: panelId,
-      connectionStatus: targetConnectionStatus,
-      cloudConnectState: targetLifecycle,
-      cloudConnectStateLabel: formatCloudConnectStateLabel(targetLifecycle),
-      dataHealth: targetHealth,
-    });
+    res.json({ ok: true, activePanelId: panelId, connectionStatus: "CONNECTED" });
   });
 
   app.post("/v1/cloud/panels/disconnect", requireAuth, async (req: AuthenticatedRequest, res: Response) => {
@@ -869,10 +614,6 @@ export function createCloudConnectApp(deps: {
     await panelRef.update({
       status: "DISCONNECTED",
       credentialStatus: "UNSET",
-      cloudConnectState: "NOT_CONNECTED",
-      dataHealth: "UNAUTHENTICATED",
-      sessionState: "NONE",
-      hasEncryptedSession: false,
       updatedAt: FieldValue.serverTimestamp(),
     });
     await deps.db.collection("server_vault").doc(user.uid).collection("panels").doc(panelId).delete();
@@ -880,26 +621,11 @@ export function createCloudConnectApp(deps: {
       activePanelId: "",
       syncStatus: "DISCONNECTED",
       connectionStatus: "DISCONNECTED",
-      cloudConnectState: "NOT_CONNECTED",
-      dataHealth: "UNAUTHENTICATED",
-      sessionState: "NONE",
       lastSyncStatus: "IDLE",
       syncErrorMessage: "",
       updatedAt: FieldValue.serverTimestamp(),
     });
-    await recordAuditEvent({
-      userId: user.uid,
-      panelId,
-      eventType: "PANEL_DISCONNECT",
-      status: "SUCCESS",
-      message: `Disconnected ISP panel ${panelId} and cleared vault credentials.`,
-    });
-    res.json({
-      ok: true,
-      cloudConnectState: "NOT_CONNECTED",
-      cloudConnectStateLabel: formatCloudConnectStateLabel("NOT_CONNECTED"),
-      dataHealth: "UNAUTHENTICATED",
-    });
+    res.json({ ok: true });
   });
 
   app.post("/v1/cloud/sync/trigger", requireAuth, async (req: AuthenticatedRequest, res: Response) => {
@@ -908,83 +634,25 @@ export function createCloudConnectApp(deps: {
       res.status(403).json({ error: "Admin authorization required." });
       return;
     }
-    const accountRef = deps.db.collection("cloud_accounts").doc(user.uid);
-    const accountSnap = await accountRef.get();
+    const accountSnap = await deps.db.collection("cloud_accounts").doc(user.uid).get();
     const panelId = String(req.body?.panelId || accountSnap.get("activePanelId") || "").trim();
     if (!panelId) {
       res.status(400).json({ error: "No active ISP Panel configured." });
       return;
     }
-    const panelSnap = await accountRef.collection("panels").doc(panelId).get();
-    const panelStatus = panelSnap.exists ? String(panelSnap.get("status") || "") : "";
-    const panelLifecycle = panelSnap.exists
-      ? String(panelSnap.get("cloudConnectState") || "").toUpperCase()
-      : "";
-    const panelSessionState = panelSnap.exists
-      ? String(panelSnap.get("sessionState") || "").toUpperCase()
-      : "";
-    if (
-      panelStatus === "AUTH_REQUIRED" ||
-      panelStatus === "DISCONNECTED" ||
-      panelLifecycle === "SESSION_EXPIRED" ||
-      panelLifecycle === "AUTH_REQUIRED" ||
-      panelLifecycle === "NOT_CONNECTED" ||
-      panelSessionState === "EXPIRED" ||
-      panelSessionState === "INVALID"
-    ) {
-      const state: CloudConnectLifecycleState =
-        panelStatus === "DISCONNECTED" || panelLifecycle === "NOT_CONNECTED"
-          ? "NOT_CONNECTED"
-          : panelLifecycle === "SESSION_EXPIRED" || panelSessionState === "EXPIRED"
-          ? "SESSION_EXPIRED"
-          : "AUTH_REQUIRED";
-      const sessionExpired = state === "SESSION_EXPIRED";
-      res.status(401).json({
-        ok: false,
-        authRequired: state !== "NOT_CONNECTED",
-        sessionExpired,
-        cloudConnectState: state,
-        cloudConnectStateLabel: formatCloudConnectStateLabel(state),
-        dataHealth: "UNAUTHENTICATED" as CloudDataHealth,
-        connectionStatus: state === "NOT_CONNECTED" ? "DISCONNECTED" : "AUTH_REQUIRED",
-        syncStatus: state === "NOT_CONNECTED" ? "DISCONNECTED" : "AUTH_REQUIRED",
-        error: sessionExpired
-          ? "ISP Panel session expired. Sign in again via Cloud Connect to resume sync."
-          : "ISP Panel authentication required. Connect and verify panel credentials first.",
-      });
-      return;
-    }
-
     try {
       const outcome = await syncEngine.syncPanelWithRetry(user.uid, panelId, "MANUAL_ADMIN_TRIGGER");
-      const lifecycle: CloudConnectLifecycleState = outcome.monitoringComplete ? "CONNECTED" : "DEGRADED";
-      const health: CloudDataHealth = outcome.monitoringComplete ? "HEALTHY" : "DEGRADED";
       res.json({
         ok: true,
         connectionStatus: "CONNECTED",
         syncStatus: outcome.monitoringComplete ? "SYNCED" : "PARTIAL",
-        cloudConnectState: lifecycle,
-        cloudConnectStateLabel: formatCloudConnectStateLabel(lifecycle),
-        dataHealth: health,
-        sessionExpired: false,
         ...outcome,
       });
     } catch (err) {
-      const sessionExpired = isPanelSessionExpiredError(err);
       const authRequired = isPanelAuthError(err);
-      const lifecycle: CloudConnectLifecycleState = sessionExpired
-        ? "SESSION_EXPIRED"
-        : authRequired
-        ? "AUTH_REQUIRED"
-        : "DEGRADED";
-      const health: CloudDataHealth = authRequired ? "UNAUTHENTICATED" : "DEGRADED";
       res.status(502).json({
         ok: false,
         authRequired,
-        sessionExpired,
-        cloudConnectState: lifecycle,
-        cloudConnectStateLabel: formatCloudConnectStateLabel(lifecycle),
-        dataHealth: health,
         connectionStatus: authRequired ? "AUTH_REQUIRED" : "CONNECTED",
         syncStatus: authRequired ? "AUTH_REQUIRED" : "FAILED",
         error: err instanceof Error ? err.message : "Sync failed.",
@@ -1010,13 +678,6 @@ export function createCloudConnectApp(deps: {
       backupType: "MANUAL",
       reason: "Admin-triggered cloud backup",
     });
-    await recordAuditEvent({
-      userId: user.uid,
-      panelId,
-      eventType: "BACKUP_CREATE",
-      status: "SUCCESS",
-      message: `Created manual backup ${backupId}.`,
-    });
     res.json({ ok: true, backupId });
   });
 
@@ -1038,13 +699,6 @@ export function createCloudConnectApp(deps: {
         userId: user.uid,
         panelId,
         backupId,
-      });
-      await recordAuditEvent({
-        userId: user.uid,
-        panelId,
-        eventType: "BACKUP_RESTORE",
-        status: "SUCCESS",
-        message: `Restored backup ${backupId}.`,
       });
       res.json({ ok: true, ...outcome });
     } catch (err) {
@@ -1079,14 +733,6 @@ export function createCloudConnectApp(deps: {
     if (revokeTokens) {
       await deps.auth.revokeRefreshTokens(user.uid);
     }
-    await recordAuditEvent({
-      userId: user.uid,
-      eventType: "DEVICE_REVOKE",
-      status: "SUCCESS",
-      message: revokeTokens
-        ? `Revoked device ${deviceId} and refresh tokens.`
-        : `Revoked device ${deviceId}.`,
-    });
     res.json({ ok: true, revokedDeviceId: deviceId });
   });
 
