@@ -1014,7 +1014,7 @@ private fun DashboardHeaderWithSearch(
             .fillMaxWidth()
             .background(
                 Brush.verticalGradient(
-                    colors = listOf(DeepNavy, RoyalBlue, ElectricBlue)
+                    colors = listOf(Color(0xFF07152F), Color(0xFF123E91), Color(0xFF1768D5))
                 )
             )
             .windowInsetsPadding(WindowInsets.statusBars)
@@ -1032,7 +1032,7 @@ private fun DashboardHeaderWithSearch(
                 Surface(
                     color = PureWhite.copy(alpha = 0.16f),
                     shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.size(40.dp)
+                    modifier = Modifier.size(38.dp)
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         Icon(
@@ -1075,14 +1075,14 @@ private fun DashboardHeaderWithSearch(
                     onClick = onRefreshFromPanel,
                     enabled = !isRefreshing,
                     modifier = Modifier
-                        .size(48.dp)
+                        .size(40.dp)
                         .testTag("dashboard_refresh_button")
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Refresh,
                         contentDescription = stringResource(R.string.dashboard_refresh_button_cd),
                         tint = if (isRefreshing) PureWhite.copy(alpha = 0.45f) else CyanAccent,
-                        modifier = Modifier.size(21.dp)
+                        modifier = Modifier.size(19.dp)
                     )
                 }
                 IconButton(
