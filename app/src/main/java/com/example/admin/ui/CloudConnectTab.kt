@@ -1,6 +1,7 @@
 package com.example.admin.ui
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -58,6 +59,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -192,6 +194,68 @@ fun CloudConnectTab(
             .padding(14.dp)
             .testTag("cloud_connect_tab_list")
     ) {
+        item {
+            Surface(
+                color = colorScheme.surface,
+                shape = RoundedCornerShape(24.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("cloud_connect_hero")
+            ) {
+                Row(
+                    modifier = Modifier
+                        .background(
+                            Brush.linearGradient(
+                                listOf(DeepNavy, RoyalBlue.copy(alpha = 0.92f), ElectricBlue.copy(alpha = 0.78f))
+                            ),
+                            RoundedCornerShape(24.dp)
+                        )
+                        .padding(horizontal = 18.dp, vertical = 20.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Surface(
+                        color = PureWhite.copy(alpha = 0.14f),
+                        shape = RoundedCornerShape(17.dp),
+                        modifier = Modifier.size(58.dp)
+                    ) {
+                        androidx.compose.foundation.layout.Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Rounded.CloudSync,
+                                contentDescription = null,
+                                tint = PureWhite,
+                                modifier = Modifier.size(32.dp)
+                            )
+                        }
+                    }
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(start = 14.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            text = "SLN CLOUD CONNECT",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = PureWhite
+                        )
+                        Text(
+                            text = "ISP panel • Secure sync • Backup",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = PureWhite.copy(alpha = 0.86f)
+                        )
+                        Text(
+                            text = activePanel?.panelName?.takeIf { it.isNotBlank() } ?: "No active ISP panel",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = PureWhite,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+        }
+
         item {
             val statusColor = when (connectionStatus) {
                 "CONNECTED" -> StatusSuccess
