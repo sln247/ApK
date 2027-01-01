@@ -137,3 +137,22 @@ Add or extend Compose/Robolectric tests for:
 - Tests and debug build pass on the final PR head.
 - PR documents screenshots, changed screens, test commands and known limitations.
 - `:customerapp` and backend contracts remain unchanged.
+
+
+## 8. Stage 1 implementation record — product identity foundation
+
+Implemented on the redesign branch:
+- Renamed Android launcher/app label string to **SLN ISP Manager**.
+- Introduced a dedicated product palette: deep navy surfaces, electric blue primary, cyan information accent, and restrained orange brand accent.
+- Updated Material 3 dark/light color schemes and shape scale.
+- Replaced the launcher foreground artwork with a distinct router + wireless-signal product mark. This is intentionally not a copy of the SL Network company logo.
+- Updated the splash overlay and main status header to use the new product mark.
+- Kept the existing application ID `com.rocketisp.manager`.
+
+Not yet implemented:
+- The five-destination navigation redesign.
+- New Home/PPPoE/Cloud screen layouts.
+- Feature route migration and the complete action-to-ViewModel mapping.
+- Fresh Gradle build/test verification.
+
+The existing three-destination navigation remains in place during this identity foundation stage so that no current workflow is hidden before the full route map is complete.
