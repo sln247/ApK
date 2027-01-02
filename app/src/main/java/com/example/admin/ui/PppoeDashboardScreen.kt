@@ -1023,149 +1023,148 @@ private fun DashboardHeaderWithSearch(
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
             modifier = Modifier.fillMaxWidth()
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.weight(1f)
+            Surface(
+                color = PureWhite.copy(alpha = 0.16f),
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.size(38.dp)
             ) {
-                Surface(
-                    color = PureWhite.copy(alpha = 0.16f),
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.size(38.dp)
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = Icons.Rounded.Router,
-                            contentDescription = null,
-                            tint = CyanAccent,
-                            modifier = Modifier.size(22.dp)
-                        )
-                    }
-                }
-                Spacer(modifier = Modifier.width(10.dp))
-                Column {
-                    Text(
-                        text = stringResource(R.string.dashboard_title),
-                        style = MaterialTheme.typography.titleMedium,
-                        color = PureWhite,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        text = when {
-                            !uiState.hasSubscriberSnapshot ->
-                                stringResource(R.string.dashboard_snapshot_awaiting_subtitle)
-                            uiState.isSnapshotPartialOrStale ->
-                                stringResource(R.string.dashboard_snapshot_stale_subtitle, uiState.totalCount)
-                            else ->
-                                stringResource(R.string.dashboard_subtitle, uiState.totalCount)
-                        },
-                        style = MaterialTheme.typography.labelSmall,
-                        color = if (uiState.isSnapshotPartialOrStale) StatusWarning else CyanAccent,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Icons.Rounded.Router,
+                        contentDescription = null,
+                        tint = CyanAccent,
+                        modifier = Modifier.size(22.dp)
                     )
                 }
             }
+            Spacer(modifier = Modifier.width(10.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = stringResource(R.string.dashboard_title),
+                    style = MaterialTheme.typography.titleMedium,
+                    color = PureWhite,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = when {
+                        !uiState.hasSubscriberSnapshot ->
+                            stringResource(R.string.dashboard_snapshot_awaiting_subtitle)
+                        uiState.isSnapshotPartialOrStale ->
+                            stringResource(R.string.dashboard_snapshot_stale_subtitle, uiState.totalCount)
+                        else ->
+                            stringResource(R.string.dashboard_subtitle, uiState.totalCount)
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (uiState.isSnapshotPartialOrStale) StatusWarning else CyanAccent,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
 
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.horizontalScroll(rememberScrollState())
+        Spacer(modifier = Modifier.height(6.dp))
+
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+                .testTag("dashboard_header_actions_row")
+        ) {
+            IconButton(
+                onClick = onRefreshFromPanel,
+                enabled = !isRefreshing,
+                modifier = Modifier
+                    .size(40.dp)
+                    .testTag("dashboard_refresh_button")
             ) {
-                IconButton(
-                    onClick = onRefreshFromPanel,
-                    enabled = !isRefreshing,
-                    modifier = Modifier
-                        .size(40.dp)
-                        .testTag("dashboard_refresh_button")
-                ) {
+                Icon(
+                    imageVector = Icons.Rounded.Refresh,
+                    contentDescription = stringResource(R.string.dashboard_refresh_button_cd),
+                    tint = if (isRefreshing) PureWhite.copy(alpha = 0.45f) else CyanAccent,
+                    modifier = Modifier.size(19.dp)
+                )
+            }
+            IconButton(
+                onClick = onOpenNotices,
+                modifier = Modifier
+                    .size(40.dp)
+                    .testTag("dashboard_notices_button")
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Campaign,
+                    contentDescription = stringResource(R.string.dashboard_notices_cd),
+                    tint = PureWhite,
+                    modifier = Modifier.size(19.dp)
+                )
+            }
+            IconButton(
+                onClick = onCheckAppUpdate,
+                modifier = Modifier
+                    .size(40.dp)
+                    .testTag("dashboard_check_update_button")
+            ) {
+                Box(contentAlignment = Alignment.Center) {
                     Icon(
-                        imageVector = Icons.Rounded.Refresh,
-                        contentDescription = stringResource(R.string.dashboard_refresh_button_cd),
-                        tint = if (isRefreshing) PureWhite.copy(alpha = 0.45f) else CyanAccent,
+                        imageVector = Icons.Rounded.SystemUpdate,
+                        contentDescription = stringResource(R.string.action_check_updates),
+                        tint = if (hasAppUpdateAvailable) StatusSuccess else PureWhite,
                         modifier = Modifier.size(19.dp)
                     )
-                }
-                IconButton(
-                    onClick = onOpenNotices,
-                    modifier = Modifier
-                        .size(40.dp)
-                        .testTag("dashboard_notices_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Campaign,
-                        contentDescription = stringResource(R.string.dashboard_notices_cd),
-                        tint = PureWhite,
-                        modifier = Modifier.size(19.dp)
-                    )
-                }
-                IconButton(
-                    onClick = onCheckAppUpdate,
-                    modifier = Modifier
-                        .size(40.dp)
-                        .testTag("dashboard_check_update_button")
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = Icons.Rounded.SystemUpdate,
-                            contentDescription = stringResource(R.string.action_check_updates),
-                            tint = if (hasAppUpdateAvailable) StatusSuccess else PureWhite,
-                            modifier = Modifier.size(19.dp)
+                    if (hasAppUpdateAvailable) {
+                        Box(
+                            modifier = Modifier
+                                .size(8.dp)
+                                .clip(CircleShape)
+                                .background(StatusSuccess)
+                                .align(Alignment.TopEnd)
                         )
-                        if (hasAppUpdateAvailable) {
-                            Box(
-                                modifier = Modifier
-                                    .size(8.dp)
-                                    .clip(CircleShape)
-                                    .background(StatusSuccess)
-                                    .align(Alignment.TopEnd)
-                            )
-                        }
                     }
                 }
-                IconButton(
-                    onClick = onAddUser,
-                    modifier = Modifier
-                        .size(40.dp)
-                        .testTag("dashboard_add_user_button")
-                ) {
+            }
+            IconButton(
+                onClick = onAddUser,
+                modifier = Modifier
+                    .size(40.dp)
+                    .testTag("dashboard_add_user_button")
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.PersonAdd,
+                    contentDescription = stringResource(R.string.dashboard_add_user_cd),
+                    tint = PureWhite,
+                    modifier = Modifier.size(19.dp)
+                )
+            }
+            IconButton(
+                onClick = onOpenAdminSync,
+                modifier = Modifier
+                    .size(40.dp)
+                    .testTag("dashboard_admin_sync_button")
+            ) {
+                Box(contentAlignment = Alignment.Center) {
                     Icon(
-                        imageVector = Icons.Rounded.PersonAdd,
-                        contentDescription = stringResource(R.string.dashboard_add_user_cd),
-                        tint = PureWhite,
+                        imageVector = Icons.Rounded.CloudSync,
+                        contentDescription = stringResource(R.string.action_admin_sync),
+                        tint = if (pendingTxnCount > 0) StatusWarning else CyanAccent,
                         modifier = Modifier.size(19.dp)
                     )
-                }
-                IconButton(
-                    onClick = onOpenAdminSync,
-                    modifier = Modifier
-                        .size(40.dp)
-                        .testTag("dashboard_admin_sync_button")
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = Icons.Rounded.CloudSync,
-                            contentDescription = stringResource(R.string.action_admin_sync),
-                            tint = if (pendingTxnCount > 0) StatusWarning else CyanAccent,
-                            modifier = Modifier.size(19.dp)
-                        )
-                        if (pendingTxnCount > 0) {
-                            Surface(
-                                color = StatusWarning,
-                                shape = CircleShape,
-                                modifier = Modifier.align(Alignment.TopEnd)
-                            ) {
-                                Text(
-                                    text = if (pendingTxnCount > 9) "9+" else pendingTxnCount.toString(),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = DeepNavy,
-                                    fontWeight = FontWeight.Bold,
-                                    modifier = Modifier.padding(horizontal = 4.dp)
-                                )
-                            }
+                    if (pendingTxnCount > 0) {
+                        Surface(
+                            color = StatusWarning,
+                            shape = CircleShape,
+                            modifier = Modifier.align(Alignment.TopEnd)
+                        ) {
+                            Text(
+                                text = if (pendingTxnCount > 9) "9+" else pendingTxnCount.toString(),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = DeepNavy,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 4.dp)
+                            )
                         }
                     }
                 }
