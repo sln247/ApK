@@ -130,6 +130,15 @@ jobs:
       - name: Assemble Android debug builds
         run: ./gradlew :app:assembleDebug :customerapp:assembleDebug
 
+      - name: Verify Android APK signatures (v1/v2/v3)
+        run: |
+          set -euo pipefail
+          BUILD_TOOLS_DIR="$(find "${ANDROID_HOME}/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)"
+          APK_SIGNER="${BUILD_TOOLS_DIR}/apksigner"
+          test -x "${APK_SIGNER}"
+          "${APK_SIGNER}" verify --verbose --print-certs app/build/outputs/apk/debug/app-debug.apk
+          "${APK_SIGNER}" verify --verbose --print-certs customerapp/build/outputs/apk/debug/customerapp-debug.apk
+
       - name: Upload Android debug APK artifacts
         uses: actions/upload-artifact@v4
         with:

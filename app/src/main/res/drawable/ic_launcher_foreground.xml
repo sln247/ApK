@@ -1,8 +1,11 @@
-<?xml version="1.0" encoding="utf-8"?>
-<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
-    <item
-        android:width="66dp"
-        android:height="66dp"
-        android:drawable="@drawable/img_rocket_logo"
-        android:gravity="center" />
-</layer-list>
+<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
+    <path android:strokeColor="#2F7BFF" android:strokeWidth="3.5" android:strokeLineCap="round" android:pathData="M38,61 L34,43"/>
+    <path android:strokeColor="#2F7BFF" android:strokeWidth="3.5" android:strokeLineCap="round" android:pathData="M70,61 L74,43"/>
+    <path android:strokeColor="#22D3EE" android:strokeWidth="3.5" android:strokeLineCap="round" android:pathData="M44,45 Q54,36 64,45"/>
+    <path android:strokeColor="#22D3EE" android:strokeWidth="3.5" android:strokeLineCap="round" android:pathData="M49,51 Q54,46.5 59,51"/>
+    <path android:fillColor="#22D3EE" android:pathData="M51.5,56 a2.5,2.5 0 1,0 5,0 a2.5,2.5 0 1,0 -5,0"/>
+    <path android:fillColor="#F4F8FF" android:pathData="M35,61 H73 a5,5 0 0,1 5,5 V69 a5,5 0 0,1 -5,5 H35 a5,5 0 0,1 -5,-5 V66 a5,5 0 0,1 5,-5 Z"/>
+    <path android:fillColor="#2F7BFF" android:pathData="M37,67.5 a2,2 0 1,0 4,0 a2,2 0 1,0 -4,0"/>
+    <path android:fillColor="#22D3EE" android:pathData="M45,67.5 a2,2 0 1,0 4,0 a2,2 0 1,0 -4,0"/>
+    <path android:fillColor="#FF9F1C" android:pathData="M67,67.5 a2,2 0 1,0 4,0 a2,2 0 1,0 -4,0"/>
+</vector>
